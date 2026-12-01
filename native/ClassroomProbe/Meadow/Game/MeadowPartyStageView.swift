@@ -47,13 +47,32 @@ final class MeadowPartyStageView:UIView {
     /// The world y at the middle of the pane. Normally the world's own middle; on a wide pane (the map drawer closed) less height is in
     /// view, so the view is centred on where the units stand (heads to feet), without leaving the plates.
     private var viewCentreY:Double=300
+    /// Visible world top y inside the pane (used to clamp colossal bosses' HP bars, turn tags and captions cleanly in view).
+    private var visibleWorldTopY:Double {
+        guard bounds.height>0,baseScale>0.01 else { return 0 }
+        return viewCentreY - Double(bounds.height / baseScale) / 2
+    }
+    /// When a solo colossal endgame boss (`thornTreant`, `ruinDragon`, `frostPhoenix`, `eclipseBehemoth`) faces the party,
+    /// anchor its feet deeper into the clearing so its huge silhouette dominates the right half without crowding front heroes.
+    private func applyColossalSoloAnchor(state value:GameState) {
+        guard rivalIDs.isEmpty,monsterIDs.count == 1,let mid=monsterIDs.first,let u=value.units[mid],
+              let spec=MonsterVisualSpec.find(u.templateID),spec.isColossal else { return }
+        let slot=PartyVisual.slot(mid)
+        let target:PartyPoint = zoom <= 1.05 ? PartyPoint(760,492) : zoom <= 1.30 ? PartyPoint(960,645) : PartyPoint(1115,730)
+        if let cur=PartyVisual.feet[slot],abs(cur.x-target.x)>1 || abs(cur.y-target.y)>1 {
+            PartyVisual.feet[slot]=target
+            updateViewCentre()
+        }
+    }
     private func updateViewCentre() {
         let h=worldHeight
         guard bounds.width>0,bounds.height>0 else { viewCentreY=h/2;return }
         let visible=Double(bounds.height/baseScale)
         let feet=renderIDs.compactMap { id in PartyVisual.foot(id).map { (id,$0.y) } }
         var centre=h/2
-        if let top=feet.map({ $0.1-($0.0.hasPrefix("p") ? 215:290) }).min(),let bottom=feet.map({ $0.1+34 }).max(),top<h/2-visible/2 || bottom>h/2+visible/2 {
+        // Cap monster headroom probe at 300 so colossal bosses intentionally tower up to & past the upper edge
+        // instead of dragging the ground plane off the bottom of the screen.
+        if let top=feet.map({ $0.1-($0.0.hasPrefix("p") ? 215:300) }).min(),let bottom=feet.map({ $0.1+34 }).max(),top<h/2-visible/2 || bottom>h/2+visible/2 {
             let low = -159*zoom+visible/2,high=758*zoom-visible/2
             centre=low<high ? min(high,max(low,(top+bottom)/2)):h/2
         }
@@ -234,7 +253,13 @@ final class MeadowPartyStageView:UIView {
         pill.layer.shadowColor=color.cgColor;pill.layer.shadowOpacity=0.45;pill.layer.shadowRadius=14;pill.layer.shadowOffset = .zero
         pill.layer.shadowPath=UIBezierPath(roundedRect:pill.bounds,cornerRadius:pill.bounds.height/2).cgPath
         label.center=CGPoint(x:pill.bounds.midX,y:pill.bounds.midY);pill.addSubview(label)
-        let top=foot.y-(unit.kind == .monster ? 330:262)
+        let rawTop:Double
+        if unit.kind == .monster,let spec=MonsterVisualSpec.find(unit.templateID) {
+            rawTop=foot.y - spec.visualHeight - 54
+        } else {
+            rawTop=foot.y - (unit.kind == .monster ? 310:262)
+        }
+        let top=max(visibleWorldTopY + 92,rawTop)
         let x=min(worldWidth-Double(pill.bounds.width)/2-8,max(Double(pill.bounds.width)/2+8,foot.x))
         pill.center=CGPoint(x:x,y:top+18);pill.alpha=0;pill.transform=CGAffineTransform(scaleX:0.8,y:0.8);pill.layer.zPosition=1150
         captions.forEach { $0.removeFromSuperview() };captions=[pill];world.addSubview(pill)
@@ -285,6 +310,7 @@ final class MeadowPartyStageView:UIView {
         let ids=value.players.map(\.id).filter{value.battle?.queue.contains($0) ?? true}
         // A duel keeps its two fixed teams (configured once); a monster fight follows whoever plays.
         if rivalIDs.isEmpty,value.battle != nil,ids != playerIDs { configureUnits(players:ids,foes:monsterIDs,pvp:false) }
+        applyColossalSoloAnchor(state:value)
         state=value;self.current=current;self.catalog=catalog;fx.friend=friend;fx.foe=foe;fx.current=current;chosenFriend=friend;chosenFoe=foe
         MeadowMonsterFrames.retain(Set(value.units.values.filter{$0.kind == .monster && renderIDs.contains($0.id)}.compactMap{MonsterVisualSpec.find($0.templateID)?.id}))
         // A shield carried in from the map (or an earlier battle) forms up on entry and keeps moving like a fresh one.
@@ -346,7 +372,11 @@ final class MeadowPartyStageView:UIView {
                     let casterUnit=before.units[value.actor],targetUnit=before.units[firstID]
                     let sameSide=value.action.isSelfOnly || value.action.isNodeSupport || (casterUnit != nil && targetUnit != nil && casterUnit!.kind == targetUnit!.kind && casterUnit!.teamID == targetUnit!.teamID)
                     let dir=PartyVisual.effectDirection(actor:value.actor,enemy:value.enemy,fromX:geo.caster.x,toX:first.chest.x,sameSide:sameSide)
-                    procVFX.append(MeadowPartyProcEvent(skill:procName,start:start,direction:dir,geo:geo,casterID:value.actor,targetIDs:ids))
+                    var ev=MeadowPartyProcEvent(skill:procName,start:start,direction:dir,geo:geo,casterID:value.actor,targetIDs:ids)
+                    if let cu=casterUnit,cu.kind == .monster,let spec=MonsterVisualSpec.find(cu.templateID),spec.scale > 1.25 {
+                        ev.power=min(1.55,1.0+(spec.scale-1.0)*0.36)
+                    }
+                    procVFX.append(ev)
                 }
             }
         } else if let spec=value.action.skillVFX {
@@ -693,13 +723,15 @@ final class MeadowPartyStageView:UIView {
                 attached[id]?.layer.zPosition=view.layer.zPosition+2
                 attached[id]?.update(shield:unit.isAlive ? shownVitals.shield:0,preview:0,time:sceneTime,formation:shownVitals.shield==0 ? formation[id].flatMap{sceneTime-$0<1.0 ? sceneTime-$0:nil}:nil,formationBase:0,birth:birth[id].map{sceneTime-$0},contact:contact[id].map{sceneTime-$0},broken:broken[id].map{sceneTime-$0},recovery:nil,recoveryTier:nil)
                 shadows[id]?.spriteFrame=species == nil ? view.frame:baseFrame.offsetBy(dx:shadowShift,dy:0)
-                labels[id]?.frame=CGRect(x:f.x-96,y:f.y-(species == nil ? 256*Double(s)+34:224*Double(s)+46),width:192,height:44);compactVitals(id)
+                let idealLabelY = f.y - (species.map { $0.visualHeight + 48 } ?? (256*Double(s)+34))
+                let clampedLabelY = max(visibleWorldTopY + 76, idealLabelY)
+                labels[id]?.frame=CGRect(x:f.x-96,y:clampedLabelY,width:192,height:44);compactVitals(id)
             }
         }
         // Ground marks under the picked targets (hidden while an action plays).
         for (marker,id,color) in [(friendMarker,chosenFriend,UIColor(red:0.30,green:0.95,blue:0.62,alpha:1)),(foeMarker,chosenFoe,UIColor(red:1.0,green:0.36,blue:0.26,alpha:1))] {
             guard intent==nil,victoryAt==nil,let unit=state.units[id],renderIDs.contains(id),let foot=liveFeet[id],unit.isAlive || unit.kind == .player else { marker.hide();continue }
-            let r:CGFloat=unit.kind == .monster ? 132*CGFloat(MonsterVisualSpec.find(unit.templateID)?.scale ?? PartyVisual.enemyScale):58
+            let r:CGFloat=unit.kind == .monster ? CGFloat(MonsterVisualSpec.find(unit.templateID)?.footprintRadius ?? (132*PartyVisual.enemyScale)):58
             let cx=unit.kind == .monster ? foot.x+14:foot.x
             marker.show(at:CGPoint(x:cx,y:foot.y-2),radius:r,color:color)
         }
@@ -742,7 +774,7 @@ final class MeadowPartyStageView:UIView {
         diceView.time=sceneTime;diceView.visibleAge=sceneTime-diceVisibleAt
         diceView.confirmationAge=diceConfirmedAt.map { sceneTime-$0 }
         diceView.resolvedAge=diceSettledAt.map { sceneTime-$0 };diceView.exitAge=diceExitAt.map { sceneTime-$0 };diceView.setNeedsDisplay()
-        fx.templates=state.units.mapValues(\.templateID);fx.naturalTwenty=naturalTwenty;fx.intent=intent;fx.meetsShield=meetsShield;fx.age=age;fx.time=sceneTime;fx.focus=focus;fx.focusTarget=focusTarget
+        fx.templates=state.units.mapValues(\.templateID);fx.visibleTopY=visibleWorldTopY;fx.naturalTwenty=naturalTwenty;fx.intent=intent;fx.meetsShield=meetsShield;fx.age=age;fx.time=sceneTime;fx.focus=focus;fx.focusTarget=focusTarget
         fx.messages=messages;fx.skillEffects=skillVFX;fx.particles=emissions.flatMap { e in MeadowBattleLightField.sample(e.kind,age:sceneTime-e.startedAt,originX:e.x,originY:e.y,groundY:e.groundY) }
         fx.recoveryLights=state.units.values.filter{renderIDs.contains($0.id)}.compactMap { unit in
             guard unit.isAlive,let at=recovery[unit.id],let foot=PartyVisual.foot(unit.id) else { return nil }
@@ -763,10 +795,26 @@ final class MeadowPartyStageView:UIView {
         fx.procEffects=procVFX;fx.liveFeet=liveFeet
         // 像素特效接管有配方的特效（原来的程序化画面就不画了；镜头、震屏、压暗还按 procVFX 全部算）
         var pixelSources:[MeadowPixelFXSource]=[]
+        func unitFXMetrics(_ id:String)->(scale:Double,chestLift:Double,muzzle:PartyPoint?) {
+            guard let u=state.units[id],u.kind == .monster,let spec=MonsterVisualSpec.find(u.templateID) else { return (1.0,0.0,nil) }
+            // Relative to hero's ~135 wu silhouette: lift torso/breath cleanly on larger monsters!
+            let lift=max(0,spec.visualHeight*0.44 - 60.0)
+            let foot=liveFeet[id] ?? PartyVisual.foot(id)
+            let muzzle:PartyPoint? = spec.ranged ? foot.map { PartyPoint($0.x+spec.muzzleOffset.x*spec.scale,$0.y+spec.muzzleOffset.y*spec.scale) } : nil
+            return (spec.fxScale,lift,muzzle)
+        }
         if MeadowPixelFX.enabled {
             fx.procEffects=procVFX.filter { !MeadowPixelFX.covers($0.skill) }
             for e in procVFX where MeadowPixelFX.covers(e.skill) {
-                pixelSources.append(MeadowPixelFXSource(key:"\(e.skill)|\(e.start)|\(e.casterID)|\(e.targetIDs.joined(separator:","))",skill:e.skill,start:e.start,direction:e.direction,geo:e.geometry(live:liveFeet)))
+                let cm=unitFXMetrics(e.casterID)
+                let tms=e.targetIDs.map(unitFXMetrics)
+                pixelSources.append(MeadowPixelFXSource(
+                    key:"\(e.skill)|\(e.start)|\(e.casterID)|\(e.targetIDs.joined(separator:","))",
+                    skill:e.skill,start:e.start,direction:e.direction,geo:e.geometry(live:liveFeet),
+                    casterScale:cm.scale,targetScales:tms.map(\.scale),
+                    casterLift:cm.chestLift,targetChestLifts:tms.map(\.chestLift),
+                    casterMuzzle:cm.muzzle
+                ))
             }
             // 治疗（按单位的回复状态播）
             for (id,at) in recovery {
@@ -776,7 +824,8 @@ final class MeadowPartyStageView:UIView {
                 let foot=liveFeet[id] ?? base,chest=MeadowSkillProcedural.Pt(foot.x,foot.y-70*PartyVisual.heroScale)
                 let geo=MeadowSkillProcedural.Geometry(caster:chest,casterFoot:.init(foot.x,foot.y),targets:[.init(chest:chest,foot:.init(foot.x,foot.y))],ground:foot.y)
                 let healDir=unit.kind == .monster ? -1.0:PartyVisual.facing(id)
-                pixelSources.append(MeadowPixelFXSource(key:"heal|\(id)|\(at)",skill:skill,start:at,direction:healDir,geo:geo))
+                let um=unitFXMetrics(id)
+                pixelSources.append(MeadowPixelFXSource(key:"heal|\(id)|\(at)",skill:skill,start:at,direction:healDir,geo:geo,casterScale:um.scale,targetScales:[um.scale],casterLift:um.chestLift,targetChestLifts:[um.chestLift]))
             }
             fx.allyRecoveries=[];fx.monsterRecoveries=[]
         }
@@ -801,7 +850,8 @@ final class MeadowPartyStageView:UIView {
             for unit in state.units.values where renderIDs.contains(unit.id) && unit.isAlive {
                 let shield=displayedVitals(for:unit.id,health:unit.health,shield:unit.shield).shield
                 guard shield>0,let baseFoot=PartyVisual.foot(unit.id) else { continue }
-                pixelShields.append(MeadowPixelShield(id:unit.id,foot:liveFeet[unit.id] ?? baseFoot,wide:unit.kind == .monster ? 1.6:1.0,age:birth[unit.id].map { sceneTime-$0 } ?? (sceneTime+10),hitAge:contact[unit.id].map { sceneTime-$0 } ?? -1))
+                let shieldWide:Double = unit.kind == .monster ? max(0.95, (MonsterVisualSpec.find(unit.templateID)?.fxScale ?? 1.2) * 1.28) : 1.0
+                pixelShields.append(MeadowPixelShield(id:unit.id,foot:liveFeet[unit.id] ?? baseFoot,wide:shieldWide,age:birth[unit.id].map { sceneTime-$0 } ?? (sceneTime+10),hitAge:contact[unit.id].map { sceneTime-$0 } ?? -1))
             }
             fx.shields=[]
         }
@@ -928,6 +978,7 @@ struct MeadowPartySkillVFXEvent {
 
 private final class MeadowPartyEffectsView:UIView {
     var templates:[String:String]=[:]
+    var visibleTopY:Double=0
     private func hitPoint(_ id:String,shielded:Bool=false,weaponID:String?=nil)->PartyPoint {PartyVisual.hitPoint(target:id,shielded:shielded,weaponID:weaponID,templateID:templates[id])}
     var intent:PartyIntent?,focus:PartyAction?
     var friend="p1",foe="m1",focusTarget="p1"
@@ -1041,16 +1092,25 @@ private final class MeadowPartyEffectsView:UIView {
         for (foot,power) in recoveryLights { glow(foot,105,27,power*0.65,.systemGreen);glow(PartyPoint(foot.x,foot.y-70),42,85,power*0.12,.systemGreen) }
         if !gpuDrawsSkills { for r in monsterRecoveries+allyRecoveries { MeadowSkillProceduralDrawing.drawHeal(r.tier,age:r.age,foot:r.foot,chest:r.chest,in:ctx,bounds:bounds) } }
         if intent==nil {
+            func headerTop(_ id:String,foot:PartyPoint)->CGFloat {
+                let raw:Double
+                if id.hasPrefix("m"),let spec=MonsterVisualSpec.find(templates[id]) {
+                    raw=foot.y - spec.visualHeight - 56
+                } else {
+                    raw=foot.y - (id.hasPrefix("m") ? 272:200)
+                }
+                return CGFloat(max(visibleTopY + 66, raw))
+            }
             // The picked targets: a bouncing arrow above the head, in the colour of the mark on the ground under them.
             for (id,color) in [(friend,UIColor(red:0.30,green:0.95,blue:0.62,alpha:1)),(foe,UIColor(red:1.0,green:0.36,blue:0.26,alpha:1))] where id != current {
                 guard let foot=PartyVisual.foot(id) else { continue }
-                let px=CGFloat(foot.x),top=CGFloat(foot.y)-CGFloat(id.hasPrefix("m") ? 272:200)+CGFloat(abs(sin(time*4))*9)
+                let px=CGFloat(foot.x),top=headerTop(id,foot:foot)+CGFloat(abs(sin(time*4))*9)
                 ctx.beginPath();ctx.move(to:CGPoint(x:px-14,y:top-16));ctx.addLine(to:CGPoint(x:px+14,y:top-16));ctx.addLine(to:CGPoint(x:px,y:top+4));ctx.closePath()
                 ctx.setFillColor(color.cgColor);ctx.setStrokeColor(UIColor.white.cgColor);ctx.setLineWidth(3);ctx.setLineJoin(.round);ctx.drawPath(using:.fillStroke)
             }
             // Whose turn it is: a gold arrow and tag bobbing above the head (above the health header).
             if let id=current,let foot=PartyVisual.foot(id) {
-                let px=CGFloat(foot.x),top=CGFloat(foot.y)-CGFloat(id.hasPrefix("m") ? 266:196)+CGFloat(sin(time*6)*4)
+                let px=CGFloat(foot.x),top=headerTop(id,foot:foot)+CGFloat(sin(time*6)*4)
                 let tag=NSAttributedString(string:"行动中",attributes:[.font:UIFont.systemFont(ofSize:19,weight:.heavy),.foregroundColor:UIColor(red:0.12,green:0.1,blue:0.04,alpha:1)])
                 let size=tag.size(),pill=CGRect(x:px-size.width/2-9,y:top-size.height-5,width:size.width+18,height:size.height+4)
                 ctx.setFillColor(MeadowPreviewPalette.gold.cgColor);ctx.addPath(UIBezierPath(roundedRect:pill,cornerRadius:pill.height/2).cgPath);ctx.fillPath()

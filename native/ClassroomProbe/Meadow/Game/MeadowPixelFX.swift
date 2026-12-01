@@ -50,10 +50,19 @@ enum MeadowPixelFX {
     }
 }
 
-/// 一个正在放的特效来源：游戏特效 id、开始时间、方向、此刻的站位（会跟着单位移动）
+/// 一个正在放的特效来源：游戏特效 id、开始时间、方向、此刻的站位（会跟着单位移动），以及施法者/目标体型系数
 struct MeadowPixelFXSource {
     let key: String, skill: String, start: Double, direction: Double
     let geo: MeadowSkillProcedural.Geometry
+    /// 施法者与各目标的特效缩放系数（英雄为 1.0；小型怪 ~0.85，巨型 Boss 可达 ~2.1）
+    var casterScale: Double = 1.0
+    var targetScales: [Double] = []
+    /// 施法者相对标准英雄高度的额外垂直抬升（让巨龙/霜凰/古巨像的吐息与射线从真实口部/胸核射出）
+    var casterLift: Double = 0.0
+    /// 各目标相对标准英雄胸高的额外垂直抬升（让斩击/爆裂落在巨型 Boss 躯干而非脚踝）
+    var targetChestLifts: [Double] = []
+    /// 远程怪物的真实口部发射点（存在时 `fly` 锚点直接从此处起飞）
+    var casterMuzzle: PartyPoint? = nil
 }
 
 /// 常驻护盾：单位脚底、宽度系数（怪物大一点）、护盾出现多久了、多久前挨过打（负数：没有）
@@ -65,7 +74,36 @@ final class MeadowPixelFXPlayer {
     private struct Instance {
         let clip: MeadowPixelFX.Clip, event: MeadowPixelFX.Event, start: Double, target: Int, sourceKey: String
         var direction: Double, geo: MeadowSkillProcedural.Geometry
+        var casterScale: Double, targetScales: [Double]
+        var casterLift: Double, targetChestLifts: [Double]
+        var casterMuzzle: PartyPoint?
         let back: CALayer?, front: CALayer?
+    }
+    /// 贴地生长/地面法阵/冲击波类片段：始终锚定在脚底 `foot.y`，不随巨型 Boss 胸高悬空
+    private static func isGroundedClip(_ id: String) -> Bool {
+        let prefixes = [
+            "elder_tree", "bark_aegis", "thorn_vine", "thorn_root", "thorn_spore",
+            "cap_spore", "spore_bubble", "wildwood_breeze", "nature_quake", "nature_healing",
+            "nature_leaf", "holy_holy_pillar", "holy_heal", "holy_halo", "oath_banner",
+            "iron_bastion", "astral_dome", "glacial_wings", "seraph_", "crystal_shell",
+            "prayer_veil", "arcane_rune_circle", "wind_dash", "impacts_ground_slam",
+            "impacts_heavy_landing", "frost_nova", "fire_ring_nova", "fire_flame_pillar",
+            "tribal_drum", "night_plume", "mana_barrier", "lootBeam"
+        ]
+        return prefixes.contains { id.hasPrefix($0) }
+    }
+    /// 吐息/射线类片段：存在怪物真实口部/胸核发射点 `casterMuzzle` 时直接从该点喷出
+    private static func isMuzzleBreathClip(_ id: String) -> Bool {
+        id.hasPrefix("fire_fire_breath") || id.hasPrefix("ice_breath") || id.hasPrefix("astral_eclipse_beam")
+    }
+    /// 由施法者口部/武器/胸核发出的吐息、射线、藤鞭与光环：随巨型 Boss 体型适当上抬发射点
+    private static func isElevatedCasterClip(_ id: String) -> Bool {
+        let prefixes = [
+            "fire_fire_breath", "ice_breath", "astral_eclipse_beam", "shadow_eclipse_corona",
+            "nature_vine_whip", "wolf_frost_howl", "warlord_roar", "arcane_spell_charge",
+            "arcane_overdrive", "arcane_time_clock"
+        ]
+        return prefixes.contains { id.hasPrefix($0) }
     }
     private var live: [Instance] = []
     private var seen: Set<String> = []
@@ -103,6 +141,9 @@ final class MeadowPixelFXPlayer {
                 for k in 0..<n {
                     live.append(Instance(clip: clip, event: e, start: s.start + e.at + Double(k) * (e.stagger ?? 0), target: k, sourceKey: s.key,
                                          direction: s.direction, geo: s.geo,
+                                         casterScale: s.casterScale, targetScales: s.targetScales,
+                                         casterLift: s.casterLift, targetChestLifts: s.targetChestLifts,
+                                         casterMuzzle: s.casterMuzzle,
                                          back: clip.back ? makeLayer() : nil, front: clip.front ? makeLayer() : nil))
                 }
             }
@@ -112,7 +153,12 @@ final class MeadowPixelFXPlayer {
         let fps = book.fps, U = MeadowPixelFX.unit
         var keep: [Instance] = []
         for var i in live {
-            if let s = byKey[i.sourceKey] { i.geo = s.geo; i.direction = s.direction }
+            if let s = byKey[i.sourceKey] {
+                i.geo = s.geo; i.direction = s.direction
+                i.casterScale = s.casterScale; i.targetScales = s.targetScales
+                i.casterLift = s.casterLift; i.targetChestLifts = s.targetChestLifts
+                i.casterMuzzle = s.casterMuzzle
+            }
             let t = time - i.start, clip = i.clip, e = i.event
             let flight = e.anchor == "fly" ? (e.flight ?? 0.2) : 0
             let ended = clip.loop == true ? (e.anchor == "fly" ? t > flight : t > 6) : t * fps >= Double(clip.n)
@@ -124,29 +170,65 @@ final class MeadowPixelFXPlayer {
             var f = Int(t * fps)
             f = clip.loop == true ? f % clip.n : min(clip.n - 1, f)
             let dir = i.direction < 0 ? -1.0 : 1.0
-            // 锚点（脚底，布局单位）
+            // 按施法者/目标体型动态匹配特效尺寸与锚点高度
             let g = i.geo
-            let tgt = g.targets.isEmpty ? g.casterFoot : g.targets[min(i.target, g.targets.count - 1)].foot
-            var ax: Double, ay: Double
+            let tIdx = min(i.target, max(0, g.targets.count - 1))
+            let tgt = g.targets.isEmpty ? g.casterFoot : g.targets[tIdx].foot
+            let tgtScale = i.targetScales.indices.contains(tIdx) ? i.targetScales[tIdx] : 1.0
+            let avgTargetScale = i.targetScales.isEmpty ? 1.0 : i.targetScales.reduce(0, +) / Double(i.targetScales.count)
+            let tgtLift = i.targetChestLifts.indices.contains(tIdx) ? i.targetChestLifts[tIdx] : 0.0
+            let scaleMul: Double
             switch e.anchor {
-            case "caster": ax = g.casterFoot.x; ay = g.casterFoot.y
+            case "caster":
+                scaleMul = max(0.78, min(1.95, i.casterScale))
+            case "center":
+                // Keep hero-cast AOE pixel density crisp while letting colossal bosses unleash huge AOE waves
+                let heroCastCap = i.casterScale > 1.25 ? 1.85 : 1.38
+                scaleMul = max(0.85, min(heroCastCap, max(0.55 + 0.45 * avgTargetScale, 0.52 + 0.48 * i.casterScale)))
+            case "fly":
+                scaleMul = max(0.76, min(1.75, i.casterScale))
+            default: // "target"
+                let fromBigCaster = i.casterScale > 1.15 ? (0.55 + 0.45 * i.casterScale) : 1.0
+                let ontoTarget = 0.50 + 0.50 * tgtScale
+                scaleMul = max(0.80, min(1.58, max(ontoTarget, fromBigCaster)))
+            }
+            let Us = U * scaleMul
+            var ax: Double, ay: Double
+            var usedMuzzle = false
+            switch e.anchor {
+            case "caster":
+                if let m = i.casterMuzzle, Self.isMuzzleBreathClip(clip.id) {
+                    ax = m.x; ay = m.y; usedMuzzle = true
+                } else {
+                    ax = g.casterFoot.x
+                    ay = g.casterFoot.y - (Self.isElevatedCasterClip(clip.id) ? i.casterLift * 0.65 : 0)
+                }
             case "center":
                 let c = Double(max(1, g.targets.count))
                 ax = g.targets.reduce(0) { $0 + $1.foot.x } / c; ay = g.targets.reduce(0) { $0 + $1.foot.y } / c
             case "fly":
-                // 和预览一样：从施法者胸前（离地 lift 像素、往前 12 像素）飞到目标胸口，略带抛物线
+                // 巨型远程怪直接从真实口部/炮口起飞，落向目标真实胸口高度
                 let k = min(1, max(0, t / max(0.01, flight))), lift = (e.lift ?? 26) * U, arc = (e.arc ?? 4) * U
                 let a = g.casterFoot, b = tgt
-                ax = a.x + dir * 12 * U + (b.x - a.x - dir * 22 * U) * k
-                ay = a.y - lift + (b.y - a.y + lift - 14 * U) * k - sin(k * .pi) * arc
-            default: ax = tgt.x; ay = tgt.y
+                let startX = i.casterMuzzle?.x ?? (a.x + dir * 12 * U)
+                let startY = i.casterMuzzle?.y ?? (a.y - lift)
+                let endX = b.x - dir * 10 * U
+                let endY = b.y - 14 * U - tgtLift * 0.55
+                ax = startX + (endX - startX) * k
+                ay = startY + (endY - startY) * k - sin(k * .pi) * arc
+            default:
+                ax = tgt.x
+                ay = tgt.y - (Self.isGroundedClip(clip.id) ? 0 : tgtLift * 0.55)
             }
-            ax += dir * (e.dx ?? 0) * U; let footY = e.anchor == "fly" ? tgt.y : ay
-            ay += (e.dy ?? 0) * U
+            if !usedMuzzle {
+                ax += dir * (e.dx ?? 0) * Us
+                ay += (e.dy ?? 0) * Us
+            }
+            let footY = e.anchor == "fly" ? tgt.y : (e.anchor == "caster" ? g.casterFoot.y : tgt.y)
             let images = MeadowPixelFX.images(clip)
-            let w = Double(clip.w) * U, h = Double(clip.h) * U
-            let x = dir > 0 ? ax - Double(clip.ox) * U : ax - (Double(clip.w - clip.ox)) * U
-            let frame = CGRect(x: x, y: ay - Double(clip.oy) * U, width: w, height: h)
+            let w = Double(clip.w) * Us, h = Double(clip.h) * Us
+            let x = dir > 0 ? ax - Double(clip.ox) * Us : ax - (Double(clip.w - clip.ox)) * Us
+            let frame = CGRect(x: x, y: ay - Double(clip.oy) * Us, width: w, height: h)
             let behind = e.behind == true
             for (layer, idx, z) in [(i.back, f, footY - 0.5), (i.front, (clip.back ? clip.n : 0) + f, behind ? footY - 0.5 : footY + 0.5)] {
                 guard let layer else { continue }

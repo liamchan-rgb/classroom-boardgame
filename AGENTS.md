@@ -1,3 +1,18 @@
+## 怪物体型按强度分层（含巨型破框 Boss）与技能特效按体型匹配、德鲁伊与自然系像素特效全量重做（2026-12-01，基于最新 `d799a4d`，未改版本号、未存档）
+
+围绕「怪物体型按强度分层、比例更真实、Boss 可巍峨破框且技能特效匹配怪物大小」及「德鲁伊与对应自然/树精/蘑菇怪物技能特效质感统一重做」完成两项升级：
+- **22 种怪物强度分层体型与终极 Boss 破框表现**（`MonsterVisual.swift`、`MeadowPartyStageView.swift`、`ClassroomMiniGames.swift`）：
+  - 废除原先 0.88/0.94/1.04 几乎无差别的扁平缩放，以英雄身高（约 135 世界单位）为基准重构 5 档生态比例：初级小怪（`slime` 0.52、`acornBandit` 0.56、`goblinArcher` 0.58、`hopShroom` 0.62、`bubbleCrab`/`wolf` 0.64，低于英雄）→ 中阶游击怪（0.78–0.94，接近英雄）→ 重装精英（`stoneGuardian` 0.88、`runeKnight` 1.06、`frostAlphaWolf` 1.18、`crystalGolem` 1.24）→ 区域 Boss（`mushroomKing` 1.38、`caveTroll` 1.48、`goblinWarlord` 1.56）→ **终极巨型 Boss**（`thornTreant` 2.04、`ruinDragon` 2.28、`frostPhoenix` 2.42、`eclipseBehemoth` 2.82，身高 437–609 世界单位，可高耸至画面顶端并自然破框超出边缘）。现有 22 套像素立绘在放大至巨型 Boss 比例后经实景检视像素密度与英雄一致、轮廓锐利，无需重绘或触碰 837 项锁定原文件。
+  - 新增 `spriteVisibleHeightPx` / `visualHeight` / `fxScale` / `footprintRadius` / `isColossal` 与真实前躯近战落点校准（保持近战英雄稳踏战道 `foot.y - 72`）；单巨型 Boss 战自动后移落脚点（`applyColossalSoloAnchor`）避免顶脸；怪物血条、目标箭头、行动中标签与飘字按实际身高贴头并对破框 Boss 做顶距安全夹紧（`visibleWorldTopY + 76`），小游戏 `BossStage` / `CampStage` 同步按 `scale` / `fxScale` 联动体型与反击特效规模。
+- **技能特效动态匹配怪物体型与补齐 Boss 技能映射**（`MeadowPixelFX.swift`、`MeadowPartyStageView.swift`、`MeadowSkillProcedural.swift`）：
+  - `MeadowPixelFXSource` 接入 `casterScale`、`targetScales`、`casterLift`、`targetChestLifts` 与 `casterMuzzle`：巨型 Boss 自身施放的吐息/射线/光环/护盾随体型最高放大至 1.95×，`fire_fire_breath` / `ice_breath` / `astral_eclipse_beam` 直接从怪物真实口部/胸核 `casterMuzzle` 喷出；命中巨型怪的斩击/爆裂自动抬升至躯干高度且限制英雄施法倍率上限防像素块过粗；贴地法阵/藤根/古树类特效始终稳固贴地；同步补齐 `monsterDragonFlame` → `dragonFlame`、`monsterDragonScale` → `dragonScaleWard`、`stoneSkin` → `ironBulwark` 像素特效别名，修复遗迹魔龙实机未触发像素龙焰吐息的问题；护盾球与镜头震屏强度随 Boss 体型联动。
+- **德鲁伊与自然/树精/蘑菇系 9 组像素特效彻底重做**（`PixelFXRecipes.dataset/recipes.json` 及 9 组 `PixelFX_*.imageset/`）：
+  - 彻底淘汰原先塑料感圆球树、棕色方柱护盾与软边喷枪孢子云，统一采用与 `MeadowMonsterThornTreant` / `nature_healing_bloom_24` / `nature_leaf_storm` 一致的 HD-2D 像素画风（1px 深色描边、5 阶古木树皮竖纹与苔藓/翡翠符文、分层锯齿像素树冠与拜耳抖动，零软边模糊，完整 `back`/`front` 前后景景深分离）：
+  - 重做 `elder_tree_bloom`（生命古树 / 古木再生：盘结古木树根、纵纹树皮与发光心木符文、分层像素树冠、垂挂金露与飘叶）、`bark_aegis_shell`（树皮灵甲 / 橡木壁垒 / 藤蔓缠壁 / 树心护壁：6 面曲面古木苔藓符文盾板 + 螺旋缠绕绿藤）、`thorn_vine_erupt`（荆棘缠绕：编织暗绿荆棘藤笼与红白尖刺）、`thorn_root_sweep`（根须横扫 / 荆棘缠绕：7 根弧形古木巨根配破土土堆与展根底座）、`nature_vine_whip`（带高密度像素残影弧的荆棘藤鞭）、`thorn_spore_cloud` / `cap_spore_slam` / `spore_bubble_coat`（像素斑点毒菇与轮廓分明的荧光孢子云/冲击波/虹彩孢子泡）及 `wildwood_breeze_wave`（林野清风流线与翻飞橡叶花瓣）。
+- **实测与未实测边界**：
+  - 新增 `MonsterVisualTests.testMonsterScalesFollowStrengthAndRealisticProportions` 单测；全量运行 `scripts/local-build.sh test` 全部通过（工程配置与 837 项锁定原文件零改动校验、工具单测、`ProbeCore` 9/9、`GameCore` 全套件零失败）；`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译产出 `artifacts/ClassroomProbe.app`，`xcrun assetutil --info Assets.car` 验证 9/9 组重做 `PixelFX_*` 纹理完整打包。
+  - 通过隔离 Mac Catalyst 战斗渲染宿主（纯内存 `persist: nil` 会话，零改动本地课堂数据）进行了两轮实景战斗舞台渲染与目视检查（德鲁伊「生命古树」+ 初级小怪群、「树皮灵甲」+ 精英怪群、「荆棘缠绕」+ 千年古树精、遗迹魔龙破框喷火龙焰、蚀星古巨像破框压迫感与护盾/血条夹紧），并据此完成了龙息口部锚点、根须破土底座与黑边血条顶距精修。尚未在真机 iPad 或外接 TV 上人工连续实测全 22 种怪物的完整回合动画、冰晶霜凰吐息与小游戏实机帧率。
+
 ## 老师退场修复、六打老师对战、走到移动用完为止、小游戏奖励改商店转盘、商店背包切换、转盘恢复格子（2026-11-28，基于v0.32.4/build48，未改版本号、未存档）
 
 用户反馈六项：

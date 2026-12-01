@@ -62,4 +62,31 @@ final class MonsterVisualTests:XCTestCase {
             XCTAssertLessThanOrEqual(anchor.y+100,header-9)
         }
     }
+    func testMonsterScalesFollowStrengthAndRealisticProportions() throws {
+        let slime = try XCTUnwrap(MonsterVisualSpec.find("slime"))
+        let goblin = try XCTUnwrap(MonsterVisualSpec.find("goblinArcher"))
+        let stone = try XCTUnwrap(MonsterVisualSpec.find("stoneGuardian"))
+        let crystal = try XCTUnwrap(MonsterVisualSpec.find("crystalGolem"))
+        let troll = try XCTUnwrap(MonsterVisualSpec.find("caveTroll"))
+        let treant = try XCTUnwrap(MonsterVisualSpec.find("thornTreant"))
+        let dragon = try XCTUnwrap(MonsterVisualSpec.find("ruinDragon"))
+        let phoenix = try XCTUnwrap(MonsterVisualSpec.find("frostPhoenix"))
+        let behemoth = try XCTUnwrap(MonsterVisualSpec.find("eclipseBehemoth"))
+
+        // Monotonic strength-to-size progression: starter < elite < regional boss < colossal endgame boss
+        XCTAssertLessThan(slime.visualHeight, 120)
+        XCTAssertLessThan(goblin.visualHeight, stone.visualHeight)
+        XCTAssertLessThan(stone.visualHeight, crystal.visualHeight)
+        XCTAssertLessThan(crystal.visualHeight, troll.visualHeight)
+        XCTAssertLessThan(troll.visualHeight, treant.visualHeight)
+        XCTAssertLessThan(treant.visualHeight, dragon.visualHeight)
+        XCTAssertLessThan(dragon.visualHeight, behemoth.visualHeight)
+        XCTAssertGreaterThan(behemoth.visualHeight, 480)
+        XCTAssertTrue(treant.isColossal && dragon.isColossal && phoenix.isColossal && behemoth.isColossal)
+        XCTAssertFalse(slime.isColossal || stone.isColossal || troll.isColossal)
+        // Skill FX scale tracks monster size smoothly from tiny starters to colossal bosses
+        XCTAssertLessThan(slime.fxScale, 0.95)
+        XCTAssertGreaterThan(treant.fxScale, 1.65)
+        XCTAssertGreaterThan(behemoth.fxScale, 2.0)
+    }
 }

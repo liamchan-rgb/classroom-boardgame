@@ -7,24 +7,92 @@ public struct MonsterVisualSpec:Equatable {
     public init(id:String){self.id=id}
     public var asset:String { "MeadowMonster"+id.prefix(1).uppercased()+id.dropFirst() }
     public static let bossIDs:Set<String>=["caveTroll","ruinDragon","mushroomKing","goblinWarlord","thornTreant","frostPhoenix","eclipseBehemoth"]
+    public static let colossalBossIDs:Set<String>=["thornTreant","ruinDragon","frostPhoenix","eclipseBehemoth"]
     public static let apexIDs:Set<String>=["crystalGolem","frostAlphaWolf"]
-    public var scale:Double { Self.bossIDs.contains(id) ? 1.04 : Self.apexIDs.contains(id) ? 0.94 : 0.88 }
-    public var hitAnchor:PartyPoint {
-        // Y is anchored at battle-lane strike elevation (~foot.y - 72: 158 for 0.88, 163 for 0.94, 171 for 1.04)
-        // so melee heroes stay grounded on the lane while X tracks each species' true torso center.
-        let points:[String:PartyPoint]=[
-            "slime":PartyPoint(110,158),"wolf":PartyPoint(110,158),"goblinArcher":PartyPoint(198,158),
-            "stoneGuardian":PartyPoint(183,158),"caveTroll":PartyPoint(190,171),"ruinDragon":PartyPoint(152,171),
-            "hopShroom":PartyPoint(140,158),"acornBandit":PartyPoint(129,158),"bubbleCrab":PartyPoint(136,158),
-            "stingWasp":PartyPoint(143,158),"brambleSprite":PartyPoint(130,158),"goblinShaman":PartyPoint(145,158),
-            "emberLizard":PartyPoint(131,158),"shadowOwl":PartyPoint(133,158),"runeKnight":PartyPoint(132,158),
-            "crystalGolem":PartyPoint(129,163),"frostAlphaWolf":PartyPoint(129,163),"mushroomKing":PartyPoint(135,171),
-            "goblinWarlord":PartyPoint(117,171),"thornTreant":PartyPoint(130,171),"frostPhoenix":PartyPoint(130,171),
-            "eclipseBehemoth":PartyPoint(135,171)
-        ]
-        return points[id] ?? PartyPoint(94,152)
+
+    /// Strength-tiered, ecologically realistic scale (relative to hero height ≈ 135 world units):
+    /// tiny starters (< hero) -> skirmishers (~hero) -> heavy elites (1.4–1.8×) -> regional bosses (2.0–2.4×) ->
+    /// colossal endgame bosses (2.9–3.9× hero, towering up to & breaking past the upper stage edge!).
+    public var scale:Double {
+        switch id {
+        // Tier 1: Starter critters (HP 8–12)
+        case "slime":           return 0.52
+        case "acornBandit":     return 0.56
+        case "goblinArcher":    return 0.58
+        case "hopShroom":       return 0.62
+        case "bubbleCrab":      return 0.64
+        case "wolf":            return 0.64
+        // Tier 2: Mid-small skirmishers (HP 14–22)
+        case "stingWasp":       return 0.78
+        case "goblinShaman":    return 0.78
+        case "brambleSprite":   return 0.84
+        case "shadowOwl":       return 0.88
+        case "emberLizard":     return 0.94
+        // Tier 3: Heavy elites & sentinels (HP 24–36)
+        case "stoneGuardian":   return 0.88
+        case "runeKnight":      return 1.06
+        case "frostAlphaWolf":  return 1.18
+        case "crystalGolem":    return 1.24
+        // Tier 4: Regional bosses & warlords (HP 36–54)
+        case "mushroomKing":    return 1.38
+        case "caveTroll":       return 1.48
+        case "goblinWarlord":   return 1.56
+        // Tier 5: Colossal endgame bosses (HP 60–96) — towering up to & breaking past screen top!
+        case "thornTreant":     return 2.04
+        case "ruinDragon":      return 2.28
+        case "frostPhoenix":    return 2.42
+        case "eclipseBehemoth": return 2.82
+        default:                return 0.88
+        }
     }
-    public func hitPoint(at foot:PartyPoint)->PartyPoint {PartyPoint(foot.x+(hitAnchor.x-178.5)*scale,foot.y+(hitAnchor.y-240)*scale)}
+
+    /// True for colossal endgame bosses whose height towers near or past the top edge of the battle stage.
+    public var isColossal:Bool { Self.colossalBossIDs.contains(id) }
+
+    /// Actual opaque artwork height (pixels inside the 384×256 motion cell) for exact header/FX elevation.
+    public var spriteVisibleHeightPx:Double {
+        let heights:[String:Double]=[
+            "slime":190,"acornBandit":166,"hopShroom":147,"bubbleCrab":148,"wolf":183,"goblinArcher":222,
+            "stingWasp":160,"goblinShaman":172,"brambleSprite":178,"shadowOwl":174,"emberLizard":156,"stoneGuardian":222,
+            "runeKnight":186,"frostAlphaWolf":176,"crystalGolem":196,"mushroomKing":192,"caveTroll":222,"goblinWarlord":202,
+            "thornTreant":214,"ruinDragon":222,"frostPhoenix":220,"eclipseBehemoth":216
+        ]
+        return heights[id] ?? 200
+    }
+
+    /// Rendered silhouette height in battle world units.
+    public var visualHeight:Double { spriteVisibleHeightPx * scale }
+
+    /// Dynamic skill-FX multiplier matched to monster size (hero baseline = 1.0; tiny critters ~0.86, colossal bosses up to ~2.12).
+    public var fxScale:Double { max(0.76, min(2.12, 0.56 + 0.56 * scale)) }
+
+    /// Ground selection ring radius scaled proportionally to monster footprint.
+    public var footprintRadius:Double { max(58, min(205, 110 * scale)) }
+
+    /// True visual torso center in world coordinates (for ranged spells, hit bursts, and boss breath/beam origins).
+    public func visualTorsoCenter(at foot:PartyPoint)->PartyPoint {
+        let centerOffsetX:Double = (id == "ruinDragon" ? -16 : id == "wolf" || id == "frostAlphaWolf" ? -12 : 0) * scale
+        return PartyPoint(foot.x + centerOffsetX, foot.y - visualHeight * 0.46)
+    }
+
+    public var hitAnchor:PartyPoint {
+        // Y keeps exact battle-lane melee strike elevation (`foot.y - 72`) across every species scale
+        // so melee heroes always stay grounded on the lane; X places strike contact cleanly at each species'
+        // front body face (never clipping into colossal bosses, never hovering far from tiny starters).
+        let frontOffsetWorld:[String:Double]=[
+            "slime":-72,"acornBandit":-50,"hopShroom":-48,"bubbleCrab":-52,"wolf":-78,"goblinArcher":-52,
+            "stingWasp":-56,"goblinShaman":-56,"brambleSprite":-68,"shadowOwl":-64,"emberLizard":-74,"stoneGuardian":-76,
+            "runeKnight":-82,"frostAlphaWolf":-96,"crystalGolem":-102,"mushroomKing":-104,"caveTroll":-116,"goblinWarlord":-124,
+            "thornTreant":-130,"ruinDragon":-150,"frostPhoenix":-136,"eclipseBehemoth":-152
+        ]
+        let dxWorld = frontOffsetWorld[id] ?? -76
+        return PartyPoint(178.5 + dxWorld / scale, 240.0 - 72.0 / scale)
+    }
+
+    public func hitPoint(at foot:PartyPoint)->PartyPoint {
+        PartyPoint(foot.x + (hitAnchor.x - 178.5) * scale, foot.y + (hitAnchor.y - 240) * scale)
+    }
+
     public var contactX:Double {
         ["slime":20,"wolf":6,"stoneGuardian":72,"caveTroll":50,
          "hopShroom":32,"bubbleCrab":30,"brambleSprite":38,"runeKnight":56,

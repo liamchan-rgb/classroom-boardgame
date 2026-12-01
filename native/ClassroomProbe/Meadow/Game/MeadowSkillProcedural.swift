@@ -156,6 +156,9 @@ enum MeadowSkillProcedural {
         if info[action] != nil && !action.hasPrefix("hit") && !action.hasPrefix("proj") && action != "natural20" && action != "shieldDome" { return action }
         switch action {
         case "simpleGuard", "shieldPotion", "ironbarkElixir", "crystalBarrierFlask", "support": return "shieldDome"
+        case "monsterDragonFlame": return "dragonFlame"
+        case "monsterDragonScale": return "dragonScaleWard"
+        case "stoneSkin": return "ironBulwark"
         default: return nil
         }
     }

@@ -1985,12 +1985,13 @@ private struct BossStage: View {
     var body: some View {
         if let b = model.boss {
             let spec = MonsterVisualSpec.find(b.monster) ?? MonsterVisualSpec(id: b.monster)
-            let bossH = (288.0 * spec.scale) * unit
-            // Keep Boss feet solidly grounded on the stone courtyard flagstones (`footY ≈ 574`).
+            // Strength-graded colossal boss height in Boss Raid (towering right up toward top banner!)
+            let bossH = CGFloat(min(460.0, max(285.0, 245.0 + max(0.0, spec.scale - 0.8) * 125.0))) * unit
+            // Keep Boss feet solidly grounded on the stone courtyard flagstones (`footY ≈ 576`).
             let bossFoot = CGPoint(x: 946 * unit, y: 576 * unit)
             let bossCenterY = bossFoot.y - bossH * 0.44
             let bossHitPt = CGPoint(
-                x: bossFoot.x + CGFloat(spec.hitAnchor.x - 178.5) * (bossH / 256.0) * 0.85,
+                x: bossFoot.x - bossH * 0.14,
                 y: bossFoot.y - bossH * 0.42
             )
             let bossMouthPt = CGPoint(x: bossFoot.x - bossH * 0.30, y: bossFoot.y - bossH * 0.48)
@@ -2000,7 +2001,7 @@ private struct BossStage: View {
                 y: spots.isEmpty ? 520 * unit : spots.map(\.y).reduce(0, +) / CGFloat(spots.count) + 52 * unit
             )
             let cue = bossCounterCue(b.monster)
-            let fxScale = 2.05 * unit
+            let fxScale = CGFloat(min(2.65, 1.45 * spec.fxScale)) * unit
 
             ZStack(alignment: .topLeading) {
                 // 1) Twin Glowing Pixel Stone Braziers planted solidly on the mossy ruins flagstones flanking the Boss
@@ -2286,7 +2287,7 @@ private struct CampStage: View {
             let dist = CampDefense.length - c.position
             let species = model.campWaveSpecies[min(c.wave, max(0, model.campWaveSpecies.count - 1))]
             let spec = MonsterVisualSpec.find(species) ?? MonsterVisualSpec(id: species)
-            let monsterH: CGFloat = (c.wave == 2 ? 236 : c.wave == 1 ? 198 : 172) * CGFloat(max(0.92, spec.scale)) * unit
+            let monsterH: CGFloat = CGFloat(min(325.0, max(145.0, 108.0 + spec.scale * 112.0))) * unit
             let monsterFootX = dist > 0 ? (left + CGFloat(dist - 1) * cell + cell / 2) : 332 * unit
             let monsterFootY = trailY - 2 * unit
             let monsterCenterY = monsterFootY - monsterH * 0.44
