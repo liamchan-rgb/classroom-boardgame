@@ -1647,6 +1647,108 @@
       "cols": 19,
       "back": true,
       "front": true
+    },
+    {
+      "id": "bossShieldArcaneForm",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
+    },
+    {
+      "id": "bossShieldArcaneIdle",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 24,
+      "cols": 12,
+      "back": true,
+      "front": true,
+      "loop": true
+    },
+    {
+      "id": "bossShieldArcaneHit",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
+    },
+    {
+      "id": "bossShieldNatureForm",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
+    },
+    {
+      "id": "bossShieldNatureIdle",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 24,
+      "cols": 12,
+      "back": true,
+      "front": true,
+      "loop": true
+    },
+    {
+      "id": "bossShieldNatureHit",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
+    },
+    {
+      "id": "bossShieldAstralForm",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
+    },
+    {
+      "id": "bossShieldAstralIdle",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 24,
+      "cols": 12,
+      "back": true,
+      "front": true,
+      "loop": true
+    },
+    {
+      "id": "bossShieldAstralHit",
+      "w": 180,
+      "h": 150,
+      "ox": 110,
+      "oy": 130,
+      "n": 12,
+      "cols": 12,
+      "back": true,
+      "front": true
     }
   ],
   "recipes": {

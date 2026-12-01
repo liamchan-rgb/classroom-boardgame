@@ -1,3 +1,16 @@
+## 大型 Boss 专属非全包护盾像素特效与 Boss 运镜防裁切头部修复（2026-12-01，基于 `2383400`，未改版本号、未存档）
+
+响应用户反馈「大型不规则 Boss 不适合用全包球形护盾，且运镜过去会裁切掉头部」完成两项优化：
+- **大型/不规则 Boss 专属三主题护盾特效**（`MeadowPixelFX.swift`、`MeadowPartyStageView.swift`、`PixelFXRecipes.dataset/recipes.json` 及 9 组 `PixelFX_bossShield*.imageset/`）：
+  - 废除大型怪物（`scale >= 1.20`，覆盖 `crystalGolem`、`mushroomKing`、`caveTroll`、`goblinWarlord`、`thornTreant`、`ruinDragon`、`frostPhoenix`、`eclipseBehemoth`）沿用拉伸球形泡泡盾的做法，改为「脚下广域透视符文法阵 + 面朝英雄一侧的弧面六边形晶体光盾 + 浮空菱形护盾晶核」的非全包护盾构图，完整保留 Boss 头部、王冠、双翼与树冠轮廓，不遮脸不穿模；中小型怪与英雄维持原 `.bubble` 护盾。
+  - 新增 3 套 180×150 HD-2D 像素护盾序列（各含 `Form` 12 帧 / `Idle` 24 帧循环 / `Hit` 12 帧，完整 `back`/`front` 景深分离，零改动 837 项锁定原文件）：`bossShieldNature`（翡翠苔藓与鎏金，配千年古树精/蘑菇王）、`bossShieldAstral`（紫晶星轨与圣金，配蚀星古巨像/水晶魔像）、`bossShieldArcane`（冰蓝奥术与锻金，配遗迹魔龙/冰晶霜凰/洞穴巨魔/哥布林督军）；通过 `MeadowPixelShield.Style` 与按物种校准的 `frontShiftX`（如遗迹魔龙 `-92` 避开吻部龙颚）精准贴合前躯战位。
+- **战斗导演运镜防裁切 Boss 头部、射线居中与实时血条顶距保护**（`MeadowPartyStageView.swift`、`MeadowPixelFX.swift`）：
+  - 修复原运镜焦点取近战脚踝击打位（`foot.y - 72`）+ 强推近缩放（+30%）+ 6.5% 黑色电影遮幅导致巨型 Boss 头部与王冠被切掉的问题：`cameraFramedGeometry` 对高大怪物聚焦真实上躯（`foot.y - visualHeight * 0.58`）；按 `shotMaxBossSpan` 动态限制推近倍率上限并将遮幅收窄至 1.8%–3.5%；在运镜期间加入向上护顶补偿（`minShotY`，受上背景板边界安全夹紧），并微调单巨型 Boss 待机落脚点（`applyColossalSoloAnchor`）留出充足顶空。
+  - 在 `worldTransform` 与 `barTop` 算出后实时回夹怪物血条顶距（`liveTopWorldY`），确保放大或运镜施法期间 Boss 名称/血条/护盾值始终完整露出在黑边之下不被裁切；同步修正 `astral_eclipse_beam` 等脚底锚点（`oy > 0.65 * h`）射线片段在走 `casterMuzzle` 时的中轴偏移，使蚀星射线从蚀星古巨像发光胸核水平直穿英雄阵线。
+- **实测与未实测边界**：
+  - 全量通过 `scripts/local-build.sh test`（工程配置校验、837 项锁定原文件零改动校验、工具单测、`ProbeCore` 9/9、`GameCore` 73/73 零失败）；`MAC_OPEN=0 scripts/local-build.sh mac` 编译产出 `artifacts/ClassroomProbe.app`，`xcrun assetutil --info Assets.car` 确认 9/9 组 `PixelFX_bossShield*` 完整打包。
+  - 通过隔离 Mac Catalyst 渲染宿主（纯内存 `persist: nil` 会话，零改动本机课堂数据）完成两轮实景渲染与目视复核（千年古树精自然护盾 + 荆棘缠绕、遗迹魔龙奥术护盾 + 破框喷火龙焰运镜、蚀星古巨像星穹护盾 + 蚀星射线运镜），确认 Boss 头部/双翼/光环与顶部血条均 100% 无裁切且护盾位于前躯外侧。尚未在真机 iPad / 外接 TV 上连续实测 `bossShield*Hit` 受击闪烁动画、`frostPhoenix` 运镜及小游戏联机帧率。
+
 ## 怪物体型按强度分层（含巨型破框 Boss）与技能特效按体型匹配、德鲁伊与自然系像素特效全量重做（2026-12-01，基于最新 `d799a4d`，未改版本号、未存档）
 
 围绕「怪物体型按强度分层、比例更真实、Boss 可巍峨破框且技能特效匹配怪物大小」及「德鲁伊与对应自然/树精/蘑菇怪物技能特效质感统一重做」完成两项升级：

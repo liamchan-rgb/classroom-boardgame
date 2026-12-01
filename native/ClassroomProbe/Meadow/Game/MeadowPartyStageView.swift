@@ -53,12 +53,13 @@ final class MeadowPartyStageView:UIView {
         return viewCentreY - Double(bounds.height / baseScale) / 2
     }
     /// When a solo colossal endgame boss (`thornTreant`, `ruinDragon`, `frostPhoenix`, `eclipseBehemoth`) faces the party,
-    /// anchor its feet deeper into the clearing so its huge silhouette dominates the right half without crowding front heroes.
+    /// anchor its feet slightly deeper & lower into the clearing so its full silhouette (including horns/crown/wings)
+    /// dominates the right half with majestic headroom instead of crowding front heroes or clipping its head.
     private func applyColossalSoloAnchor(state value:GameState) {
         guard rivalIDs.isEmpty,monsterIDs.count == 1,let mid=monsterIDs.first,let u=value.units[mid],
               let spec=MonsterVisualSpec.find(u.templateID),spec.isColossal else { return }
         let slot=PartyVisual.slot(mid)
-        let target:PartyPoint = zoom <= 1.05 ? PartyPoint(760,492) : zoom <= 1.30 ? PartyPoint(960,645) : PartyPoint(1115,730)
+        let target:PartyPoint = zoom <= 1.05 ? PartyPoint(765,522) : zoom <= 1.30 ? PartyPoint(965,665) : PartyPoint(1115,748)
         if let cur=PartyVisual.feet[slot],abs(cur.x-target.x)>1 || abs(cur.y-target.y)>1 {
             PartyVisual.feet[slot]=target
             updateViewCentre()
@@ -850,8 +851,37 @@ final class MeadowPartyStageView:UIView {
             for unit in state.units.values where renderIDs.contains(unit.id) && unit.isAlive {
                 let shield=displayedVitals(for:unit.id,health:unit.health,shield:unit.shield).shield
                 guard shield>0,let baseFoot=PartyVisual.foot(unit.id) else { continue }
-                let shieldWide:Double = unit.kind == .monster ? max(0.95, (MonsterVisualSpec.find(unit.templateID)?.fxScale ?? 1.2) * 1.28) : 1.0
-                pixelShields.append(MeadowPixelShield(id:unit.id,foot:liveFeet[unit.id] ?? baseFoot,wide:shieldWide,age:birth[unit.id].map { sceneTime-$0 } ?? (sceneTime+10),hitAge:contact[unit.id].map { sceneTime-$0 } ?? -1))
+                let spec = unit.kind == .monster ? MonsterVisualSpec.find(unit.templateID) : nil
+                let style:MeadowPixelShield.Style
+                let shieldWide:Double
+                let frontShiftX:Double
+                if let spec,spec.scale >= 1.20 {
+                    // Large & irregular bosses use dedicated non-enveloping curved front-flank aegis barriers + ground ward rings!
+                    switch spec.id {
+                    case "thornTreant","mushroomKing": style = .bossNature
+                    case "eclipseBehemoth","crystalGolem": style = .bossAstral
+                    default: style = .bossArcane
+                    }
+                    shieldWide = max(0.92,min(1.36,0.70 + spec.scale * 0.24))
+                    switch spec.id {
+                    case "ruinDragon": frontShiftX = -92
+                    case "goblinWarlord": frontShiftX = -38
+                    case "eclipseBehemoth": frontShiftX = -18
+                    case "frostPhoenix": frontShiftX = -24
+                    case "thornTreant": frontShiftX = -10
+                    default: frontShiftX = -6
+                    }
+                } else {
+                    style = .bubble
+                    shieldWide = unit.kind == .monster ? max(0.85,min(1.25,spec?.fxScale ?? 1.0)) : 1.0
+                    frontShiftX = 0
+                }
+                pixelShields.append(MeadowPixelShield(
+                    id:unit.id,foot:liveFeet[unit.id] ?? baseFoot,wide:shieldWide,
+                    age:birth[unit.id].map { sceneTime-$0 } ?? (sceneTime+10),
+                    hitAge:contact[unit.id].map { sceneTime-$0 } ?? -1,
+                    style:style,frontShiftX:frontShiftX
+                ))
             }
             fx.shields=[]
         }
@@ -882,14 +912,50 @@ final class MeadowPartyStageView:UIView {
         // The shake itself: a continuous multi-axis rattle driven by the summed trauma (see MeadowSkillProcedural.shake).
         let rattle=MeadowSkillProcedural.shake(trauma:min(1,trauma),time:sceneTime)
         // Director shot: close-up on whoever casts, a swing to the targets on release, a slow pull back.
+        // For tall/colossal bosses, focus on true upper torso, soften zoom-in & letterbox, and tilt cleanly upward
+        // so the boss's head, horns, crown and wings are NEVER sliced off by camera movement!
         var shot=MeadowSkillProcedural.Shot.idle
+        var shotInvolvedBossHeadY:Double?
+        var shotMaxBossSpan:Double=0
         if !still {
+            func cameraFramedGeometry(for e:MeadowPartyProcEvent)->MeadowSkillProcedural.Geometry {
+                var g=e.geometry(live:liveFeet)
+                if let cu=state.units[e.casterID],cu.kind == .monster,let spec=MonsterVisualSpec.find(cu.templateID),spec.visualHeight > 190 {
+                    g.caster = .init(g.casterFoot.x, g.casterFoot.y - spec.visualHeight * 0.58)
+                }
+                for idx in g.targets.indices where idx < e.targetIDs.count {
+                    let tid=e.targetIDs[idx]
+                    if let tu=state.units[tid],tu.kind == .monster,let spec=MonsterVisualSpec.find(tu.templateID),spec.visualHeight > 190 {
+                        g.targets[idx] = .init(chest:.init(g.targets[idx].foot.x, g.targets[idx].foot.y - spec.visualHeight * 0.58), foot:g.targets[idx].foot)
+                    }
+                }
+                return g
+            }
             for e in procVFX {
-                let s=MeadowSkillProcedural.shot(skill:e.skill,t:sceneTime-e.start,geo:e.geometry(live:liveFeet))
-                if s.weight>shot.weight { shot=s }
+                let s=MeadowSkillProcedural.shot(skill:e.skill,t:sceneTime-e.start,geo:cameraFramedGeometry(for:e))
+                if s.weight>shot.weight {
+                    shot=s
+                    shotInvolvedBossHeadY=nil;shotMaxBossSpan=0
+                    for uid in [e.casterID]+e.targetIDs {
+                        if let u=state.units[uid],u.kind == .monster,u.isAlive,let spec=MonsterVisualSpec.find(u.templateID),spec.visualHeight > 230,let foot=liveFeet[uid] ?? PartyVisual.foot(uid) {
+                            let headY=foot.y - spec.visualHeight - 16
+                            shotInvolvedBossHeadY = shotInvolvedBossHeadY.map { min($0,headY) } ?? headY
+                            shotMaxBossSpan = max(shotMaxBossSpan, spec.visualHeight + 44)
+                        }
+                    }
+                }
             }
         }
         let worldScale=baseScale,layoutUnit=bounds.width/760
+        // Cap director zoom-in when framing tall/colossal bosses so their full upper silhouette remains unclipped!
+        if shot.weight>0,shotMaxBossSpan>0,worldScale>0.01 {
+            let visibleHAtRest=Double(bounds.height/worldScale)
+            let headroomZoomCap=max(0.03,min(shot.zoom,(visibleHAtRest/(shotMaxBossSpan*1.05))-1.0))
+            shot.zoom=min(shot.zoom,max(0.03,headroomZoomCap)*shot.weight)
+        }
+        // Soften cinema letterbox bars when a colossal boss is in the shot so bars never slice off horns/crown/HP!
+        let barFraction:CGFloat = shotMaxBossSpan > 340 ? 0.018 : (shotMaxBossSpan > 240 ? 0.035 : 0.065)
+        let barH=bounds.height*barFraction*CGFloat(shot.weight)
         // Zoom enough to keep the world's edge out of view while it rattles.
         let cover=CGFloat(abs(rattle.dx)+abs(kick.dx))*layoutUnit/(bounds.width/2)+CGFloat(abs(rattle.rotation)+abs(kick.rotation))*0.6
         let totalZoom=CGFloat(kick.zoom+shot.zoom+rattle.zoom)+cover,sceneScale=worldScale*(1+totalZoom)
@@ -899,13 +965,33 @@ final class MeadowPartyStageView:UIView {
             let maxX=worldWidth/2*(1-1/(1+Double(totalZoom))),slackY=max(0,min(viewCentreY+159*zoom,758*zoom-viewCentreY)-Double(bounds.height/(2*sceneScale)))+30
             shotX=CGFloat(min(maxX,max(-maxX,-(shot.focusX-worldWidth/2)*shot.weight)))*sceneScale
             shotY=CGFloat(min(slackY,max(-slackY,-(shot.focusY-viewCentreY)*0.8*shot.weight)))*sceneScale
+            // Head-protection tilt: smoothly pan camera UPWARD so a tall/colossal boss's head stays below the top edge + cinema bar!
+            if let headY=shotInvolvedBossHeadY {
+                let desiredTopScreenY = barH + 14
+                let minShotY = desiredTopScreenY - bounds.midY - CGFloat(headY - viewCentreY) * sceneScale
+                let plateCeilingShotY = -bounds.midY - CGFloat(-159 * zoom - viewCentreY) * sceneScale
+                if minShotY > shotY {
+                    let targetY = min(plateCeilingShotY, minShotY)
+                    shotY = shotY + (targetY - shotY) * CGFloat(shot.weight)
+                }
+            }
         }
         var worldTransform=CGAffineTransform(translationX:(CGFloat(kick.dx+rattle.dx))*layoutUnit+shotX,y:(CGFloat(kick.dy+rattle.dy))*layoutUnit+shotY)
         worldTransform=worldTransform.rotated(by:CGFloat(kick.rotation+rattle.rotation)).scaledBy(x:sceneScale,y:sceneScale)
         world.transform=worldTransform;cameraTransform=worldTransform;cameraWidth=bounds.width+bounds.height*4096
-        // Cinema bars: while the lens is on a close-up, black bars slide in at the top and bottom, so the camera work reads at a glance.
-        let barH=bounds.height*0.065*CGFloat(shot.weight)
         barTop.frame=CGRect(x:0,y:0,width:bounds.width,height:barH);barBottom.frame=CGRect(x:0,y:bounds.height-barH,width:bounds.width,height:barH)
+        // Re-clamp monster HP bars against the live camera transform & top cinema bar so tall/colossal bosses'
+        // nameplates never clip behind barTop during zoom-in or cast shots.
+        if sceneScale > 0.01 {
+            let liveTopWorldY = viewCentreY + Double((barH + 8 - bounds.midY - shotY - CGFloat(kick.dy + rattle.dy) * layoutUnit) / sceneScale)
+            for id in monsterIDs {
+                guard let label = labels[id], !label.isHidden else { continue }
+                if label.frame.minY < CGFloat(liveTopWorldY) {
+                    label.frame.origin.y = CGFloat(liveTopWorldY)
+                }
+            }
+            fx.visibleTopY = max(visibleWorldTopY, liveTopWorldY)
+        }
         fx.setNeedsDisplay()
     }
     /// UIKit lays this view out again whenever a subview changes size - and the camera's zoom changes the world's size every frame. Layout
