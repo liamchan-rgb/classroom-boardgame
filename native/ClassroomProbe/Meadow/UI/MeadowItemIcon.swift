@@ -91,44 +91,10 @@ enum MeadowItemIcon {
     }
 }
 
-/// 物品品级（和像素图标的特效一致）：普通 灰白 / 稀有 蓝 / 史诗 紫 / 传说 橙金。
-/// 掉落动画、获得物品的确认框、背包卡片、商店卡片与转盘扇面统一按它分级呈现。
-enum MeadowItemRarity: Int, Comparable, CaseIterable {
-    case common = 0, rare, epic, legendary
+/// 物品品级（复用 GameCore `ItemRarity`，在此补充 UIKit 配色与像素流光后缀）：普通 灰白 / 稀有 蓝 / 史诗 紫 / 传说 橙金。
+typealias MeadowItemRarity = ItemRarity
 
-    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
-
-    static func of(_ id: String, item: ItemDefinition? = nil) -> MeadowItemRarity {
-        switch id {
-        case "greatSword", "runeArmor", "actionRing", "revivalStone",
-             "frostWand", "knightHalberd", "chainmailCoat", "windrunnerGarb", "eagleEyeLens",
-             "galeLongbow", "galeArmor", "galeCharm", "oakHammer", "oakArmor", "oakCharm",
-             "ironbarkElixir", "honeySalve":
-            return .rare
-        case "starlightBlade", "starlightArmor", "starlightCharm",
-             "flameAxe", "thunderCrossbow", "emeraldScepter", "shadowTwinblades",
-             "mithrilPlate", "arcaneMantle", "rubyHeartPendant", "chronoPocketwatch",
-             "emberStaff", "emberArmor", "emberCharm",
-             "superPotion", "crystalBarrierFlask":
-            return .epic
-        case "legendaryStaff", "dragonFangSword", "dragonArmor", "dragonCharm",
-             "sunbreakerBlade", "astralGreatbow", "titanFortressArmor", "phoenixFeatherRobe",
-             "crownOfValor", "infinityHourglass",
-             "aegisLance", "aegisArmor", "aegisCharm", "astralCodex", "astralArmor", "astralCharm",
-             "phoenixNectar", "starlightElixir", "aegisCrystal":
-            return .legendary
-        default:
-            switch item?.setID {
-            case "galeHunter"?, "oakBastion"?: return .rare
-            case "starlight"?, "emberArcana"?: return .epic
-            case "dragonMark"?, "aegisSeraph"?, "astralSovereign"?: return .legendary
-            default: return .common
-            }
-        }
-    }
-
-    var title: String { ["普通", "稀有", "史诗", "传说"][rawValue] }
-    var stars: String { ["★", "★★", "★★★", "★★★★"][rawValue] }
+extension ItemRarity {
 
     /// 暗底/发光特效色（用于粒子、光柱、转盘高亮与深色舞台）
     var color: UIColor {
@@ -182,24 +148,6 @@ enum MeadowItemRarity: Int, Comparable, CaseIterable {
 
     /// 像素特效片段名的后缀（lootBeamRare / collectEpic …）；普通物品没有光柱
     var clipSuffix: String? { [nil, "Rare", "Epic", "Legendary"][rawValue] }
-
-    /// 卡片上一眼可读的 1 行核心属性摘要（用于背包卡片、商店卡片与奖池列表）
-    static func shortStat(_ item: ItemDefinition) -> String {
-        var parts: [String] = []
-        if let attack = item.attack {
-            parts.append("\(attack.dice.label) 距\(attack.range)")
-        }
-        let a = item.attributes
-        if a.maximumHealth != 0 { parts.append("生命+\(a.maximumHealth)") }
-        if a.damage != 0 { parts.append("伤害+\(a.damage)") }
-        if a.baseAP != 0 { parts.append("行动+\(a.baseAP)") }
-        if a.maximumAP != 0 { parts.append("上限+\(a.maximumAP)") }
-        if a.range != 0 { parts.append("射程+\(a.range)") }
-        if item.heal > 0 { parts.append("回血+\(item.heal)") }
-        if item.shield > 0 { parts.append("护盾\(item.shield)") }
-        if item.kind == .revivalStone { parts.append("复活半血") }
-        return parts.prefix(2).joined(separator: " · ")
-    }
 }
 
 /// 统一的高可读性物品卡片（供背包与商店复用）：顶部品质彩条、实心品质胶囊、套装标、装备/数量/提升角标、

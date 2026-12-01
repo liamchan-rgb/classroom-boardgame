@@ -67,7 +67,8 @@ final class MeadowEncounterPreviewView:UIView {
         kindPill.backgroundColor=value.boss ? UIColor(red:0.78,green:0.18,blue:0.16,alpha:1) : MeadowPreviewPalette.primary
         title.text=value.title
         let alive=value.monsters.filter{$0.health>0}.count
-        status.text=value.cleared ? "此处敌人已清理":completed ? "行程已结算 · 只读预览":value.canInteract ? "\(alive) 只存活 · 已抵达可开战":"\(alive) 只存活 · 抵达后可开战"
+        let scaleSuffix=(alive>0 && !value.cleared && !completed) ? (value.participantCount.map{"（按 \($0) 人动态调整）"} ?? "") : ""
+        status.text=value.cleared ? "此处敌人已清理":completed ? "行程已结算 · 只读预览":(value.canInteract ? "\(alive) 只存活 · 已抵达可开战":"\(alive) 只存活 · 抵达后可开战")+scaleSuffix
         enter.isEnabled=value.canInteract;enter.configuration?.title=value.cleared ? "已清理":"开始战斗"
         guard renderedMonsters != value.monsters else{return};renderedMonsters=value.monsters
         for v in stack.arrangedSubviews{stack.removeArrangedSubview(v);v.removeFromSuperview()}

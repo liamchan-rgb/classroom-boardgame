@@ -400,6 +400,33 @@ public extension MeadowCampaignSession {
     func drawQuestion(_ draw:QuizDraw,for player:String?,kind:QuizKind?=nil,excluding:Set<Int>=[])->Int? {
         var g=SystemRandomNumberGenerator();return drawQuestion(draw,for:player,kind:kind,excluding:excluding,using:&g)
     }
+    /// Endless Trial Tower draw strategy: strictly prioritizes course mistakes first, then unasked questions,
+    /// then any remaining questions in `draw` (excluding `excluding` when possible).
+    func drawTowerQuestion<G:RandomNumberGenerator>(_ draw:QuizDraw,excluding:Set<Int>=[],using random:inout G)->Int? {
+        let pool=quizPool(draw)
+        guard !pool.isEmpty else{return nil}
+        let mistakes=mistakenQuestions(for:nil)
+        let mistakePool=pool.filter{mistakes.contains($0) && !excluding.contains($0)}
+        if let picked=mistakePool.randomElement(using:&random) { return picked }
+        let unasked=unaskedQuestions(for:nil)
+        let unaskedPool=pool.filter{unasked.contains($0) && !excluding.contains($0)}
+        if let picked=unaskedPool.randomElement(using:&random) { return picked }
+        let rest=pool.filter{!excluding.contains($0)}
+        return (rest.isEmpty ? pool:rest).randomElement(using:&random)
+    }
+    func drawTowerQuestion(_ draw:QuizDraw,excluding:Set<Int>=[])->Int? {
+        var g=SystemRandomNumberGenerator();return drawTowerQuestion(draw,excluding:excluding,using:&g)
+    }
+    /// Students who previously answered `index` wrong or skipped it prior to `before` (for Endless Trial Tower revenge crit).
+    func previousMistakers(forQuestion index:Int,before:Date?=nil)->Set<String> {
+        let cutoff=before?.timeIntervalSince1970
+        return Set(quizLog.compactMap{a->String? in
+            guard a.question==index else{return nil}
+            if let cutoff,a.at>=cutoff-0.001{return nil}
+            let missed=(a.skipped==true) || a.correct.isEmpty || !a.correct.allSatisfy{$0}
+            return missed ? a.player:nil
+        })
+    }
     /// Every flash card of the current course, in bank order (the same deck for every student and the class).
     func practiceDeck(for player:String)->[Int] {classFlashDeck}
     var classFlashDeck:[Int] {let bank=quizBank;return courseIndices.filter{bank[$0].type == .flashcard}}

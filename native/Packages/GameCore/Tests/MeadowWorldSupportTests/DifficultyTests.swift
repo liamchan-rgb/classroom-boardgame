@@ -279,4 +279,71 @@ final class DifficultyTests:XCTestCase {
         try s.retreatAfterWipe()
         XCTAssertEqual(s.engine.state.units["p1"]!.health,1);XCTAssertEqual(s.engine.state.units["p2"]!.health,fresh.engine.state.units["p2"]!.health)
     }
+
+    func testUnifiedParticipantScalingBenchmarksSplitTeamsMultiEnemyHalvingAndWoundedRetreat() throws {
+        let catalog = try MeadowCampaignSession.catalog()
+        // Benchmark table from Spec §2.3
+        let slime = try catalog.monster("slime")
+        let guardian = try catalog.monster("stoneGuardian")
+        let troll = try catalog.monster("caveTroll")
+        let dragon = try catalog.monster("ruinDragon")
+        let behemoth = try catalog.monster("eclipseBehemoth")
+
+        XCTAssertEqual(GameDifficulty.easy.monsterAttributes(slime.attributes, participants: 1).maximumHealth, 4)
+        XCTAssertEqual(GameDifficulty.easy.monsterAttributes(slime.attributes, participants: 1).damage, -2)
+        XCTAssertEqual(GameDifficulty.normal.monsterAttributes(dragon.attributes, participants: 4).maximumHealth, 122)
+        XCTAssertEqual(GameDifficulty.normal.scaledShield(dragon.shield, participants: 4), 14)
+        XCTAssertEqual(GameDifficulty.hard.monsterAttributes(guardian.attributes, participants: 4).maximumHealth, 61)
+        XCTAssertEqual(GameDifficulty.hard.scaledShield(guardian.shield, participants: 4), 10)
+        XCTAssertEqual(GameDifficulty.nightmare.monsterAttributes(behemoth.attributes, participants: 6, enemyCount: 1).maximumHealth, 461)
+        XCTAssertEqual(GameDifficulty.nightmare.scaledShield(behemoth.shield, participants: 6), 46)
+        XCTAssertEqual(GameDifficulty.nightmare.monsterAttributes(behemoth.attributes, participants: 6, enemyCount: 1).damage, 6)
+        XCTAssertEqual(GameDifficulty.nightmare.monsterAttributes(troll.attributes, participants: 6, enemyCount: 1).maximumHealth, 230)
+        // Multi-enemy halving: 6 participants adds +1 instead of +2 when enemies >= 2
+        XCTAssertEqual(GameDifficulty.normal.monsterAttributes(slime.attributes, participants: 6, enemyCount: 3).damage, 1)
+
+        // Split 3 teams (2 students per team): Red team engages with n = 2 (100%), not inflated by total 6.
+        var cfg = MeadowMapConfiguration.suggested(total: 10, seed: 42)
+        cfg.starts = 3
+        let layout = try MeadowMapGenerator.generate(cfg)
+        let splitSession = try MeadowCampaignSession.new(
+            layout: layout,
+            studentClasses: ["spellblade", "ranger", "adventurer", "guardian", "acolyte", "scout"],
+            difficulty: .hard,
+            studentTeams: [0, 0, 1, 1, 2, 2]
+        )
+        let node = try XCTUnwrap(splitSession.engine.state.map.nodes.first { $0.kind == .combat }?.id)
+        try splitSession.configureEncounter(node: node, templates: ["stoneGuardian"])
+        let mID = "m-\(node)-1"
+        var save = splitSession.snapshot
+        save.archive.state.units["p1"]!.nodeID = node
+        save.archive.state.units["p2"]!.nodeID = node
+        let redFight = try MeadowCampaignSession(save: save)
+        let previewRed = try XCTUnwrap(redFight.encounterPreview(node: node, actor: "p1"))
+        XCTAssertEqual(previewRed.participantCount, 2)
+        XCTAssertEqual(previewRed.monsters[0].maximumHealth, 36)
+        try redFight.interactCurrentNode(actor: "p1")
+        XCTAssertEqual(redFight.engine.state.units[mID]?.health, 36)
+        XCTAssertEqual(try GameRules.attributes(redFight.engine.state.units[mID]!, catalog: catalog).damage, 2)
+
+        // Mid-battle join does NOT mutate already-spawned monster HP.
+        _ = try redFight.enter(host: true, name: "林老师", classID: "dragonKnight", team: "party", appearance: nil)
+        XCTAssertEqual(redFight.engine.state.units[mID]?.health, 36)
+
+        // Damage down to 50% (18/36), retreat, then solo survivor (n = 1 -> 70% = 25 max HP -> 50% = 13 HP, >= 1) engages.
+        try redFight.engine.apply(.setHealth(unit: mID, value: 18, killer: nil))
+        try redFight.leaveBattle()
+        var soloSave = redFight.snapshot
+        soloSave.archive.state.units["p3"]!.nodeID = node
+        let soloSession = try MeadowCampaignSession(save: soloSave)
+        try soloSession.leave("p4")
+        try soloSession.selectPlayer("p3")
+        let previewSolo = try XCTUnwrap(soloSession.encounterPreview(node: node, actor: "p3"))
+        XCTAssertEqual(previewSolo.participantCount, 1)
+        XCTAssertEqual(previewSolo.monsters[0].maximumHealth, 25)
+        XCTAssertEqual(previewSolo.monsters[0].health, 13)
+        try soloSession.interactCurrentNode(actor: "p3")
+        XCTAssertEqual(try GameRules.attributes(soloSession.engine.state.units[mID]!, catalog: catalog).maximumHealth, 25)
+        XCTAssertEqual(soloSession.engine.state.units[mID]?.health, 13)
+    }
 }

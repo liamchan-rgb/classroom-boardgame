@@ -88,6 +88,61 @@ public struct ClassDefinition: Codable, Equatable, Identifiable {
 public enum ItemSlot: String, Codable, CaseIterable { case weapon, armor, accessory }
 public enum ItemKind: String, Codable { case equipment, consumable, revivalStone }
 
+/// Item rarity tier shared across drop generation, trial heirlooms, and shop/bag UI.
+public enum ItemRarity: Int, Comparable, CaseIterable, Codable {
+    case common = 0, rare, epic, legendary
+    public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+    public static func of(_ id: String, item: ItemDefinition? = nil) -> ItemRarity {
+        switch id {
+        case "greatSword", "runeArmor", "actionRing", "revivalStone",
+             "frostWand", "knightHalberd", "chainmailCoat", "windrunnerGarb", "eagleEyeLens",
+             "galeLongbow", "galeArmor", "galeCharm", "oakHammer", "oakArmor", "oakCharm",
+             "ironbarkElixir", "honeySalve":
+            return .rare
+        case "starlightBlade", "starlightArmor", "starlightCharm",
+             "flameAxe", "thunderCrossbow", "emeraldScepter", "shadowTwinblades",
+             "mithrilPlate", "arcaneMantle", "rubyHeartPendant", "chronoPocketwatch",
+             "emberStaff", "emberArmor", "emberCharm",
+             "superPotion", "crystalBarrierFlask":
+            return .epic
+        case "legendaryStaff", "dragonFangSword", "dragonArmor", "dragonCharm",
+             "sunbreakerBlade", "astralGreatbow", "titanFortressArmor", "phoenixFeatherRobe",
+             "crownOfValor", "infinityHourglass",
+             "aegisLance", "aegisArmor", "aegisCharm", "astralCodex", "astralArmor", "astralCharm",
+             "phoenixNectar", "starlightElixir", "aegisCrystal":
+            return .legendary
+        default:
+            switch item?.setID {
+            case "galeHunter"?, "oakBastion"?: return .rare
+            case "starlight"?, "emberArcana"?: return .epic
+            case "dragonMark"?, "aegisSeraph"?, "astralSovereign"?: return .legendary
+            default: return .common
+            }
+        }
+    }
+
+    public var title: String { ["普通", "稀有", "史诗", "传说"][rawValue] }
+    public var stars: String { ["★", "★★", "★★★", "★★★★"][rawValue] }
+
+    public static func shortStat(_ item: ItemDefinition) -> String {
+        var parts: [String] = []
+        if let attack = item.attack {
+            parts.append("\(attack.dice.label) 距\(attack.range)")
+        }
+        let a = item.attributes
+        if a.maximumHealth != 0 { parts.append("生命+\(a.maximumHealth)") }
+        if a.damage != 0 { parts.append("伤害+\(a.damage)") }
+        if a.baseAP != 0 { parts.append("行动+\(a.baseAP)") }
+        if a.maximumAP != 0 { parts.append("上限+\(a.maximumAP)") }
+        if a.range != 0 { parts.append("射程+\(a.range)") }
+        if item.heal > 0 { parts.append("回血+\(item.heal)") }
+        if item.shield > 0 { parts.append("护盾\(item.shield)") }
+        if item.kind == .revivalStone { parts.append("复活半血") }
+        return parts.prefix(2).joined(separator: " · ")
+    }
+}
+
 public struct ItemDefinition: Codable, Equatable, Identifiable {
     public var id: String
     public var name: String

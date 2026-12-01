@@ -332,6 +332,33 @@ struct Evaluation {
             let teams = Set(state.players.filter { fields.contains($0.nodeID) }.map { $0.teamID ?? "" })
             if let heroes, !heroes.isEmpty { participants = state.players.map(\.id).filter(heroes.contains) }
             else if !teams.isEmpty { participants = state.players.filter { teams.contains($0.teamID ?? "") }.map(\.id) }
+            // Lock unified participant-count + difficulty scaling once when entering PVE combat.
+            let activeFighters = PartyScaling.clampedParticipants(max(1, participants.filter { state.units[$0]?.isAlive == true }.count))
+            let difficulty = state.effectiveDifficulty
+            let enemyCount = monsters.count
+            for id in monsters {
+                var enemy = try unit(id)
+                let def = try catalog.monster(enemy.templateID)
+                let oldMax = max(1, try GameRules.attributes(enemy, catalog: catalog).maximumHealth)
+                let scaledAttrs = difficulty.monsterAttributes(def.attributes, participants: activeFighters, enemyCount: enemyCount)
+                let newMax = max(1, scaledAttrs.maximumHealth)
+                enemy.baseAttributes = scaledAttrs
+                if enemy.health >= oldMax {
+                    enemy.health = newMax
+                } else {
+                    enemy.health = min(newMax, max(1, (enemy.health * newMax + oldMax / 2) / oldMax))
+                }
+                if enemy.shield > 0 {
+                    let targetShield = difficulty.scaledShield(def.shield, participants: activeFighters)
+                    let baseMapShield = max(1, difficulty.scaledShield(def.shield, participants: 2))
+                    if enemy.health >= newMax && (enemy.shield == baseMapShield || enemy.shield == def.shield) {
+                        enemy.shield = targetShield
+                    } else {
+                        enemy.shield = min(targetShield, max(1, (enemy.shield * targetShield + baseMapShield / 2) / baseMapShield))
+                    }
+                }
+                state.units[id] = enemy
+            }
             participants += monsters
         } else {
             guard monsters.isEmpty else { throw GameError("PVP不加入怪物。") }

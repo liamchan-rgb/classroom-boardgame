@@ -98,6 +98,8 @@ final class MeadowTeacherCoordinator:ObservableObject {
     /// The flash card just made from the notes and put to the class (front, course): Esc on it raises its difficulty.
     /// The trip-bank question last called up from the notes (double-click): if nobody gets it right it goes up a star.
     var noteCardIndex:Int?
+    /// Students who had previously answered the current classwide question wrong or skipped it (for Trial Tower revenge ×2 crit).
+    var currentQuizRevenges:Set<String>=[]
     private var practiceModel:PracticeModel?
     /// The answer panel of the question on screen, docked beside the teacher's preview (not a sheet over it), so
     /// the preview, the map and the laser pointer stay usable while a question is up.
@@ -473,12 +475,16 @@ final class MeadowTeacherCoordinator:ObservableObject {
         guard let c=campaign,presentationHost != nil else{return}
         guard !c.courseIndices.isEmpty else{quiz=nil;dockContent=nil;message="当前课程没有题，先在题库里选课或导入。";revision += 1;return}
         if index == nil,QuizDrawSettings.shared.draw == nil {quiz=nil;openClassPicker();return}
-        guard let i=index ?? QuizDrawSettings.shared.draw.flatMap({c.drawQuestion($0,for:nil,excluding:excluding)}) else{
+        let pickedIndex=index ?? QuizDrawSettings.shared.draw.flatMap { draw in
+            miniGame?.kind == .tower ? c.drawTowerQuestion(draw,excluding:excluding) : c.drawQuestion(draw,for:nil,excluding:excluding)
+        }
+        guard let i=pickedIndex else{
             quiz=nil;message="这一档没有题，换个出题方式或难度。";revision += 1;openClassPicker();return
         }
         flushPendingSkippedMiniGame()
         quizToken += 1
         let shown=presented(i),start=Date()
+        currentQuizRevenges=c.previousMistakers(forQuestion:i,before:start)
         var q=shown.question
         // From the notes a flash card always shows its English side (a 鼻子 → nose card asks nose → 鼻子); the answer
         // is still recorded on the same card.
@@ -600,7 +606,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
         guard let c=campaign else{return}
         let others=c.engine.state.players.filter{!answered.contains($0.id) && !$0.host}
         endClassQuiz()
-        if let g=miniGame,(g.kind == .boss || g.kind == .camp),!g.finished,!others.isEmpty {
+        if let g=miniGame,(g.kind == .boss || g.kind == .camp || g.kind == .tower),!g.finished,!others.isEmpty {
             askRecordSkipped(question:index,answered:answered,practice:false,
                              pendingMiniGame:SkippedPrompt.PendingMiniGame(question:index,answers:answers,kindTitle:g.kind.title))
             return
@@ -1005,7 +1011,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     func install(_ session:MeadowCampaignSession){
         do{
             cancelEnemyWork()
-            miniGame=nil;skippedPrompt=nil
+            miniGame?.stopTowerTimer();miniGame=nil;skippedPrompt=nil
             if quizActive {abortQuiz()}
             try backend.install(session,role:.teacher)
             if let old=renderer {old.willMove(toParent:nil);old.view.removeFromSuperview();old.removeFromParent()}

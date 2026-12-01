@@ -1,3 +1,20 @@
+## 落地实现无尽试炼塔、跨局纯装备单局传承与统一动态难度（2026-12-01，基于 `35e4b0b`，未改版本号、未存档）
+
+严格按 `design/无尽试炼塔_跨局传承与动态难度企划_v1.txt` 完成全部三大模块开发与测试验证（未触碰已修好的单词卡/绘本注释逻辑）：
+- **统一「游戏难度 × 参战人数」动态缩放体系**（`Catalog.swift`、`Difficulty.swift`、`GameEngine.swift`、`Campaign.swift`、`EncounterPreview.swift`、`MeadowEncounterPreviewView.swift`）：
+  - 新增共享 `ItemRarity`（统一品级与核心属性摘要）及 `PartyScaling`（`1...7` 人血量 70%–275%、护盾 85%–187%、伤害 -1 至 +2 且多怪（敌≥2）正加值整数减半），补充 `GameDifficulty` 护盾倍率与试炼塔收敛血/攻基底。
+  - 在 `GameEngine.start(kind: .pve)` 进战瞬间按实际进战我方人数 `n` 锁定怪物最大生命、初始护盾与伤害加成（分兵仅计入战本队，撤退残血怪按比例重算且至少 1 HP，中途增援/退场不抖动已开战怪物血条；2 人标准局零漂移）；`encounterPreview(node:actor:)` 与遭遇浮窗按当前选中队伍人数实时换算预览并标注「（按 X 人动态调整）」。
+- **无尽试炼塔 10 分钟冲层模式**（`TrialTower.swift`、`TrialTowerViews.swift`、`QuizBank.swift`、`ClassroomMiniGames.swift`、`MeadowTeacherCoordinator.swift`、`MeadowTeacherDashboard.swift`）：
+  - 在「小游戏」菜单加入第 6 项 `无尽试炼塔`，并在全图战斗与首领清完时于底部提示栏提供一键入口「开启 10 分钟无尽试炼塔！」；支持 5/8/10 分钟倒计时、暂停/继续、老师 `P7` 参战勾选（开战前）、快捷喝药折叠菜单（隔离临时补给副本，不扣主行程背包）与提前结算；倒计时归零自动取消答题并锁定进结算，不卡半途。
+  - 答题直驱战斗：`drawTowerQuestion` 严格优先抽错题与未考题；答对 ★ 用真实武器骰 + `baseAP ≥ 4` 触发「迅捷连击」（第 2 击 75% 向上取整），★★ 按输出/奶坦职业定位释放招牌技能或武器攻击+群疗群盾，★★★ 触发 3 件套专属大招或职业终极技 `×1.3`；此前错题/跳过触发「雪耻暴击 ×2！」，全班 100% 答对触发「全班齐心 +25% 伤害」+ 全队 `+3` 护盾；倒地答对 1 题半血自救，全队团灭半血回退 1 层继续冲；第 `1/3/5/7/9+` 里程碑独立掉落去重纯装备（高难度品级上浮，未破 1 层但答对≥1题发 T1 参与装）。
+- **个人多选一单局传承与持久化**（`TowerProgressStore.swift`、`Campaign.swift`、`MeadowMapSettingsViewController.swift`）：
+  - 新增 `~/Library/Application Support/ClassroomMeadow/tower-heirlooms-v1.json` 原子存储班级最高层纪录与个人待领传承装备（严格校验 `kind == .equipment`）；双屏结算墙展示到层数/破纪录横幅/三大 MVP 徽章与个人掉装卡片，默认预选最高品级并可「确认锁定传承」后衔接「获胜者转盘」。
+  - `MeadowCampaignSave` 新增可选 `className`；「新地图」页按 `班级名 + 学生名` 自动匹配待领装备显示品级色 `✦ 装备名 [继承]` 徽章，提供默认开启的「带入上次试炼战利品」开关，开局直接穿戴并立即核销（请假学生及关闭开关时保留记录）。
+- **实测与未实测边界**：
+  - 更新 `generate_xcode_project.py` 与 `ClassroomProbe.xcodeproj`，`validate_xcode_project.py` 验证通过（95 Swift sources）。
+  - 新增 `DifficultyTests.testUnifiedParticipantScalingBenchmarksSplitTeamsMultiEnemyHalvingAndWoundedRetreat` 与 `TrialTowerTests` 5 项单测；运行 `scripts/local-build.sh test` 全量通过（`ClassroomProbeCoreTests` 9/9、`MeadowWorldSupportTests` 279/279、`MeadowClassroomSupportTests` 68/68、`MeadowBattleSupportTests` 110/110、`ClassroomGameCoreTests` 73/73，合计 539/539 零失败）；`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译产出 `artifacts/ClassroomProbe.app`。
+  - 尚未在实际运行中的 `ClassroomProbe.app` 窗口/外接 TV 或真机 iPad 上对无尽试炼塔战斗/结算舞台与新地图继承界面做人工目视与点击交互实测。
+
 ## 无尽试炼塔、跨局纯装备单局传承与大地图统一动态难度企划定案（2026-12-01，基于v0.32.4/build48，未改版本号、未存档）
 
 针对「下课前 10 分钟发挥装备优势 + 高频答题 + 试炼塔掉落跨局传承 + 大地图按队伍人数动态缩放」需求，完成玩法定案并输出交接企划 `design/无尽试炼塔_跨局传承与动态难度企划_v1.txt`：

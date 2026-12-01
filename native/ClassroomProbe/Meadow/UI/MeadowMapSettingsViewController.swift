@@ -34,10 +34,14 @@ final class MeadowMapSettingsViewController: UIViewController {
     private var profileLooks:[String:PlayerAppearance]=[:]
     private var profileButtons:[UIButton]=[]
     private var diceButtons:[UIButton]=[]
+    private var heirloomBadges:[UILabel]=[]
+    private let bringHeirloomsSwitch=UISwitch()
+    private let bringHeirloomsLabel=UILabel()
     /// 班级: a saved roster fills the student rows in one pick.
     private let rosterButton=UIButton(type:.system)
     private var rosterName:String?
     static let rosterStore=ClassRosterStore(url:FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("ClassroomMeadow/classes-v1.json"))
+    static let towerStore=TowerProgressStore()
     private var result: GeneratedMeadowMap?
     private var revision = 0
     private let gold = MeadowPreviewPalette.gold
@@ -151,6 +155,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             let summary=classSummaries[i];summary.numberOfLines=0
             let name=UITextField();name.placeholder="姓名";name.borderStyle = .roundedRect;name.textColor = MeadowPreviewPalette.ink;name.backgroundColor=MeadowPreviewPalette.glass(.medium);studentNames.append(name)
             name.widthAnchor.constraint(equalToConstant:110).isActive=true
+            name.addTarget(self,action:#selector(refreshHeirloomBadges),for:.editingChanged)
             let profiles=UIButton(type:.system);profileButtons.append(profiles)
             // One look button: shows the chosen face; its menu picks a random look or a saved character.
             let dice=UIButton(type:.system);dice.setTitle("外观",for:.normal);dice.setImage(UIImage(systemName:"dice.fill"),for:.normal)
@@ -176,12 +181,28 @@ final class MeadowMapSettingsViewController: UIViewController {
             }])
             diceButtons.append(dice)
             dice.setContentCompressionResistancePriority(.required,for:.horizontal);dice.widthAnchor.constraint(greaterThanOrEqualToConstant:86).isActive=true
+            let badge=UILabel()
+            badge.font=MeadowPreviewPalette.font(11,.heavy)
+            badge.textAlignment = .center
+            badge.layer.cornerRadius=7;badge.layer.cornerCurve = .continuous;badge.layer.borderWidth=1
+            badge.clipsToBounds=true;badge.isHidden=true
+            badge.setContentCompressionResistancePriority(.required,for:.horizontal)
+            heirloomBadges.append(badge)
             let team=teamPickers[i];team.selectedSegmentIndex=0;styleSegments(team,size:13);team.accessibilityLabel="P\(i+1)队伍"
             team.widthAnchor.constraint(equalToConstant:150).isActive=true
-            let line=UIStackView(arrangedSubviews:[number,name,dice,button,team]);line.spacing=8;line.alignment = .center
+            let line=UIStackView(arrangedSubviews:[number,name,dice,button,badge,team]);line.spacing=8;line.alignment = .center
             line.heightAnchor.constraint(greaterThanOrEqualToConstant:40).isActive=true
             classRows.append(line);partyCard.addArrangedSubview(line)
         }
+        bringHeirloomsSwitch.isOn=true
+        bringHeirloomsSwitch.onTintColor=MeadowPreviewPalette.primary
+        bringHeirloomsSwitch.addTarget(self,action:#selector(refreshHeirloomBadges),for:.valueChanged)
+        bringHeirloomsLabel.font = .systemFont(ofSize:13.5,weight:.semibold)
+        bringHeirloomsLabel.textColor=MeadowPreviewPalette.ink
+        bringHeirloomsLabel.numberOfLines=0
+        let heirloomRow=UIStackView(arrangedSubviews:[bringHeirloomsLabel,UIView(),bringHeirloomsSwitch])
+        heirloomRow.alignment = .center;heirloomRow.spacing=10
+        partyCard.addArrangedSubview(heirloomRow)
         refreshPartySummary()
         // The question bank lives in the top bar ("题库"); a new trip starts with it (roadside finds become quizzes).
         quizLabel.font = .systemFont(ofSize:14,weight:.semibold);quizLabel.numberOfLines=2
@@ -456,7 +477,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             guard let self else{return}
             do{
                 let saved=try Self.rosterStore.save(self.currentRoster(named:alert?.textFields?.first?.text ?? ""))
-                self.rosterName=saved.name;self.refreshRosterButton()
+                self.rosterName=saved.name;self.refreshRosterButton();self.refreshHeirloomBadges()
                 self.status.text="已保存班级“\(saved.name)”（\(saved.students.count)人）。"
             }catch{self.status.text="班级未保存："+error.localizedDescription}
         })
@@ -467,7 +488,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         alert.addAction(UIAlertAction(title:"取消",style:.cancel))
         alert.addAction(UIAlertAction(title:"删除",style:.destructive){[weak self] _ in
             guard let self else{return}
-            do{try Self.rosterStore.delete(name);if self.rosterName==name{self.rosterName=nil;self.refreshRosterButton()};self.status.text="已删除班级“\(name)”。"}
+            do{try Self.rosterStore.delete(name);if self.rosterName==name{self.rosterName=nil;self.refreshRosterButton();self.refreshHeirloomBadges()};self.status.text="已删除班级“\(name)”。"}
             catch{self.status.text="删除失败："+error.localizedDescription}
         })
         present(alert,animated:true)
@@ -500,7 +521,34 @@ final class MeadowMapSettingsViewController: UIViewController {
                 if picker.selectedSegmentIndex>=teams || (teams>1 && picker.tag==0) {picker.selectedSegmentIndex=i%teams;picker.tag=1}
                 if teams<2 {picker.tag=0}
             }
+            refreshHeirloomBadges()
         }catch{for label in classSummaries{label.text="职业信息读取失败："+error.localizedDescription}}
+    }
+    @objc private func refreshHeirloomBadges() {
+        let count=Int(studentCount.value)
+        let names=(0..<count).map{studentNames[$0].text ?? ""}
+        let catalog=try? MeadowCampaignSession.catalog()
+        let matches=(catalog.flatMap{try? Self.towerStore.previewHeirlooms(className:rosterName,studentNames:names,catalog:$0)}) ?? [:]
+        let enabled=bringHeirloomsSwitch.isOn
+        for i in heirloomBadges.indices {
+            let badge=heirloomBadges[i]
+            guard i<count,enabled,let entry=matches[i],let item=try? catalog?.item(entry.itemID) else {
+                badge.isHidden=true;continue
+            }
+            let r=MeadowItemRarity.of(item.id,item:item)
+            badge.text="  ✦ \(item.name) [继承]  "
+            badge.textColor=r.inkColor
+            badge.backgroundColor=r.surfaceTint
+            badge.layer.borderColor=r.borderColor.cgColor
+            badge.isHidden=false
+        }
+        if matches.isEmpty {
+            bringHeirloomsLabel.text="带入上次试炼战利品（当前名单暂无待领记录）"
+            bringHeirloomsLabel.textColor=MeadowPreviewPalette.muted
+        } else {
+            bringHeirloomsLabel.text=enabled ? "带入上次试炼战利品（命中 \(matches.count) 名学生，开局自动穿戴并核销）":"带入上次试炼战利品（已暂停本局带入，待领记录保留）"
+            bringHeirloomsLabel.textColor=enabled ? MeadowPreviewPalette.primary:MeadowPreviewPalette.muted
+        }
     }
     @objc private func startCampaign() {
         guard let result else{return}
@@ -518,7 +566,16 @@ final class MeadowMapSettingsViewController: UIViewController {
                     units=save.archive.state.units;appearance=save.appearanceID
                 }
                 try store.preserveCompletedCampaign()
-                let session=try MeadowCampaignSession.new(layout:result,appearanceID:appearance,playerClassID:config.playerClassID,companionClassID:config.companionClassID,studentClasses:Array(self.selectedClasses.prefix(Int(self.studentCount.value))),studentNames:self.studentNames.prefix(Int(self.studentCount.value)).map{$0.text ?? ""},playerAppearances:self.profileLooks,loadouts:units,difficulty:GameDifficulty.lastChosen,quizBank:self.quizBank,studentTeams:self.teamPickers.prefix(Int(self.studentCount.value)).map{max(0,$0.selectedSegmentIndex)},persist:store.write)
+                let count=Int(self.studentCount.value)
+                let namesList=self.studentNames.prefix(count).map{$0.text ?? ""}
+                let catalog=try MeadowCampaignSession.catalog()
+                let previewed=self.bringHeirloomsSwitch.isOn
+                    ? (try Self.towerStore.previewHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog))
+                    : [:]
+                let session=try MeadowCampaignSession.new(layout:result,appearanceID:appearance,playerClassID:config.playerClassID,companionClassID:config.companionClassID,studentClasses:Array(self.selectedClasses.prefix(count)),studentNames:namesList,playerAppearances:self.profileLooks,loadouts:units,difficulty:GameDifficulty.lastChosen,quizBank:self.quizBank,studentTeams:self.teamPickers.prefix(count).map{max(0,$0.selectedSegmentIndex)},className:self.rosterName,heirloomItems:previewed.mapValues(\.itemID),persist:store.write)
+                if self.bringHeirloomsSwitch.isOn,!previewed.isEmpty {
+                    _=try? Self.towerStore.redeemHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog)
+                }
                 self.presentCampaign(session)
             } catch {self.status.text="未开始新行程："+error.localizedDescription}
         }

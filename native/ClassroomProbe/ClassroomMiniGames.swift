@@ -16,13 +16,27 @@ import MeadowBattleSupport
 
 @MainActor final class MiniGameModel: ObservableObject {
     enum Kind: String, CaseIterable, Identifiable {
-        case boss, camp, race, memory, arena
+        case boss, camp, race, memory, arena, tower
         var id: String { rawValue }
         var title: String {
-            switch self { case .boss: "全班打Boss"; case .camp: "守护营地"; case .race: "答题赛跑"; case .memory: "翻牌寻宝"; case .arena: "擂台王" }
+            switch self {
+            case .boss: "全班打Boss"
+            case .camp: "守护营地"
+            case .race: "答题赛跑"
+            case .memory: "翻牌寻宝"
+            case .arena: "擂台王"
+            case .tower: "无尽试炼塔"
+            }
         }
         var icon: String {
-            switch self { case .boss: "flame.fill"; case .camp: "tent.fill"; case .race: "flag.checkered"; case .memory: "square.grid.3x3.fill"; case .arena: "crown.fill" }
+            switch self {
+            case .boss: "flame.fill"
+            case .camp: "tent.fill"
+            case .race: "flag.checkered"
+            case .memory: "square.grid.3x3.fill"
+            case .arena: "crown.fill"
+            case .tower: "flame.circle.fill"
+            }
         }
         var rule: String {
             switch self {
@@ -31,6 +45,7 @@ import MeadowBattleSupport
             case .race: "轮到的队答题，答对掷骰前进；踩礼物转转盘，踩闪电再冲3格，踩陷阱下回答错退2格；每次前进得金币和行动，冲线转转盘。"
             case .memory: "轮流翻两张牌，英文和中文配对后大声读出来，读对拿走宝箱（金币和行动）并再翻一次，获胜转转盘！"
             case .arena: "擂主与挑战者同答一题：挑战者独对或答对★★★即登台；每赢一场得金币和行动，连胜3场转转盘！"
+            case .tower: "限时冲层！全班答对直接按真装备/职业技能/套装大招齐射（基础AP≥4可连击，错题雪耻×2！），答对不到一半怪反击，第1/3/5/7/9+层掉纯装备带去下局！"
             }
         }
     }
@@ -60,6 +75,19 @@ import MeadowBattleSupport
     let memoryAvailablePairs: Int
     private let memoryPool: [(english: String, meaning: String)]
     private let memorySides: [MiniGameSide]
+    let catalog: GameCatalog
+    let className: String?
+    let hasHostHero: Bool
+    private let sourceState: GameState
+    private let hostHeroStudent: Student?
+    @Published var includeHostInTower: Bool
+    @Published var towerDurationMinutes: Int = 8
+    @Published var tower: TrialTower?
+    @Published var towerPicks: [String: TrialTowerDrop] = [:]
+    @Published var towerLocked = false
+    @Published var towerNewRecord = false
+    @Published var towerBestFloor = 0
+    var onTowerTimeExpired: (() -> Void)?
     @Published var boss: BossRaid?
     @Published var camp: CampDefense?
     var campWaveSpecies: [String] = ["slime", "wolf", "caveTroll"]
@@ -86,7 +114,8 @@ import MeadowBattleSupport
     private var dice: MiniGameDice
     private var memoryFXCounter = 0
     private var pendingID = 0
-    private var pending: (id: Int, round: MiniGameRound, token: Int?)?
+    private var pending: (id: Int, round: MiniGameRound, revenges: Set<String>, token: Int?)?
+    private var towerCountdownTimer: Timer?
 
     private static let miniGameFXClips: [String] = [
         "melee_heavy_cleave_51", "melee_heavy_cleave_36", "melee_spear_sweep", "shield_bash_wave",
@@ -102,12 +131,28 @@ import MeadowBattleSupport
         "warlord_roar_wave", "seraph_aegis_descend", "sonic_anthem_burst", "collectGold", "collectLegendary"
     ]
 
-    init(kind: Kind, state: GameState, playerIDs: [String], seats: (String) -> Int, bank: [QuizQuestion], course: [Int], memoryPairs: Int? = nil) {
+    init(
+        kind: Kind,
+        state: GameState,
+        catalog: GameCatalog? = nil,
+        className: String? = nil,
+        bestTowerFloor: Int = 0,
+        playerIDs: [String],
+        seats: (String) -> Int,
+        bank: [QuizQuestion],
+        course: [Int],
+        memoryPairs: Int? = nil
+    ) {
         self.kind = kind
+        self.catalog = (try? catalog ?? GameCatalog.initial()) ?? (try! GameCatalog.initial())
+        self.className = className
+        self.sourceState = state
+        self.towerBestFloor = bestTowerFloor
         let seed = UInt64(Date().timeIntervalSince1970 * 1000)
-        dice = MiniGameDice(seed: seed)
-        let ordered = state.players.filter { !$0.host }.sorted { (seats($0.id), $0.id) < (seats($1.id), $1.id) }
-        students = ordered.map { u in
+        var initialDice = MiniGameDice(seed: seed)
+        self.dice = initialDice
+
+        func makeStudent(_ u: GameUnit) -> Student {
             let look = PixelHeroLook.battle(unit: u, slot: playerIDs.firstIndex(of: u.id) ?? 0)
             let w = (u.equipment.weapon ?? "").lowercased()
             let style: Student.AttackStyle =
@@ -116,6 +161,13 @@ import MeadowBattleSupport
                 : .melee
             return Student(id: u.id, name: u.shortName, look: look, seat: seats(u.id), style: style)
         }
+
+        let ordered = state.players.filter { !$0.host }.sorted { (seats($0.id), $0.id) < (seats($1.id), $1.id) }
+        students = ordered.map(makeStudent)
+        let hostUnit = state.players.first(where: \.host)
+        hasHostHero = hostUnit != nil
+        includeHostInTower = hostUnit != nil
+        hostHeroStudent = hostUnit.map(makeStudent)
         let activeTeams = state.teams.filter { team in ordered.contains { $0.teamID == team.id } }
         isTeamMode = activeTeams.count >= 2
         var sides = MiniGameSide.sides(state)
@@ -134,6 +186,7 @@ import MeadowBattleSupport
                 st[u.id] = max(0, seats(u.id) - 1)
             }
         }
+        if let hostUnit { st[hostUnit.id] = 6 }
         studentTints = st
         let pool = MemoryMatch.candidates(bank, among: course)
         memoryPool = pool
@@ -141,7 +194,7 @@ import MeadowBattleSupport
         memoryAvailablePairs = min(12, pool.count)
         memorySides = sides
         // Prewarm full-body battle sprites & all mini-game pixel VFX in background for zero first-hit hitch.
-        PixelHeroAtlas.prepare(battle: students.map(\.look))
+        PixelHeroAtlas.prepare(battle: students.map(\.look) + (hostHeroStudent.map { [$0.look] } ?? []))
         MeadowPixelFX.prewarm()
         DispatchQueue.global(qos: .utility).async {
             let clips = Self.miniGameFXClips.compactMap { MeadowPixelFX.clips[$0] }
@@ -168,7 +221,102 @@ import MeadowBattleSupport
             let pairs = dice.shuffle(pool).prefix(count)
             memory = MemoryMatch(pairs: Array(pairs), sides: sides, seed: seed)
         case .arena: arena = ArenaKing(players: ordered.map(\.id))
+        case .tower:
+            MeadowMonsterFrames.retain(Set(["slime", "hopShroom", "acornBandit", "bubbleCrab", "wolf", "goblinArcher", "stingWasp", "brambleSprite", "goblinShaman", "stoneGuardian", "emberLizard", "shadowOwl", "mushroomKing", "caveTroll", "goblinWarlord", "runeKnight", "crystalGolem", "frostAlphaWolf", "thornTreant", "ruinDragon", "frostPhoenix", "eclipseBehemoth"]))
+            let built = try? TrialTower(state: state, catalog: self.catalog, includeHost: includeHostInTower, durationMinutes: towerDurationMinutes, dice: &initialDice)
+            self.dice = initialDice
+            self.tower = built
+            startTowerTimer()
         }
+    }
+
+    var towerParticipants: [Student] {
+        guard includeHostInTower, let host = hostHeroStudent else { return students }
+        return students + [host]
+    }
+
+    func towerStudent(_ id: String) -> Student? {
+        students.first { $0.id == id } ?? (hostHeroStudent?.id == id ? hostHeroStudent : nil)
+    }
+
+    func startTowerTimer() {
+        stopTowerTimer()
+        guard kind == .tower else { return }
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let tower = self.tower, !tower.finished, !tower.paused else { return }
+                if tower.remainingSeconds > 1 {
+                    self.tower?.remainingSeconds = tower.remainingSeconds - 1
+                } else {
+                    self.tower?.remainingSeconds = 0
+                    self.finishTowerNow(byTimeout: true)
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        towerCountdownTimer = t
+    }
+
+    func stopTowerTimer() {
+        towerCountdownTimer?.invalidate()
+        towerCountdownTimer = nil
+    }
+
+    func setTowerDuration(_ minutes: Int) {
+        guard kind == .tower, tower?.finished == false else { return }
+        towerDurationMinutes = [5, 8, 10].contains(minutes) ? minutes : 8
+        tower?.setDuration(minutes: towerDurationMinutes)
+    }
+
+    func toggleTowerPause() {
+        guard kind == .tower, tower?.finished == false else { return }
+        tower?.paused.toggle()
+        banner = tower?.paused == true ? "试炼倒计时已暂停" : "试炼继续！按 ⇧Q 出题冲层"
+    }
+
+    func toggleHostInTower() {
+        guard kind == .tower, hasHostHero, tower?.round == 0, tower?.finished == false else { return }
+        includeHostInTower.toggle()
+        let paused = tower?.paused ?? false
+        tower = try? TrialTower(state: sourceState, catalog: catalog, includeHost: includeHostInTower, durationMinutes: towerDurationMinutes, dice: &dice)
+        tower?.paused = paused
+        banner = includeHostInTower ? "已计入老师协同出战" : "仅学生出战"
+        beat += 1
+    }
+
+    func useTowerSupply(holderID: String, itemID: String, targetID: String) -> String? {
+        guard kind == .tower, var t = tower, !t.finished else { return nil }
+        do {
+            let ev = try t.useSupply(holderID: holderID, itemID: itemID, targetID: targetID, catalog: catalog)
+            tower = t
+            let targetName = towerStudent(targetID)?.name ?? targetID
+            let line = "\(ev.label)：\(targetName) " + [ev.heal > 0 ? "+\(ev.heal) 生命" : nil, ev.shield > 0 ? "+\(ev.shield) 护盾" : nil].compactMap { $0 }.joined(separator: " ")
+            banner = line
+            beat += 1
+            return line
+        } catch {
+            banner = error.localizedDescription
+            return error.localizedDescription
+        }
+    }
+
+    func finishTowerNow(byTimeout: Bool) {
+        guard kind == .tower, var t = tower, !t.finished else { return }
+        stopTowerTimer()
+        pending = nil
+        hasPendingRound = false
+        t.finishTower(catalog: catalog, dice: &dice)
+        tower = t
+        var defaultPicks: [String: TrialTowerDrop] = [:]
+        for hero in t.heroes where !hero.isHost && !hero.drops.isEmpty {
+            if let best = hero.drops.max(by: { ($0.rarity, $0.sourceFloor, $0.itemID) < ($1.rarity, $1.sourceFloor, $1.itemID) }) {
+                defaultPicks[hero.id] = best
+            }
+        }
+        towerPicks = defaultPicks
+        if byTimeout { onTowerTimeExpired?() }
+        banner = "试炼结束！到达第 \(t.highestFloorReached) 层 · 每位同学选 1 件装备带去下局"
+        beat += 1
     }
 
     func configureMemoryPairs(_ requested: Int) {
@@ -225,6 +373,7 @@ import MeadowBattleSupport
         case .race: race?.winner != nil
         case .memory: memory?.finished == true
         case .arena: false
+        case .tower: tower?.finished == true
         }
     }
     /// The students who get the winners' bonus.
@@ -241,6 +390,8 @@ import MeadowBattleSupport
             guard let a = arena else { return [] }
             let top = a.wins.values.max() ?? 0
             return top > 0 ? students.map(\.id).filter { a.wins[$0] == top } : []
+        case .tower:
+            return towerLocked ? students.map(\.id) : []
         }
     }
     /// Who answers the next question (turn games), for the teacher's bar.
@@ -257,27 +408,27 @@ import MeadowBattleSupport
     }
 
     /// A question was answered: applied once the answer card is gone (or straight away when none shows).
-    func queue(_ round: MiniGameRound, quiz token: Int?, fallback: Double = 3.2) {
+    func queue(_ round: MiniGameRound, quiz token: Int?, revenges: Set<String> = [], fallback: Double = 3.2) {
         guard !finished, kind != .memory else { return }
-        if let p = pending { pending = nil; hasPendingRound = false; apply(p.round) }
-        if token == nil { apply(round); return }
+        if let p = pending { pending = nil; hasPendingRound = false; apply(p.round, revenges: p.revenges) }
+        if token == nil { apply(round, revenges: revenges); return }
         pendingID += 1
         let entryID = pendingID
-        pending = (entryID, round, token)
+        pending = (entryID, round, revenges, token)
         hasPendingRound = true
         DispatchQueue.main.asyncAfter(deadline: .now() + max(2.2, fallback)) { [weak self] in
             guard let self, let p = self.pending, p.id == entryID else { return }
             self.pending = nil; self.hasPendingRound = false
-            self.apply(p.round)
+            self.apply(p.round, revenges: p.revenges)
         }
     }
     func flush(quiz token: Int?) {
         guard let p = pending, token == nil || token != p.token else { return }
         pending = nil; hasPendingRound = false
-        apply(p.round)
+        apply(p.round, revenges: p.revenges)
     }
     func flushNow() { flush(quiz: nil) }
-    private func apply(_ q: MiniGameRound) {
+    private func apply(_ q: MiniGameRound, revenges: Set<String> = []) {
         withAnimation(.spring(response: 0.45, dampingFraction: 0.78)) {
             switch kind {
             case .boss:
@@ -332,6 +483,29 @@ import MeadowBattleSupport
                     case nil: break
                     }
                 }
+            case .tower:
+                guard var t = tower else { return }
+                let clearedFloor = t.floor
+                do { try t.resolve(q, revenges: revenges, catalog: catalog, dice: &dice) } catch { banner = error.localizedDescription; return }
+                tower = t
+                var parts: [String] = []
+                let heroDmg = t.lastEvents.filter { $0.kind == .weaponAttack || $0.kind == .extraStrike || $0.kind == .skillCast }.map(\.damage).reduce(0, +)
+                let revHits = t.lastEvents.filter(\.isRevengeCrit).count
+                if t.lastTeamCombo { parts.append("全班齐心 +25%伤害 · 全队+3盾") }
+                if revHits > 0 { parts.append("雪耻暴击 ×2！") }
+                if t.lastFloorCleared {
+                    let dropNames = t.lastDropsByHero.compactMap { id, d -> String? in
+                        guard let itemName = try? catalog.item(d.itemID).name else { return nil }
+                        return "\(name(id)) \(itemName)"
+                    }
+                    parts.append("第 \(clearedFloor) 层清层，进入第 \(t.floor) 层" + (dropNames.isEmpty ? "" : " · 掉落：" + dropNames.joined(separator: "、")))
+                } else if t.lastFullWipeRetreated {
+                    parts.append("全队半血重整 · 退回第 \(t.floor) 层继续冲刺")
+                } else {
+                    if heroDmg > 0 { parts.append("全班造成 \(heroDmg) 点伤害") }
+                    if t.lastCounterTriggered { parts.append("答对不到一半，怪物反击！") }
+                }
+                banner = parts.isEmpty ? "守住阵线，继续下一题！" : parts.joined(separator: " · ")
             case .memory: return
             }
             beat += 1
@@ -447,13 +621,32 @@ extension MeadowTeacherCoordinator {
         }
         if kind != .memory, c.courseIndices.isEmpty { message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return }
         if quizActive { abortQuiz() }
+        miniGame?.stopTowerTimer()
         // Freeze underlying map movement & battle AI while the mini-game covers the stage.
         if c.isMoving { try? c.setPaused(true); renderer?.classroomRefresh() }
         cancelEnemyWork()
         skippedPrompt = nil
-        let model = MiniGameModel(kind: kind, state: c.engine.state, playerIDs: c.playerIDs, seats: { [weak self] in self?.seatNumber($0) ?? 0 },
-                                  bank: c.quizBank, course: c.courseIndices, memoryPairs: memoryPairs)
+        let bestRecord = try? TowerProgressStore().bestRecord(className: c.snapshot.className)
+        let model = MiniGameModel(
+            kind: kind,
+            state: c.engine.state,
+            catalog: c.engine.catalog,
+            className: c.snapshot.className,
+            bestTowerFloor: bestRecord?.bestFloor ?? 0,
+            playerIDs: c.playerIDs,
+            seats: { [weak self] in self?.seatNumber($0) ?? 0 },
+            bank: c.quizBank,
+            course: c.courseIndices,
+            memoryPairs: memoryPairs
+        )
         model.banner = kind.rule
+        model.onTowerTimeExpired = { [weak self, weak model] in
+            guard let self, let model, self.miniGame === model else { return }
+            if self.quizActive { self.abortQuiz() }
+            self.skippedPrompt = nil
+            self.message = "倒计时结束！请让每位学生选择 1 件战利品带去下一局"
+            self.revision += 1
+        }
         model.onPayout = { [weak self, weak model] p in
             guard let self, let model, self.miniGame === model else { return }
             self.handleMiniGamePayout(p, model: model)
@@ -463,12 +656,44 @@ extension MeadowTeacherCoordinator {
         revision += 1
     }
     func endMiniGame() {
+        miniGame?.stopTowerTimer()
         if var p = skippedPrompt, p.pendingMiniGame != nil {
             p.pendingMiniGame = nil
             skippedPrompt = p
         }
         withAnimation(.easeIn(duration: 0.25)) { miniGame = nil }
         message = "小游戏已结束"; revision += 1
+    }
+    /// Locks every student's selected single heirloom equipment into `tower-heirlooms-v1.json` and opens the bonus shop wheel.
+    func confirmLockTowerHeirlooms() {
+        guard let g = miniGame, g.kind == .tower, let t = g.tower, t.finished, !g.towerLocked, let c = campaign else { return }
+        let picks: [(studentName: String, itemID: String, sourceFloor: Int)] = t.heroes.compactMap { hero in
+            guard !hero.isHost, let drop = g.towerPicks[hero.id] else { return nil }
+            return (hero.name, drop.itemID, drop.sourceFloor)
+        }
+        do {
+            let store = TowerProgressStore()
+            let newBest = try store.recordSettlement(
+                className: c.snapshot.className,
+                reachedFloor: t.highestFloorReached,
+                difficulty: t.difficulty,
+                picks: picks,
+                catalog: c.engine.catalog
+            )
+            g.towerNewRecord = newBest
+            g.towerBestFloor = max(g.towerBestFloor, t.highestFloorReached)
+            g.towerLocked = true
+            g.prizeSpins = g.students.map(\.id)
+            g.banner = newBest
+                ? "★ 刷新班级纪录（第 \(t.highestFloorReached) 层）！已锁定 \(picks.count) 件下局传承装备"
+                : "已锁定 \(picks.count) 件单局传承装备！可点下方「获胜者转盘」抽取奖励"
+            g.beat += 1
+            message = "试炼传承已保存到本地（共 \(picks.count) 件，下局开新图自动穿戴并核销）"
+            revision += 1
+        } catch {
+            message = "传承保存失败：" + error.localizedDescription
+            revision += 1
+        }
     }
     /// The answers just sent to a question (class or one student) go to the game on screen.
     func feedMiniGame(question index: Int, answers: [MiniGameAnswer], singleStudent: Bool = false) {
@@ -486,7 +711,7 @@ extension MeadowTeacherCoordinator {
             }
         }
         let round = MiniGameRound(level: c.quizBank[index].level, answers: answers, singleStudent: singleStudent)
-        g.queue(round, quiz: quiz?.token, fallback: (quiz?.hold ?? 1.8) + 1.4)
+        g.queue(round, quiz: quiz?.token, revenges: currentQuizRevenges, fallback: (quiz?.hold ?? 1.8) + 1.4)
     }
     /// The question for the next turn: the class question (its panel picks who answered).
     func miniGameAsk() {
@@ -625,6 +850,14 @@ private struct MiniGameBarContent: View {
                     if model.kind == .boss {
                         Button { game.rewardMiniGameWinners() } label: { Label(model.rewarded ? "史诗装备已发" : "发史诗装备", systemImage: "shield.lefthalf.filled") }
                             .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: !model.rewarded)).disabled(model.rewarded || model.winners.isEmpty)
+                    } else if model.kind == .tower {
+                        if !model.towerLocked {
+                            Button { game.confirmLockTowerHeirlooms() } label: { Label("确认锁定传承", systemImage: "lock.shield.fill") }
+                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                        } else {
+                            Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
+                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
+                        }
                     } else {
                         Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
@@ -633,6 +866,9 @@ private struct MiniGameBarContent: View {
                 } else if model.kind == .arena {
                     Button { game.rewardMiniGameWinners() } label: { Label("领先者转盘", systemImage: "chart.pie") }
                         .buttonStyle(GlassIconButtonStyle(tint: .orange)).disabled(model.winners.isEmpty)
+                }
+                if model.kind == .tower && !model.finished {
+                    TrialTowerBarControls(game: game, model: model)
                 }
                 if model.kind != .memory && !model.finished {
                     if game.skippedPrompt?.pendingMiniGame != nil {
@@ -700,6 +936,14 @@ private struct MiniGameBarContent: View {
                 if let w = r.winner { Text("\(model.name(w)) 获胜") } else { Text("轮到 \(model.answering ?? "") 答题" + (r.current.map { r.trapped.contains($0.id) } == true ? " · 陷阱中" : "")) }
             }
         case .arena: Text("擂台：\(model.answering ?? "") · 在全班题里记下这两人的答案")
+        case .tower:
+            if let t = model.tower {
+                if t.finished {
+                    Text("到达第 \(t.highestFloorReached) 层 · " + (model.towerLocked ? "传承已锁定" : "点选每人 1 件战利品"))
+                } else {
+                    Text("第 \(t.floor) 层 · 剩 \(String(format: "%d:%02d", t.remainingSeconds / 60, t.remainingSeconds % 60)) · 怪血 \(t.currentMonsterHPPercent)% / 攻 \(t.currentMonsterDamageBonus >= 0 ? "+" : "")\(t.currentMonsterDamageBonus)")
+                }
+            }
         case .memory:
             if let m = model.memory {
                 Text(m.finished ? "全部找到" : "轮到 \(m.current.map { model.name($0.id) } ?? "") · " + (m.phase == .judging ? "读对了吗？" : m.phase == .mismatch ? "没配上" : "直接点击舞台卡牌翻开"))
@@ -884,7 +1128,7 @@ private enum HD2DSceneCache {
 
     static func scene(for kind: MiniGameModel.Kind) -> UIImage? {
         let name: String = switch kind {
-        case .boss: "MiniGameSceneBoss"
+        case .boss, .tower: "MiniGameSceneBoss"
         case .camp: "MiniGameSceneCamp"
         case .race: "MiniGameSceneRace"
         case .memory: "MiniGameSceneMemory"
@@ -1003,7 +1247,7 @@ private struct HD2DMeadowBackdrop: View {
                     .clipped()
             }
             // Subtle cohesive warm/twilight atmospheric polish
-            if kind == .boss {
+            if kind == .boss || kind == .tower {
                 LinearGradient(
                     colors: [Color(red: 0.08, green: 0.07, blue: 0.22).opacity(0.14), .clear, Color(red: 0.03, green: 0.04, blue: 0.09).opacity(0.22)],
                     startPoint: .top, endPoint: .bottom
@@ -1048,10 +1292,10 @@ private struct HD2DAtmosphereOverlay: View {
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 Canvas { g, canvasSize in
                     // 1. Soft diagonal volumetric sun/moon shafts
-                    let rayColor: Color = kind == .boss
+                    let rayColor: Color = (kind == .boss || kind == .tower)
                         ? Color(red: 0.72, green: 0.78, blue: 1.0)
                         : Color(red: 1.0, green: 0.91, blue: 0.68)
-                    let rayAlpha: Double = kind == .boss ? 0.055 : (kind == .memory ? 0.045 : 0.085)
+                    let rayAlpha: Double = (kind == .boss || kind == .tower) ? 0.055 : (kind == .memory ? 0.045 : 0.085)
                     for i in 0..<4 {
                         let phase = sin(t * 0.28 + Double(i) * 1.7)
                         let x0 = canvasSize.width * (0.04 + Double(i) * 0.24) + phase * 26 * unit
@@ -1072,7 +1316,7 @@ private struct HD2DAtmosphereOverlay: View {
 
                     // 2. Scene-specific living world motion
                     switch kind {
-                    case .boss:
+                    case .boss, .tower:
                         // Pulsing amethyst crystal gleam on sanctum arch keystone (x:1004, y:118)
                         let pulse = 0.65 + 0.35 * sin(t * 2.4)
                         let cPt = CGPoint(x: 1004 * unit, y: 118 * unit)
@@ -1174,7 +1418,7 @@ private struct HD2DAtmosphereOverlay: View {
 
             // 4. Restrained HD-2D diorama vignette (matches MeadowPostProcess)
             RadialGradient(
-                colors: [.clear, .clear, Color(red: 0.03, green: 0.05, blue: 0.04).opacity(kind == .boss ? 0.38 : (kind == .memory ? 0.24 : 0.20))],
+                colors: [.clear, .clear, Color(red: 0.03, green: 0.05, blue: 0.04).opacity((kind == .boss || kind == .tower) ? 0.38 : (kind == .memory ? 0.24 : 0.20))],
                 center: .center,
                 startRadius: min(size.width, size.height) * 0.38,
                 endRadius: max(size.width, size.height) * 0.76
@@ -1188,7 +1432,7 @@ private struct HD2DAtmosphereOverlay: View {
 
 /// Real game scenery prop (`NodeBossSanctum`, `CampTent`, `WatchTower`, `MiniGameBrazier`, `OakA`, `Pines`, etc.)
 /// with optional HD-2D depth-of-field blur & directional oblique cast shadow (upper-left sun → down-right shadow).
-private struct HD2DProp: View {
+struct HD2DProp: View {
     let name: String
     var width: CGFloat? = nil
     var height: CGFloat? = nil
@@ -1249,7 +1493,7 @@ private struct ObliqueShadowView: View {
 
 /// Full-body animated pixel battle hero using the game's real `PixelHeroAtlas.battle(look)` sprites
 /// (live breathing `ready` stance, real weapon `attack`, `victory`, `hurt` animations + weapon FX + oblique shadow!).
-private struct HD2DBattleHero: View {
+struct HD2DBattleHero: View {
     enum Action: Equatable { case ready, attack, victory, hurt }
     let student: MiniGameModel.Student
     let height: CGFloat
@@ -1361,7 +1605,7 @@ private struct HD2DBattleHero: View {
 
 /// Real animated battle monster (`MeadowMonsterFrames` + `MonsterVisualSpec`) supporting full idle, attack, cast,
 /// hurt, and 40-frame death dissolution animations with oblique sunlight shadow + crisp hit flash.
-private struct HD2DMonster: View {
+struct HD2DMonster: View {
     let id: String
     let height: CGFloat
     var mirrored = false
@@ -1432,7 +1676,7 @@ private struct HD2DMonster: View {
 
 /// Anchored, dual-layer (`back` + `front`) `MeadowPixelFX` player matching `MeadowPixelFXPlayer`'s exact `(ox, oy)`
 /// registration and horizontal mirroring (`direction: -1`) so every mini-game VFX lands at pinpoint coordinates.
-private struct HD2DPixelFXEffect: View {
+struct HD2DPixelFXEffect: View {
     enum Layer { case back, front, both }
     let clipID: String
     let playedAt: Date?
@@ -1490,7 +1734,7 @@ private struct HD2DPixelFXEffect: View {
 
 /// Real flying `MeadowPixelFX` projectile travelling from exact `from` chest/muzzle point to exact `to` hit point
 /// with optional parabolic arc and automatic tangent rotation (handles both hero → monster and monster → hero!).
-private struct HD2DPixelFXProjectile: View {
+struct HD2DPixelFXProjectile: View {
     let clipID: String
     let playedAt: Date?
     let from: CGPoint
@@ -1539,7 +1783,7 @@ private struct HD2DPixelFXProjectile: View {
 }
 
 /// Real native 3D gem polyhedral dice strip (`MeadowBattleDiceView`) in the battle stage's frosted `dicePlate`.
-private struct HD2DDiceStrip: View {
+struct HD2DDiceStrip: View {
     let dice: [BattleDie]
     let startedAt: Date?
     let unit: CGFloat
@@ -1591,7 +1835,7 @@ private struct BattleDiceRepresentable: UIViewRepresentable {
 
 /// Authentic `MeadowBattleVitalsView`-styled health bar (dark forest-ink plate, chunky green/amber/red fill,
 /// cream-gold rim `battleRim`, top gloss sheen, and pale cream delayed ghost-damage drain!).
-private struct BattleVitalsBar: View {
+struct BattleVitalsBar: View {
     let name: String
     let hp: Int
     let maxHP: Int
@@ -1811,6 +2055,7 @@ private struct MiniGameWorldLayer: View {
         case .race: RaceStage(model: model, unit: unit)
         case .memory: MemoryStage(model: model, unit: unit)
         case .arena: ArenaStage(model: model, unit: unit)
+        case .tower: TrialTowerStage(model: model, unit: unit)
         }
     }
 }
@@ -1824,15 +2069,19 @@ private struct MiniGameChromeLayer: View {
     var body: some View {
         ZStack {
             VStack(spacing: 0) {
-                titlePill.padding(.top, 14 * unit)
+                if model.kind == .tower {
+                    TrialTowerTopPill(model: model, unit: unit).padding(.top, 14 * unit)
+                } else {
+                    titlePill.padding(.top, 14 * unit)
+                }
                 Spacer()
-                if let line = model.banner {
+                if let line = model.banner, !(model.kind == .tower && model.finished) {
                     meadowBanner(line)
                         .padding(.bottom, 16 * unit)
                         .padding(.horizontal, 52 * unit)
                 }
             }
-            if model.finished { MiniGameFinale(model: model, unit: unit) }
+            if model.finished && model.kind != .tower { MiniGameFinale(model: model, unit: unit) }
         }
         .onChange(of: model.beat) { _, _ in
             withAnimation(.spring(response: 0.22, dampingFraction: 0.55)) { bannerPulse = true }

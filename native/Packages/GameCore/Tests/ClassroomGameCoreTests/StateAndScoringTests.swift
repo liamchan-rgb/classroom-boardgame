@@ -48,7 +48,7 @@ final class StateAndScoringTests: XCTestCase {
         XCTAssertEqual(engine.state.units["p1"]?.ap,5); XCTAssertEqual(engine.state.phase,.pve)
         XCTAssertEqual(Set(engine.state.battle?.queue ?? []),Set(["p1","p2","p3","m1"]))
         XCTAssertEqual(receipt.dice.count,4); XCTAssertTrue(receipt.dice.allSatisfy { !$0.naturalTwenty })
-        XCTAssertEqual(engine.state.units["m1"]?.health,8)
+        XCTAssertEqual(engine.state.units["m1"]?.health,11) // 3 fighters + normal -> slime (8 HP) scales to 135% = 11
     }
     func testSharedNodeRewardIsClaimedOnceAndUndoRestoresAllArrivalEffects() throws {
         let (catalog,state)=try fixture(classes:["adventurer","adventurer","adventurer"],monsters:[],kind:nil)

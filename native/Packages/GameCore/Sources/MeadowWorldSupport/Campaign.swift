@@ -66,6 +66,8 @@ public struct MeadowCampaignSave:Codable,Equatable {
     public var quizBank:[QuizQuestion]?=nil
     /// Old saves only (who had which portion of exclusive questions); read and kept, no longer used.
     public var quizPortions:[String:String]?=nil
+    /// Optional class roster name associated with this campaign (used for per-class Endless Trial Tower records & heirlooms).
+    public var className:String?=nil
     public var formatVersion=1
     public let layout:GeneratedMeadowMap
     public var archive:GameArchive
@@ -409,7 +411,7 @@ public final class MeadowCampaignSession {
         }
         return false
     }
-    public static func new(layout:GeneratedMeadowMap,appearanceID:String="forester",playerClassID:String="spellblade",companionClassID:String="ranger",studentClasses:[String]?=nil,studentNames:[String]?=nil,playerAppearances:[String:PlayerAppearance]?=nil,loadouts:[String:GameUnit]?=nil,difficulty:GameDifficulty = .normal,quizBank:[QuizQuestion]?=nil,studentTeams:[Int]?=nil,persist:((Data)throws->Void)?=nil)throws->MeadowCampaignSession {
+    public static func new(layout:GeneratedMeadowMap,appearanceID:String="forester",playerClassID:String="spellblade",companionClassID:String="ranger",studentClasses:[String]?=nil,studentNames:[String]?=nil,playerAppearances:[String:PlayerAppearance]?=nil,loadouts:[String:GameUnit]?=nil,difficulty:GameDifficulty = .normal,quizBank:[QuizQuestion]?=nil,studentTeams:[Int]?=nil,className:String?=nil,heirloomItems:[Int:String]?=nil,persist:((Data)throws->Void)?=nil)throws->MeadowCampaignSession {
         let catalog=try self.catalog(),start=layout.map.nodes.first{$0.kind == .start}!.id
         try MeadowPartyConfiguration(playerClassID:playerClassID,companionClassID:companionClassID).validate(catalog:catalog)
         let classes=studentClasses ?? [playerClassID,companionClassID]
@@ -427,13 +429,22 @@ public final class MeadowCampaignSession {
             u.appearance=playerAppearances?[id];try u.appearance?.validate()
             u.inventory=["smallPotion":2,"largePotion":1,"shieldPotion":1,"revivalStone":1]
             if let source=loadouts?[id] {u.equipment=source.equipment;u.inventory=source.inventory}
+            if let heirloomID=heirloomItems?[index] {
+                let item=try catalog.item(heirloomID)
+                guard item.kind == .equipment,let slot=item.slot else {
+                    throw GameError("试炼传承仅限装备：\(item.name)")
+                }
+                u.equipment[slot]=heirloomID
+            }
             u.health=try GameRules.attributes(u,catalog:catalog).maximumHealth;try GameRules.refill(&u,catalog:catalog);units[id]=u
         }
         for encounter in MeadowEncounterPlanner.plan(layout) {
             for (index,template) in encounter.templates.enumerated() {
                 let id="m-\(encounter.nodeID)-\(index+1)"
                 var monster=try GameFactory.monster(id:id,templateID:template,nodeID:encounter.nodeID,catalog:catalog)
-                monster.baseAttributes=difficulty.monsterAttributes(try catalog.monster(template).attributes);monster.health=monster.baseAttributes.maximumHealth
+                let def=try catalog.monster(template)
+                monster.baseAttributes=difficulty.monsterAttributes(def.attributes);monster.health=monster.baseAttributes.maximumHealth
+                monster.shield=difficulty.scaledShield(def.shield)
                 units[id]=monster
             }
         }
@@ -443,9 +454,11 @@ public final class MeadowCampaignSession {
         for i in map.nodes.indices {if let reward=provisions.rewards[map.nodes[i].id]{map.nodes[i].reward=reward}}
         var state=GameState(units:units,teams:zip(teamIDs,teamNames).map{GameTeam(id:$0.0,name:$0.1)},map:map,random:RandomState(seed:layout.configuration.seed ^ 0x43414d504149474e))
         state.pauseReasons=[];state.difficulty=difficulty == .normal ? nil:difficulty
-        let save=MeadowCampaignSave(layout:layout,archive:GameArchive(catalog:catalog,state:state,history:[]),appearanceID:appearanceID)
-        var bank=save;bank.quizBank=(quizBank?.isEmpty ?? true) ? nil:quizBank
-        let session=try MeadowCampaignSession(save:bank,persist:persist);try session.checkpoint();return session
+        var save=MeadowCampaignSave(layout:layout,archive:GameArchive(catalog:catalog,state:state,history:[]),appearanceID:appearanceID)
+        let trimmedClass=className?.trimmingCharacters(in:.whitespacesAndNewlines)
+        save.className=(trimmedClass?.isEmpty ?? true) ? nil:trimmedClass
+        save.quizBank=(quizBank?.isEmpty ?? true) ? nil:quizBank
+        let session=try MeadowCampaignSession(save:save,persist:persist);try session.checkpoint();return session
     }
     public init(save:MeadowCampaignSave,persist:((Data)throws->Void)?=nil)throws {
         var restored=save

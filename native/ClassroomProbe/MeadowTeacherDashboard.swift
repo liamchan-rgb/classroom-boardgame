@@ -165,7 +165,11 @@ struct MeadowTeacherDashboard:View {
                 Image(systemName:selectingNode && !inBattle ? "mappin.and.ellipse":(inBattle ? "hand.point.up.left.fill":"info.circle")).foregroundStyle(GameTheme.primary)
                 Text(selectingNode && !inBattle ? "点建筑选取地点":"\(game.message)").lineLimit(1).truncationMode(.tail)
                 Spacer(minLength:0)
-            }.font(.caption).foregroundStyle(GameTheme.muted).padding(.horizontal,14).frame(height:30).glassPanel(radius:15,padding:0)
+                if let c=game.campaign,c.completionGoalMet,!c.isCompleted,!inBattle,!miniGameActive {
+                    Button{game.startMiniGame(.tower)}label:{Label("开启 10 分钟无尽试炼塔！",systemImage:"flame.circle.fill")}
+                        .buttonStyle(GlassIconButtonStyle(tint:.orange,prominent:true))
+                }
+            }.font(.caption).foregroundStyle(GameTheme.muted).padding(.horizontal,14).frame(height:34).glassPanel(radius:15,padding:0)
         }.foregroundStyle(GameTheme.ink).background(GlassBackdrop())
     }
     /// Members grouped by team: picking someone of another team switches the walking party (the other team's road is parked).
@@ -214,6 +218,7 @@ private struct TeacherGamePreview:View {
             }
             .overlay{if dropTargets.isDragging,game.surface != .book,game.miniGame == nil,game.campaign?.engine.state.battle != nil {GameDropTargetOverlay(game:game)}}
             .overlay{MiniGameTapLayer(game:game)}
+            .overlay{if let mini=game.miniGame,mini.kind == .tower,mini.tower?.finished == true {TrialTowerSettlementTeacherOverlay(game:game,model:mini)}}
             .overlay{QuizCardDragLayer(game:game)}
             .overlay{QuizRevealTapCatcher(game:game)}
             .overlay{LaserCapture(laser:game.laser)}
