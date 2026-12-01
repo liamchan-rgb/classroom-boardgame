@@ -1,3 +1,20 @@
+## 大型 Boss 专属真 3D 透视四构型护盾重做与完整受击/击破碎裂动效（2026-12-01，基于 `fe92398`，未改版本号、未存档）
+
+响应用户反馈「原护盾像破海绵、透视失真、不同 Boss 仅换色、缺受击与击破动效」，全面重写大型 Boss（`scale >= 1.20`）专属非全包护盾体系：
+- **真 3D 战场透视投影 + 原生 HD-2D 像素精度 + 零海绵网点**（`PixelFXRecipes.dataset/recipes.json`、16 组 `PixelFX_bossShield*.imageset/`，移除旧 `bossShieldArcane*`，零改动 837 项锁定原文件）：
+  - 画幅由 `180×150` 提升至 `240×200`（`ox=138, oy=164`）并下调 `shieldWide` 至 `0.68–1.06`，使护盾像素密度（~2.0–2.7 wu/px）与巨型 Boss 像素立绘 1:1 匹配；彻底取消棋盘格网点与平面弧线，改为真实 3D 圆柱/球壳坐标投影（匹配地面椭圆 `ry/rx ≈ 0.27` 透视）与 `back`/`front` 双层景深环绕，盾体稳扎地面法阵并自然包绕 Boss 前侧肩腹。
+- **四套完全独立构型（告别简单换色）**：
+  - `bossShieldNature`（千年古树精、蘑菇王）：古木拱肋穹顶 + 荆棘藤蔓花冠 + 翡翠叶脉半透光幕 + 苔藓符文根环。
+  - `bossShieldDragon`（遗迹魔龙、冰晶霜凰）：三层交错 3D 倒角蓝金龙鳞晶棱壁垒 + 动态扫光折面 + 锻金翼冠与八芒星地阵。
+  - `bossShieldAstral`（蚀星古巨像、水晶魔像）：三道完整 360° 3D 旋转鎏金浑天星轨环（后半段绕至 Boss 身后、前半段绕至身前）+ 紫晶星图光镜与蚀星日冕核心。
+  - `bossShieldIron`（哥布林督军、洞穴巨魔）：三面悬浮弧排锻钢铆钉鎏金塔盾 + 炽热战纹徽记 + 垂弧熔岩符文锁链与铁棘战阵。
+- **补全定向受击（Hit）与专属击破碎裂（Break）全生命周期**（`MeadowPixelFX.swift`、`MeadowPartyStageView.swift`）：
+  - 为全部 4 套护盾制作完整 4 相动画（`Form` 14f / `Idle` 24f 循环 / `Hit` 14f 定向后仰闪白+3D 冲击波+锯齿裂纹+定向飞溅碎叶/晶屑/星火/铁星 / `Break` 16f 2 帧过载碎裂前摇+3D 实体盾片/木屑/金环/钢板翻滚炸裂）；
+  - 修复原 `shield == 0` 立即销毁图层导致 Boss 破盾无动画的问题：`MeadowPixelShield` 新增 `breakAge`，破盾后持续播完 0.80s 专属 `Break` 碎裂动效并配重击震屏，同时对大型 Boss 屏蔽脚踝处不匹配的小球破盾特效。
+- **实测与未实测边界**：
+  - `scripts/local-build.sh test` 全量通过（工程配置与 837 项锁定原文件校验、工具单测、`ProbeCore` 9/9、`GameCore` 73/73 零失败）；Mac Catalyst Release 编译通过且 `xcrun assetutil --info` 确认 16/16 组 `PixelFX_bossShield*` 纹理完整打入 `artifacts/ClassroomProbe.app/Contents/Resources/Assets.car`。
+  - 通过隔离 Mac Catalyst 战斗渲染宿主（纯内存 `persist: nil` 会话，零改动本机课堂数据）完成四套构型实景舞台渲染与真实 `OperationReceipt` 回调触发的受击/破盾实景目视复核（千年古树精 Idle、遗迹魔龙 Idle + 实景 Hit 格挡冲击波、蚀星古巨像 Idle + 实景 Break 浑天金环碎裂、哥布林督军三联铁盾 Idle）。尚未在真机 iPad 或外接 TV 上连续人工实测 20fps 连续播放手感与全部 8 只 Boss 的 `Form`/`Break` 过渡。
+
 ## 落地实现无尽试炼塔、跨局纯装备单局传承与统一动态难度（2026-12-01，基于 `35e4b0b`，未改版本号、未存档）
 
 严格按 `design/无尽试炼塔_跨局传承与动态难度企划_v1.txt` 完成全部三大模块开发与测试验证（未触碰已修好的单词卡/绘本注释逻辑）：

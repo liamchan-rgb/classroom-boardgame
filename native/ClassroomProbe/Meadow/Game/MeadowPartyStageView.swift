@@ -554,7 +554,12 @@ final class MeadowPartyStageView:UIView {
                 do { let templates=receipt.before.units.mapValues(\.templateID),from=PartyVisual.skillEffectCenter(targets:[intent.actor],actor:intent.actor,templates:templates),at=PartyVisual.skillEffectCenter(targets:[id],actor:intent.actor,templates:templates);contactAngle[id]=atan2(from.y-at.y,from.x-at.x) }
                 if after.shield==0 {
                     broken[id]=sceneTime
-                    spawnProc("shieldBreak",intent,target:id,hit:registered,foot:foot,templates:receipt.before.units.mapValues(\.templateID),power:1.0+Double(min(absorbed,12))/12.0*0.5,delay:0)
+                    let usesDedicatedBossBreak = MeadowPixelFX.drawsShields && before.kind == .monster && (MonsterVisualSpec.find(before.templateID)?.scale ?? 0) >= 1.20
+                    if !usesDedicatedBossBreak {
+                        spawnProc("shieldBreak",intent,target:id,hit:registered,foot:foot,templates:receipt.before.units.mapValues(\.templateID),power:1.0+Double(min(absorbed,12))/12.0*0.5,delay:0)
+                    } else {
+                        kickFeel=(sceneTime,.heavy,intent.enemy ? -1:1)
+                    }
                     if MeadowSkillProcedural.procID(for:intent.sourceSkillID ?? intent.action.rawValue) == nil { kickFeel=(sceneTime,.medium,intent.enemy ? -1:1) }
                 }
             }
@@ -848,27 +853,34 @@ final class MeadowPartyStageView:UIView {
         }
         var pixelShields:[MeadowPixelShield]=[]
         if MeadowPixelFX.drawsShields {
-            for unit in state.units.values where renderIDs.contains(unit.id) && unit.isAlive {
-                let shield=displayedVitals(for:unit.id,health:unit.health,shield:unit.shield).shield
-                guard shield>0,let baseFoot=PartyVisual.foot(unit.id) else { continue }
+            for unit in state.units.values where renderIDs.contains(unit.id) {
+                let shield = unit.isAlive ? displayedVitals(for:unit.id,health:unit.health,shield:unit.shield).shield : 0
                 let spec = unit.kind == .monster ? MonsterVisualSpec.find(unit.templateID) : nil
+                let isLargeBoss = (spec?.scale ?? 0) >= 1.20
+                let rawBreakAge = broken[unit.id].map { sceneTime - $0 } ?? -1
+                let activeBreakAge = (shield == 0 && isLargeBoss && rawBreakAge >= 0 && rawBreakAge < 0.80) ? rawBreakAge : -1
+                guard (shield > 0 && unit.isAlive) || activeBreakAge >= 0, let baseFoot=PartyVisual.foot(unit.id) else { continue }
                 let style:MeadowPixelShield.Style
                 let shieldWide:Double
                 let frontShiftX:Double
-                if let spec,spec.scale >= 1.20 {
-                    // Large & irregular bosses use dedicated non-enveloping curved front-flank aegis barriers + ground ward rings!
+                if let spec, isLargeBoss {
+                    // 4 genuinely distinct non-enveloping 3D boss shield architectures matched to boss ecology!
                     switch spec.id {
                     case "thornTreant","mushroomKing": style = .bossNature
+                    case "ruinDragon","frostPhoenix": style = .bossDragon
                     case "eclipseBehemoth","crystalGolem": style = .bossAstral
-                    default: style = .bossArcane
+                    default: style = .bossIron
                     }
-                    shieldWide = max(0.92,min(1.36,0.70 + spec.scale * 0.24))
+                    // 240x200 native HD-2D pixel pitch (~2.0..2.7 wu/px) matches boss sprites 1:1
+                    let baseWide = max(0.68,min(1.06,0.36 + spec.scale * 0.26))
+                    shieldWide = spec.id == "ruinDragon" ? 0.86 : baseWide
                     switch spec.id {
-                    case "ruinDragon": frontShiftX = -92
-                    case "goblinWarlord": frontShiftX = -38
-                    case "eclipseBehemoth": frontShiftX = -18
-                    case "frostPhoenix": frontShiftX = -24
-                    case "thornTreant": frontShiftX = -10
+                    case "ruinDragon": frontShiftX = -68
+                    case "frostPhoenix": frontShiftX = -26
+                    case "goblinWarlord": frontShiftX = -18
+                    case "caveTroll": frontShiftX = -14
+                    case "eclipseBehemoth": frontShiftX = -12
+                    case "thornTreant": frontShiftX = -8
                     default: frontShiftX = -6
                     }
                 } else {
@@ -880,6 +892,7 @@ final class MeadowPartyStageView:UIView {
                     id:unit.id,foot:liveFeet[unit.id] ?? baseFoot,wide:shieldWide,
                     age:birth[unit.id].map { sceneTime-$0 } ?? (sceneTime+10),
                     hitAge:contact[unit.id].map { sceneTime-$0 } ?? -1,
+                    breakAge:activeBreakAge,
                     style:style,frontShiftX:frontShiftX
                 ))
             }

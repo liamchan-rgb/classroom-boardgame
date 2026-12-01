@@ -69,11 +69,13 @@ struct MeadowPixelFXSource {
 struct MeadowPixelShield {
     enum Style: String {
         case bubble = "shield"
-        case bossArcane = "bossShieldArcane"
         case bossNature = "bossShieldNature"
+        case bossDragon = "bossShieldDragon"
         case bossAstral = "bossShieldAstral"
+        case bossIron = "bossShieldIron"
     }
     let id: String; let foot: PartyPoint; let wide: Double; let age: Double; let hitAge: Double
+    var breakAge: Double = -1
     var style: Style = .bubble
     /// 大型 Boss 前向结界的水平锚点微调（使前向盾壁刚好贴合各物种真实前躯，不插进身体、不遮挡头冠/双翼）
     var frontShiftX: Double = 0
@@ -262,20 +264,36 @@ final class MeadowPixelFXPlayer {
         updateShields(time: time, list: shieldList)
     }
 
-    /// 常驻护盾：刚出现时播生成（0.6 秒），挨打后播 0.6 秒的涟漪，其余时间循环待机
+    /// 常驻护盾：刚出现播生成（Form），受击播定向冲击与裂纹（Hit），击破播碎裂解体（Break），其余时间循环待机（Idle）
     private func updateShields(time: Double, list: [MeadowPixelShield]) {
         let fps = MeadowPixelFX.book?.fps ?? 20, U = MeadowPixelFX.unit
         var alive = Set<String>()
         for s in list {
-            let phase = s.hitAge >= 0 && s.hitAge < 0.6 ? "Hit" : s.age < 0.6 ? "Form" : "Idle"
+            let phase: String
+            let t: Double
+            if s.breakAge >= 0 && s.breakAge < 0.80 {
+                phase = "Break"; t = s.breakAge
+            } else if s.hitAge >= 0 && s.hitAge < 0.70 {
+                phase = "Hit"; t = s.hitAge
+            } else if s.age >= 0 && s.age < 0.70 {
+                phase = "Form"; t = s.age
+            } else {
+                phase = "Idle"; t = max(0, s.age)
+            }
             let preferredID = s.style.rawValue + phase
-            let clipID = MeadowPixelFX.clips[preferredID] != nil ? preferredID : ("shield" + phase)
+            let clipID: String
+            if MeadowPixelFX.clips[preferredID] != nil {
+                clipID = preferredID
+            } else if phase == "Break" {
+                continue
+            } else {
+                clipID = "shield" + phase
+            }
             guard let clip = MeadowPixelFX.clips[clipID] else { continue }
             alive.insert(s.id)
             let pair = shields[s.id] ?? (makeLayer(), makeLayer())
             shields[s.id] = pair
-            let t = phase == "Hit" ? s.hitAge : s.age
-            let f = clip.loop == true ? Int(t * fps) % clip.n : min(clip.n - 1, Int(t * fps))
+            let f = clip.loop == true ? Int(t * fps) % clip.n : min(clip.n - 1, max(0, Int(t * fps)))
             let images = MeadowPixelFX.images(clip), k = U * s.wide
             let ax = s.foot.x + s.frontShiftX
             let frame = CGRect(x: ax - Double(clip.ox) * k, y: s.foot.y - Double(clip.oy) * k, width: Double(clip.w) * k, height: Double(clip.h) * k)
