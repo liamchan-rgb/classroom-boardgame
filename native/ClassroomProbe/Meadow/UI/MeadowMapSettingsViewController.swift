@@ -182,17 +182,24 @@ final class MeadowMapSettingsViewController: UIViewController {
             removeButtons.append(remove)
             var cfg=UIButton.Configuration.tinted();cfg.baseForegroundColor=MeadowPreviewPalette.ink;cfg.baseBackgroundColor=MeadowPreviewPalette.primary.withAlphaComponent(0.16)
             cfg.cornerStyle = .medium;cfg.imagePadding=6;cfg.indicator = .popup
-            cfg.contentInsets=NSDirectionalEdgeInsets(top:6,leading:10,bottom:6,trailing:10)
+            cfg.contentInsets=NSDirectionalEdgeInsets(top:5,leading:8,bottom:5,trailing:8);cfg.imagePadding=4
+            // One line always: the job name never wraps into a thin column when the row is tight.
+            cfg.titleLineBreakMode = .byClipping
+            cfg.titleTextAttributesTransformer=UIConfigurationTextAttributesTransformer{v in var v=v;v.font=UIFont.systemFont(ofSize:14,weight:.semibold);return v}
             button.configuration=cfg;button.showsMenuAsPrimaryAction=true;button.accessibilityLabel="P\(i+1)职业"
-            button.setContentHuggingPriority(.defaultLow,for:.horizontal)
+            button.titleLabel?.numberOfLines=1
+            button.setContentHuggingPriority(.required,for:.horizontal);button.setContentCompressionResistancePriority(.required,for:.horizontal)
             button.menu=UIMenu(children:[UIDeferredMenuElement.uncached{[weak self] done in done(self?.classMenuItems(for:i) ?? [])}])
             let summary=classSummaries[i];summary.numberOfLines=0
             let name=UITextField();name.placeholder="姓名";name.borderStyle = .roundedRect;name.textColor = MeadowPreviewPalette.ink;name.backgroundColor=MeadowPreviewPalette.glass(.medium);studentNames.append(name)
-            name.widthAnchor.constraint(equalToConstant:110).isActive=true
+            // The name takes the row's spare width (at least 64pt); the other controls keep their size.
+            name.widthAnchor.constraint(greaterThanOrEqualToConstant:64).isActive=true
+            name.setContentHuggingPriority(.defaultLow,for:.horizontal);name.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
             name.addTarget(self,action:#selector(refreshHeirloomBadges),for:.editingChanged)
             let profiles=UIButton(type:.system);profileButtons.append(profiles)
             // One look button: shows the chosen face; its menu picks a random look or a saved character.
-            let dice=UIButton(type:.system);dice.setTitle("外观",for:.normal);dice.setImage(UIImage(systemName:"dice.fill"),for:.normal)
+            // Look: just the face (or dice); the menu still offers random look / saved characters.
+            let dice=UIButton(type:.system);dice.setImage(UIImage(systemName:"dice.fill"),for:.normal)
             dice.accessibilityLabel="P\(i+1)外观";dice.showsMenuAsPrimaryAction=true
             dice.menu=UIMenu(children:[UIDeferredMenuElement.uncached{[weak self] done in
                 guard let self else{done([]);return}
@@ -214,7 +221,7 @@ final class MeadowMapSettingsViewController: UIViewController {
                 done(items)
             }])
             diceButtons.append(dice)
-            dice.setContentCompressionResistancePriority(.required,for:.horizontal);dice.widthAnchor.constraint(greaterThanOrEqualToConstant:86).isActive=true
+            dice.setContentCompressionResistancePriority(.required,for:.horizontal);dice.widthAnchor.constraint(equalToConstant:40).isActive=true
             // Compact heirloom icon: tap to leave this student's item waiting for another trip.
             var badgeCfg=UIButton.Configuration.plain()
             badgeCfg.contentInsets=NSDirectionalEdgeInsets(top:3,leading:3,bottom:3,trailing:3)
@@ -224,8 +231,20 @@ final class MeadowMapSettingsViewController: UIViewController {
             badge.widthAnchor.constraint(equalToConstant:32).isActive=true;badge.heightAnchor.constraint(equalToConstant:32).isActive=true
             badge.addTarget(self,action:#selector(toggleHeirloom(_:)),for:.touchUpInside)
             heirloomBadges.append(badge)
-            let team=teamPickers[i];team.selectedSegmentIndex=0;styleSegments(team,size:13);team.accessibilityLabel="P\(i+1)队伍"
-            team.widthAnchor.constraint(equalToConstant:150).isActive=true
+            // The team segments keep the choice; the row shows one small coloured pill that opens a menu of the teams.
+            let picker=teamPickers[i];picker.selectedSegmentIndex=0
+            let team=UIButton(type:.system);teamButtons.append(team)
+            team.showsMenuAsPrimaryAction=true;team.accessibilityLabel="P\(i+1)队伍"
+            team.widthAnchor.constraint(equalToConstant:54).isActive=true;team.heightAnchor.constraint(equalToConstant:28).isActive=true
+            team.layer.cornerRadius=14;team.titleLabel?.font = .systemFont(ofSize:13,weight:.heavy);team.setTitleColor(.white,for:.normal)
+            team.setContentCompressionResistancePriority(.required,for:.horizontal)
+            team.menu=UIMenu(children:[UIDeferredMenuElement.uncached{[weak self] done in
+                guard let self else{done([]);return}
+                let teams=self.teamCount.selectedSegmentIndex+1
+                done((0..<teams).map{t in UIAction(title:Self.teamNames[t],state:self.teamPickers[i].selectedSegmentIndex==t ? .on:.off){[weak self] _ in
+                    guard let self else{return};self.teamPickers[i].selectedSegmentIndex=t;self.teamPickers[i].tag=1;self.refreshPartySummary()
+                }})
+            }])
             // ≡ grip: drag it up or down to move this student (the rows swap as it passes them).
             let grip=UIImageView(image:UIImage(systemName:"line.3.horizontal",withConfiguration:UIImage.SymbolConfiguration(pointSize:15,weight:.bold)))
             grip.tintColor=MeadowPreviewPalette.muted;grip.contentMode = .center;grip.isUserInteractionEnabled=true;grip.tag=i
@@ -233,7 +252,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             grip.widthAnchor.constraint(equalToConstant:20).isActive=true;grip.heightAnchor.constraint(equalToConstant:32).isActive=true
             let gripPan=UIPanGestureRecognizer(target:self,action:#selector(dragRow(_:)));grip.addGestureRecognizer(gripPan);gripPans.append(gripPan)
             if #available(iOS 13.4,*) {grip.addInteraction(UIPointerInteraction(delegate:nil))}
-            let line=UIStackView(arrangedSubviews:[grip,number,name,dice,button,badge,team,remove]);line.spacing=8;line.alignment = .center
+            let line=UIStackView(arrangedSubviews:[grip,number,name,dice,button,badge,team,remove]);line.spacing=6;line.alignment = .center
             line.heightAnchor.constraint(greaterThanOrEqualToConstant:40).isActive=true
             classRows.append(line);partyCard.addArrangedSubview(line)
         }
@@ -462,6 +481,9 @@ final class MeadowMapSettingsViewController: UIViewController {
     /// Row i's look shown as a round face on its dice button (the portrait bakes in the background on first use).
     // MARK: student rows: order and removal
     private var removeButtons:[UIButton]=[]
+    private var teamButtons:[UIButton]=[]
+    private static let teamNames=["红队","蓝队","绿队"]
+    private static let teamColors=[UIColor(red:0.88,green:0.33,blue:0.33,alpha:1),UIColor(red:0.30,green:0.52,blue:0.92,alpha:1),UIColor(red:0.26,green:0.66,blue:0.40,alpha:1)]
     private var gripPans:[UIPanGestureRecognizer]=[]
     private struct RowData {var name:String;var look:PlayerAppearance?;var job:String;var team:Int;var teamSet:Int}
     private func rowData(_ i:Int)->RowData {
@@ -562,9 +584,9 @@ final class MeadowMapSettingsViewController: UIViewController {
         guard diceButtons.indices.contains(i) else{return}
         let dice=diceButtons[i],key="p\(i+1)"
         guard let look=profileLooks[key] else{
-            dice.setTitle("外观",for:.normal);dice.setImage(UIImage(systemName:"dice.fill"),for:.normal);return
+            dice.setTitle(nil,for:.normal);dice.setImage(UIImage(systemName:"dice.fill"),for:.normal);return
         }
-        dice.setTitle(" 外观",for:.normal)
+        dice.setTitle(nil,for:.normal)
         let pixel=PixelHeroLook(body:look.body,armor:look.armor(worn:nil),hair:look.hair,hairColor:look.hairColor,face:look.face)
         func show(_ image:UIImage){
             guard self.profileLooks[key]==look else{return}
@@ -670,6 +692,10 @@ final class MeadowMapSettingsViewController: UIViewController {
                 for s in 0..<3 {picker.setEnabled(s<teams,forSegmentAt:s)}
                 if picker.selectedSegmentIndex>=teams || (teams>1 && picker.tag==0) {picker.selectedSegmentIndex=i%teams;picker.tag=1}
                 if teams<2 {picker.tag=0}
+                if teamButtons.indices.contains(i) {
+                    let t=min(2,max(0,picker.selectedSegmentIndex)),button=teamButtons[i]
+                    button.isHidden=teams<2;button.setTitle(Self.teamNames[t],for:.normal);button.backgroundColor=Self.teamColors[t]
+                }
             }
             refreshHeirloomBadges()
         }catch{for label in classSummaries{label.text="职业信息读取失败："+error.localizedDescription}}
