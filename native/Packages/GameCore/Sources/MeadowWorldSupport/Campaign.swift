@@ -434,6 +434,8 @@ public final class MeadowCampaignSession {
                 guard item.kind == .equipment,let slot=item.slot else {
                     throw GameError("试炼传承仅限装备：\(item.name)")
                 }
+                // Gear the student already wore in that slot goes to the bag instead of disappearing.
+                if let worn=u.equipment[slot],worn != heirloomID {u.inventory[worn,default:0]+=1}
                 u.equipment[slot]=heirloomID
             }
             u.health=try GameRules.attributes(u,catalog:catalog).maximumHealth;try GameRules.refill(&u,catalog:catalog);units[id]=u

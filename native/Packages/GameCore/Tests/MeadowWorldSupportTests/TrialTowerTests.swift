@@ -242,4 +242,66 @@ final class TrialTowerTests: XCTestCase {
         try s.recordQuiz(actor: "p1", question: 0, picks: [0], seconds: 2, at: t1 + 1, free: true, shared: true, askedAt: t1)
         XCTAssertTrue(s.previousMistakers(forQuestion: 0, before: t1).contains("p1"))
     }
+
+    func testHeirloomsFromTripsWithoutClassReachTheClassPickedOnTheNewMap() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tower-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TowerProgressStore(url: root.appendingPathComponent("tower-heirlooms-v1.json"))
+        let catalog = try MeadowCampaignSession.catalog()
+
+        // Tower played in a trip that had no class name (older trips, or names typed by hand).
+        try store.recordSettlement(className: nil, reachedFloor: 3, difficulty: .normal,
+                                   picks: [("Lia", "flameAxe", 3), ("Amy", "mithrilPlate", 3)], catalog: catalog)
+        // New map with the class picked from the menu still finds them.
+        let preview = try store.previewHeirlooms(className: "周日下", studentNames: ["Lia", "Amy", "Ewan"], catalog: catalog)
+        XCTAssertEqual(preview[0]?.itemID, "flameAxe")
+        XCTAssertEqual(preview[1]?.itemID, "mithrilPlate")
+        XCTAssertNil(preview[2])
+        // Redeeming gives exactly what was shown, and only once.
+        let redeemed = try store.redeemHeirlooms(className: "周日下", studentNames: ["Lia"], catalog: catalog)
+        XCTAssertEqual(redeemed[0]?.itemID, "flameAxe")
+        XCTAssertNil(try store.pendingHeirloom(className: "周日下", studentName: "Lia", catalog: catalog))
+        XCTAssertNil(try store.pendingHeirloom(className: nil, studentName: "Lia", catalog: catalog))
+
+        // A newer pick for the same class replaces an old unclassed one (it must not come back after redemption).
+        try store.recordSettlement(className: "周日下", reachedFloor: 5, difficulty: .normal,
+                                   picks: [("Amy", "sunbreakerBlade", 5)], catalog: catalog)
+        XCTAssertEqual(try store.pendingHeirloom(className: "周日下", studentName: "Amy", catalog: catalog)?.itemID, "sunbreakerBlade")
+        try store.redeemHeirlooms(className: "周日下", studentNames: ["Amy"], catalog: catalog)
+        XCTAssertNil(try store.pendingHeirloom(className: "周日下", studentName: "Amy", catalog: catalog))
+
+        // Another class's student with the same name is left alone; no class picked → still found.
+        try store.recordSettlement(className: "周六上", reachedFloor: 2, difficulty: .normal,
+                                   picks: [("Mia", "flameAxe", 1)], catalog: catalog)
+        XCTAssertNil(try store.pendingHeirloom(className: "周日下", studentName: "Mia", catalog: catalog))
+        XCTAssertEqual(try store.pendingHeirloom(className: nil, studentName: "Mia", catalog: catalog)?.itemID, "flameAxe")
+
+        // The same name twice on the new map gets the item once.
+        let dup = try store.previewHeirlooms(className: "周六上", studentNames: ["Mia", "Mia"], catalog: catalog)
+        XCTAssertEqual(Array(dup.keys), [0])
+    }
+
+    func testTripClassInferenceAndHeirloomKeepsDisplacedGear() throws {
+        let rosters = [
+            ClassRoster(name: "周日下", students: ["Lia", "Amy", "Ewan", "Celina"].map { ClassRoster.Student(name: $0, classID: "ranger") }),
+            ClassRoster(name: "周六下", students: ["MiaZ", "Tong"].map { ClassRoster.Student(name: $0, classID: "ranger") })
+        ]
+        XCTAssertEqual(TowerProgressStore.inferClassName(studentNames: ["Lia", "Amy", "Ewan"], rosters: rosters), "周日下")
+        XCTAssertNil(TowerProgressStore.inferClassName(studentNames: ["Lia", "Tong"], rosters: rosters))
+        XCTAssertNil(TowerProgressStore.inferClassName(studentNames: [""], rosters: rosters))
+
+        let catalog = try MeadowCampaignSession.catalog()
+        let layout = try MeadowMapGenerator.generate(MeadowMapConfiguration.suggested(total: 8, seed: 21))
+        var worn = try GameFactory.player(id: "p1", name: "P1", classID: "spellblade", teamID: "party", nodeID: 0, catalog: catalog)
+        let oldWeapon = try XCTUnwrap(catalog.items.first { $0.kind == .equipment && $0.slot == .weapon && $0.id != "flameAxe" }).id
+        worn.equipment[.weapon] = oldWeapon
+        worn.inventory = [:]
+        let session = try MeadowCampaignSession.new(
+            layout: layout, studentClasses: ["spellblade", "ranger"], studentNames: ["Lia", "Amy"],
+            loadouts: ["p1": worn], heirloomItems: [0: "flameAxe"]
+        )
+        let p1 = try XCTUnwrap(session.engine.state.units["p1"])
+        XCTAssertEqual(p1.equipment.weapon, "flameAxe")
+        XCTAssertEqual(p1.inventory[oldWeapon], 1)
+    }
 }

@@ -1011,7 +1011,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     func install(_ session:MeadowCampaignSession){
         do{
             cancelEnemyWork()
-            miniGame?.stopTowerTimer();miniGame=nil;skippedPrompt=nil
+            settleTowerIfNeeded();miniGame?.stopTowerTimer();miniGame=nil;skippedPrompt=nil
             if quizActive {abortQuiz()}
             try backend.install(session,role:.teacher)
             if let old=renderer {old.willMove(toParent:nil);old.view.removeFromSuperview();old.removeFromParent()}

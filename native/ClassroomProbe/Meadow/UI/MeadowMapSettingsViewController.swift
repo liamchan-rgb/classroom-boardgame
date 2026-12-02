@@ -574,7 +574,9 @@ final class MeadowMapSettingsViewController: UIViewController {
                     : [:]
                 let session=try MeadowCampaignSession.new(layout:result,appearanceID:appearance,playerClassID:config.playerClassID,companionClassID:config.companionClassID,studentClasses:Array(self.selectedClasses.prefix(count)),studentNames:namesList,playerAppearances:self.profileLooks,loadouts:units,difficulty:GameDifficulty.lastChosen,quizBank:self.quizBank,studentTeams:self.teamPickers.prefix(count).map{max(0,$0.selectedSegmentIndex)},className:self.rosterName,heirloomItems:previewed.mapValues(\.itemID),persist:store.write)
                 if self.bringHeirloomsSwitch.isOn,!previewed.isEmpty {
-                    _=try? Self.towerStore.redeemHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog)
+                    // The trip already wears the items; a failed write would let them be handed out again next time.
+                    do{try Self.towerStore.redeemHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog)}
+                    catch{self.status.text="传承装备已穿上，但待领记录没能核销："+error.localizedDescription}
                 }
                 self.presentCampaign(session)
             } catch {self.status.text="未开始新行程："+error.localizedDescription}

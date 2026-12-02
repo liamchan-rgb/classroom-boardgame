@@ -626,18 +626,20 @@ extension MeadowTeacherCoordinator {
             message = "翻牌寻宝需要当前课程至少 2 张★/★★单词闪卡。"; revision += 1; return
         }
         if kind != .memory, c.courseIndices.isEmpty { message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return }
+        settleTowerIfNeeded()
         if quizActive { abortQuiz() }
         miniGame?.stopTowerTimer()
         // Freeze underlying map movement & battle AI while the mini-game covers the stage.
         if c.isMoving { try? c.setPaused(true); renderer?.classroomRefresh() }
         cancelEnemyWork()
         skippedPrompt = nil
-        let bestRecord = try? TowerProgressStore().bestRecord(className: c.snapshot.className)
+        let towerClass = towerClassName(c)
+        let bestRecord = try? TowerProgressStore().bestRecord(className: towerClass)
         let model = MiniGameModel(
             kind: kind,
             state: c.engine.state,
             catalog: c.engine.catalog,
-            className: c.snapshot.className,
+            className: towerClass,
             bestTowerFloor: bestRecord?.bestFloor ?? 0,
             playerIDs: c.playerIDs,
             seats: { [weak self] in self?.seatNumber($0) ?? 0 },
@@ -662,13 +664,33 @@ extension MeadowTeacherCoordinator {
         revision += 1
     }
     func endMiniGame() {
+        let settled = settleTowerIfNeeded()
         miniGame?.stopTowerTimer()
         if var p = skippedPrompt, p.pendingMiniGame != nil {
             p.pendingMiniGame = nil
             skippedPrompt = p
         }
         withAnimation(.easeIn(duration: 0.25)) { miniGame = nil }
-        message = "小游戏已结束"; revision += 1
+        message = settled ?? "小游戏已结束"; revision += 1
+    }
+    /// The class the tower record and heirlooms are filed under. A trip started without picking a class (or before
+    /// classes existed) is matched to the only saved class that contains all its students, so the new-map page,
+    /// where the teacher picks that class, finds the heirlooms.
+    func towerClassName(_ c: MeadowCampaignSession) -> String? {
+        if let saved = TowerProgressStore.normalizedClass(c.snapshot.className) { return saved }
+        let names = c.engine.state.players.filter { !$0.host }.map(\.name)
+        let rosters = (try? MeadowMapSettingsViewController.rosterStore.all()) ?? []
+        return TowerProgressStore.inferClassName(studentNames: names, rosters: rosters)
+    }
+    /// Leaving a tower that was played (结束 / 再来一局 / another game) keeps what the students earned: the run is
+    /// settled and the preselected picks are locked, instead of silently throwing the drops away.
+    @discardableResult
+    func settleTowerIfNeeded() -> String? {
+        guard let g = miniGame, g.kind == .tower, let t = g.tower, !g.towerLocked, t.finished || t.round > 0 else { return nil }
+        if !t.finished { g.finishTowerNow(byTimeout: false) }
+        guard g.tower?.heroes.contains(where: { !$0.isHost && !$0.drops.isEmpty }) == true else { return nil }
+        confirmLockTowerHeirlooms()
+        return g.towerLocked ? "试炼已自动结算：每位同学的战利品已按当前选择锁定为下局传承" : nil
     }
     /// Locks every student's selected single heirloom equipment into `tower-heirlooms-v1.json` and opens the bonus shop wheel.
     func confirmLockTowerHeirlooms() {
@@ -680,7 +702,7 @@ extension MeadowTeacherCoordinator {
         do {
             let store = TowerProgressStore()
             let newBest = try store.recordSettlement(
-                className: c.snapshot.className,
+                className: g.className,
                 reachedFloor: t.highestFloorReached,
                 difficulty: t.difficulty,
                 picks: picks,

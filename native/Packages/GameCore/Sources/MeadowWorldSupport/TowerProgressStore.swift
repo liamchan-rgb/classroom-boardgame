@@ -86,17 +86,47 @@ public struct TowerProgressStore {
         try load().recordsByClass[Self.normalizedClassKey(className)]
     }
 
+    /// Which pending entry a student on the new map gets: the same class first, then an entry saved without a class
+    /// (the tower was played in a trip started without picking a class); with no class chosen now, any class (newest).
+    static func matchIndex(in entries: [HeirloomEntry], className: String?, student: String) -> Int? {
+        let cls = normalizedClass(className)
+        let named = entries.indices.filter { normalizedStudent(entries[$0].studentName) == student }
+        func newest(_ ids: [Int]) -> Int? { ids.max { entries[$0].earnedAt < entries[$1].earnedAt } }
+        if let exact = newest(named.filter { normalizedClass(entries[$0].className) == cls }) { return exact }
+        if cls != nil { return newest(named.filter { normalizedClass(entries[$0].className) == nil }) }
+        return newest(named)
+    }
+
+    /// Other entries a later match for `className` would fall back to (cleared on redemption so the item stays single-use).
+    static func shadowed(_ entry: HeirloomEntry, className: String?, student: String) -> Bool {
+        guard normalizedStudent(entry.studentName) == student else { return false }
+        let own = normalizedClass(entry.className)
+        return own == nil || own == normalizedClass(className)
+    }
+
+    /// The class a trip belongs to when it was started without picking one: the only saved class whose roster
+    /// contains every student of the trip.
+    public static func inferClassName(studentNames: [String], rosters: [ClassRoster]) -> String? {
+        let names = Set(studentNames.map(normalizedStudent).filter { !$0.isEmpty })
+        guard !names.isEmpty else { return nil }
+        let hits = rosters.filter { roster in
+            names.isSubset(of: Set(roster.students.map { normalizedStudent($0.name) }))
+        }
+        return hits.count == 1 ? hits[0].name : nil
+    }
+
+    private static func isEquipment(_ id: String, _ catalog: GameCatalog) -> Bool {
+        guard let def = try? catalog.item(id) else { return false }
+        return def.kind == .equipment && def.slot != nil
+    }
+
     public func pendingHeirloom(className: String?, studentName: String, catalog: GameCatalog) throws -> HeirloomEntry? {
-        let cls = Self.normalizedClass(className)
         let student = Self.normalizedStudent(studentName)
         guard !student.isEmpty else { return nil }
         let data = try load()
-        guard let found = data.pendingHeirlooms.first(where: {
-            Self.normalizedClass($0.className) == cls && Self.normalizedStudent($0.studentName) == student
-        }) else { return nil }
-        let item = try catalog.item(found.itemID)
-        guard item.kind == .equipment, item.slot != nil else { return nil }
-        return found
+        guard let i = Self.matchIndex(in: data.pendingHeirlooms, className: className, student: student) else { return nil }
+        let found = data.pendingHeirlooms[i]
+        return Self.isEquipment(found.itemID, catalog) ? found : nil
     }
 
     /// Saves the class record (if improved) and overwrites each student's pending single-use heirloom pick.
@@ -131,8 +161,10 @@ public struct TowerProgressStore {
         for pick in picks {
             let cleanName = Self.normalizedStudent(pick.studentName)
             guard !cleanName.isEmpty else { continue }
+            // The new pick replaces the old one, including an old pick saved without a class (else it would come back later).
             data.pendingHeirlooms.removeAll {
-                Self.normalizedClass($0.className) == cls && Self.normalizedStudent($0.studentName) == cleanName
+                Self.normalizedStudent($0.studentName) == cleanName
+                    && (Self.normalizedClass($0.className) == cls || Self.normalizedClass($0.className) == nil)
             }
             data.pendingHeirlooms.append(HeirloomEntry(
                 className: cls,
@@ -147,43 +179,41 @@ public struct TowerProgressStore {
     }
 
     /// Finds matching pending heirlooms by student row index (`0..<studentNames.count`) without consuming them.
+    /// A name that appears twice only matches on its first row (one item, one student).
     public func previewHeirlooms(className: String?, studentNames: [String], catalog: GameCatalog) throws -> [Int: HeirloomEntry] {
-        let cls = Self.normalizedClass(className)
         let data = try load()
         var matches: [Int: HeirloomEntry] = [:]
+        var seen = Set<String>()
         for (idx, rawName) in studentNames.enumerated() {
             let name = Self.normalizedStudent(rawName)
-            guard !name.isEmpty else { continue }
-            if let entry = data.pendingHeirlooms.first(where: {
-                Self.normalizedClass($0.className) == cls && Self.normalizedStudent($0.studentName) == name
-            }),
-               let def = try? catalog.item(entry.itemID), def.kind == .equipment, def.slot != nil {
-                matches[idx] = entry
+            guard !name.isEmpty, seen.insert(name).inserted else { continue }
+            if let i = Self.matchIndex(in: data.pendingHeirlooms, className: className, student: name),
+               Self.isEquipment(data.pendingHeirlooms[i].itemID, catalog) {
+                matches[idx] = data.pendingHeirlooms[i]
             }
         }
         return matches
     }
 
     /// Consumes and deletes pending heirlooms ONLY for the participating `studentNames`, leaving absent students intact.
+    /// Returns exactly what `previewHeirlooms` showed for the same inputs.
     @discardableResult
     public func redeemHeirlooms(className: String?, studentNames: [String], catalog: GameCatalog) throws -> [Int: HeirloomEntry] {
-        let cls = Self.normalizedClass(className)
         var data = try load()
         var redeemed: [Int: HeirloomEntry] = [:]
+        var seen = Set<String>()
+        var changed = false
         for (idx, rawName) in studentNames.enumerated() {
             let name = Self.normalizedStudent(rawName)
-            guard !name.isEmpty else { continue }
-            guard let foundIndex = data.pendingHeirlooms.firstIndex(where: {
-                Self.normalizedClass($0.className) == cls && Self.normalizedStudent($0.studentName) == name
-            }) else { continue }
-            let entry = data.pendingHeirlooms.remove(at: foundIndex)
-            if let def = try? catalog.item(entry.itemID), def.kind == .equipment, def.slot != nil {
-                redeemed[idx] = entry
-            }
+            guard !name.isEmpty, seen.insert(name).inserted else { continue }
+            guard let i = Self.matchIndex(in: data.pendingHeirlooms, className: className, student: name) else { continue }
+            let entry = data.pendingHeirlooms[i]
+            data.pendingHeirlooms.remove(at: i)
+            data.pendingHeirlooms.removeAll { Self.shadowed($0, className: className, student: name) }
+            changed = true
+            if Self.isEquipment(entry.itemID, catalog) { redeemed[idx] = entry }
         }
-        if !redeemed.isEmpty {
-            try save(data)
-        }
+        if changed { try save(data) }
         return redeemed
     }
 }
