@@ -53,6 +53,29 @@ final class JourneyAuditTests:XCTestCase {
         XCTAssertEqual(s.engine.state.units["p2"]!.health,15);XCTAssertEqual(s.engine.state.units["p1"]!.ap,4)
         XCTAssertEqual(s.snapshot.movement,before.movement)
     }
+    func testTeammateRevivesFallenMemberLeftBehindOnTheMap()throws {
+        var save=try depletedSave()
+        let start=save.archive.state.units["p1"]!.nodeID
+        let elsewhere=save.archive.state.map.neighbors(start)[0]
+        // The fallen p2 stayed where the team fought; the team (p1) walked on.
+        save.archive.state.units["p2"]!.nodeID=elsewhere
+        var written=0
+        let s=try MeadowCampaignSession(save:save,persist:{_ in written+=1})
+        try s.checkpoint()
+        let command=try s.inventoryItemCommand(actor:"p1",item:"revivalStone",target:"p2")
+        XCTAssertTrue(s.engine.preview(command).allowed)
+        try s.useInventory(actor:"p1",item:"revivalStone",target:"p2")
+        let p2=try XCTUnwrap(s.engine.state.units["p2"])
+        XCTAssertTrue(p2.isAlive);XCTAssertEqual(p2.nodeID,start)
+        XCTAssertNil(s.engine.state.units["p1"]!.inventory["revivalStone"])
+        // Saved and reloadable.
+        _=try MeadowCampaignSession(save:s.snapshot)
+        // A fallen member cannot use their own stone, and other teams' members are not revived.
+        var other=try depletedSave()
+        other.archive.state.units["p2"]!.inventory["revivalStone"]=1
+        let s2=try MeadowCampaignSession(save:other)
+        XCTAssertThrowsError(try s2.useInventory(actor:"p2",item:"revivalStone",target:"p2"))
+    }
     func testManualRestKeepsSurplusAPAndSaveFailureRollsBack()throws {
         var save=try depletedSave();save.archive.state.units["p2"]!.ap=5
         var fail=false,bytes=Data()

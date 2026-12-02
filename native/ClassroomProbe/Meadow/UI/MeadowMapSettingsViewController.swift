@@ -302,6 +302,8 @@ final class MeadowMapSettingsViewController: UIViewController {
             startCampaignButton.leadingAnchor.constraint(equalTo:rightScroll.leadingAnchor),startCampaignButton.trailingAnchor.constraint(equalTo:rightScroll.trailingAnchor),
             startCampaignButton.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-14),
         ]+fill(mapCard,leftScroll)+fill(partyCard,rightScroll))
+        // Keep the map card inside its column: the preview (low priority height) shrinks first, down to 150pt.
+        let fitMap=mapCard.heightAnchor.constraint(lessThanOrEqualTo:leftScroll.frameLayoutGuide.heightAnchor);fitMap.priority=UILayoutPriority(500);fitMap.isActive=true
         changed()
     }
     // MARK: layout helpers

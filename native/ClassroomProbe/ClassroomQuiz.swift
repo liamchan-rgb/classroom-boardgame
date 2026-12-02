@@ -1164,29 +1164,38 @@ struct ClassQuizPanel: View {
                     Text("\(Int(context.date.timeIntervalSince(start)))s").font(.system(size: 18, weight: .heavy, design: .rounded)).monospacedDigit().foregroundStyle(GameTheme.muted)
                 }
             }
-            if model.sent.isEmpty { QuizDrawBar(game: game) }
-            if useChoiceGrid {
-                ScrollView { ClassChoiceGrid(game: game, model: model, question: draft.question) }
-            } else if usePerStudent {
-                ScrollView { ClassFlashcardGrid(game: game, model: model, question: draft.question) }
-            } else {
-                Text("谁回答了（1–7，可多选）").font(.headline)
-                QuizPlayerChips(game: game, selected: model.players, marks: marks) { id in
-                    if model.players.contains(id) { model.players.remove(id) } else { model.players.insert(id) }
-                }
-                ScrollView { QuizAnswerRows(draft: draft) }
-            }
-            QuizRewardFields(reward: reward)
-            if !model.sent.isEmpty {
-                FlowRow(spacing: 6) {
-                    ForEach(Array(model.sent.enumerated()), id: \.offset) { _, s in
-                        Text("\(s.right ? "✓" : "✗") \(s.name) +\(s.coins)").font(.caption.bold())
-                            .padding(.horizontal, 8).padding(.vertical, 4)
-                            .foregroundStyle(s.right ? Color.green : Color.red)
-                            .background(Capsule().fill((s.right ? Color.green : Color.red).opacity(0.12)))
+            // Everything between the header and the send row scrolls, so on a short dock (iPad) the question and
+            // the students stay reachable; the student list comes first.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    // The choice grid already lists the question and its options.
+                    if !useChoiceGrid { teacherQuestionLine }
+                    if useChoiceGrid {
+                        ClassChoiceGrid(game: game, model: model, question: draft.question)
+                    } else if usePerStudent {
+                        ClassFlashcardGrid(game: game, model: model, question: draft.question)
+                    } else {
+                        Text("谁回答了（1–7，可多选）").font(.headline)
+                        QuizPlayerChips(game: game, selected: model.players, marks: marks) { id in
+                            if model.players.contains(id) { model.players.remove(id) } else { model.players.insert(id) }
+                        }
+                        QuizAnswerRows(draft: draft)
                     }
-                }
-            }
+                    if !model.sent.isEmpty {
+                        FlowRow(spacing: 6) {
+                            ForEach(Array(model.sent.enumerated()), id: \.offset) { _, s in
+                                Text("\(s.right ? "✓" : "✗") \(s.name) +\(s.coins)").font(.caption.bold())
+                                    .padding(.horizontal, 8).padding(.vertical, 4)
+                                    .foregroundStyle(s.right ? Color.green : Color.red)
+                                    .background(Capsule().fill((s.right ? Color.green : Color.red).opacity(0.12)))
+                            }
+                        }
+                    }
+                    QuizRewardFields(reward: reward)
+                    if model.sent.isEmpty { QuizDrawBar(game: game) }
+                    keyboardHint(useChoiceGrid: useChoiceGrid, usePerStudent: usePerStudent)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.layoutPriority(1)
             if let note = model.note { Text(note).font(.caption).foregroundStyle(.red) }
             HStack {
                 Button { onEnd() } label: { Label("只揭晓 (Esc)", systemImage: "eye") }.buttonStyle(GlassIconButtonStyle())
@@ -1205,12 +1214,29 @@ struct ClassQuizPanel: View {
                         .disabled(model.players.isEmpty || draft.answered == 0)
                 }
             }
-            Text(useChoiceGrid
+        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(GlassBackdrop())
+    }
+    /// The question and its right answer, for the teacher only (the TV card shows the question).
+    private var teacherQuestionLine: some View {
+        let q = draft.question
+        let prompt = q.type == .fill ? q.prompt.replacingOccurrences(of: #"\{\{(\d+)\}\}"#, with: "（$1）", options: .regularExpression) : q.prompt
+        let answers = q.parts.map { $0.options.indices.contains($0.answer) ? $0.options[$0.answer] : "" }.filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(prompt).font(.headline).foregroundStyle(GameTheme.ink).lineLimit(q.type == .reading ? 3 : 2)
+            if !answers.isEmpty {
+                Label(answers.joined(separator: "  ·  "), systemImage: "checkmark.circle.fill")
+                    .font(.callout.bold()).foregroundStyle(Color.green).lineLimit(2)
+            }
+        }
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.55)))
+    }
+    private func keyboardHint(useChoiceGrid: Bool, usePerStudent: Bool) -> some View {
+        Text(useChoiceGrid
                  ? "键盘：1–7 选人（可多选，⇧A 全选）再按 A–H 记下他们的答案，0 不会，⌫ 清掉选中的人的答案；Tab 切换边看图；回车揭晓答案、按每人的答案发奖并记录；Esc 只揭晓不发奖。"
                  : usePerStudent
                  ? "键盘：直接点对/错，或按 1–7 选人（A 全选）再按 D（对）/ C（错），⌫ 清除；Tab 切换边看图；回车揭晓并发奖；Esc 只揭晓不发奖。"
                  : "键盘：1–7 选人（⇧A 全选），A–H 选答案，0 不会，⌫ 撤回；Tab 切换边看图；回车揭晓答案、同时发奖并记录；Esc 只揭晓不发奖。").font(.caption).foregroundStyle(GameTheme.muted)
-        }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(GlassBackdrop())
     }
     private var marks: [String: String] {
         var m: [String: String] = [:]
@@ -1406,76 +1432,81 @@ struct PracticePanel: View {
                 Spacer()
                 Button { onClose() } label: { Label("结束 (Esc)", systemImage: "xmark.circle") }.buttonStyle(GlassIconButtonStyle())
             }
-            SkippedPromptBar(game: game)
-            if model.classwide {
-                HStack {
-                    Text("谁回答了（1–7，可多选）").font(.headline)
-                    Spacer()
-                    Button { game.selectAllPracticePlayers() } label: { Label("全选 (A)", systemImage: "person.3.sequence.fill") }.buttonStyle(GlassIconButtonStyle())
-                }
-                QuizPlayerChips(game: game, selected: model.players) { id in game.togglePracticePlayer(id) }
-            } else {
-                QuizPlayerChips(game: game, selected: [model.player]) { id in game.switchPractice(to: id) }
-            }
-            if let note = model.note { Text(note).font(.caption.bold()).foregroundStyle(.orange) }
-            HStack(spacing: 10) {
-                Picker("", selection: Binding(get: { model.order }, set: { game.setPracticeOrder($0) })) {
-                    Text("顺序").tag(PracticeModel.Order.sequential); Text("乱序").tag(PracticeModel.Order.shuffled)
-                }.pickerStyle(.segmented).frame(width: 130)
-                Button { game.stepPractice(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(GlassIconButtonStyle()).disabled(model.deck.isEmpty)
-                Text(model.deck.isEmpty ? "0/0" : "第 \(model.cursor + 1)/\(model.deck.count) 张").font(.callout.bold()).monospacedDigit()
-                Button { game.stepPractice(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(GlassIconButtonStyle()).disabled(model.deck.isEmpty)
-                Spacer()
-                Button { model.showList.toggle() } label: { Label(model.showList ? "收起列表" : "选卡", systemImage: "list.bullet.rectangle") }.buttonStyle(GlassIconButtonStyle(prominent: model.showList))
-            }
-            if model.showList, let c = game.campaign {
-                // Every card of the deck: tap one to show it now (✓ / ✗ = marked this round).
-                ScrollView {
-                    FlowRow(spacing: 6) {
-                        ForEach(Array(model.deck.enumerated()), id: \.offset) { pos, index in
-                            let current = pos == model.cursor, mark = model.results[index]
-                            Button { game.pickPracticeCard(pos) } label: {
-                                HStack(spacing: 4) {
-                                    Text("\(pos + 1)").font(.caption2.bold()).foregroundStyle(current ? Color.white.opacity(0.8) : GameTheme.muted)
-                                    Text(c.quizBank.indices.contains(index) ? c.quizBank[index].prompt : "?").font(.callout.weight(.semibold)).lineLimit(1)
-                                    if let mark { Image(systemName: mark ? "checkmark" : "xmark").font(.caption.bold()).foregroundStyle(current ? .white : (mark ? Color.green : Color.red)) }
-                                }.padding(.horizontal, 9).padding(.vertical, 5)
-                                .foregroundStyle(current ? Color.white : GameTheme.ink)
-                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(current ? GameTheme.primary : Color.white.opacity(0.55)))
-                            }.buttonStyle(.plain)
+            // Card first, then who answered: everything below the header scrolls on a short dock (iPad).
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let draft = model.editing {
+                        FlashCardEditor(draft: draft, onSave: { game.saveFlashCardEdit() }, onCancel: { model.editing = nil })
+                    } else if let live = game.quiz, live.mode == .practice {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("正面：\(live.question.prompt)").font(.title2.bold())
+                                Spacer()
+                                Button { game.editPracticeCard() } label: { Label("编辑 (E)", systemImage: "pencil") }.buttonStyle(GlassIconButtonStyle()).disabled(model.waiting)
+                            }
+                            let part = live.question.parts[0]
+                            Text("背面：\(part.options[part.answer])").font(.title3.bold()).foregroundStyle(GameTheme.primary)
+                            HStack(spacing: 12) {
+                                Button { game.practiceAnswer(part.answer) } label: {
+                                    Label("对 (D)", systemImage: "checkmark.circle.fill").font(.title3.bold()).frame(minWidth: 120).padding(.vertical, 10)
+                                        .foregroundStyle(.green).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.green.opacity(0.12)))
+                                }.buttonStyle(.plain).disabled(model.waiting)
+                                Button { game.practiceAnswer(nil) } label: {
+                                    Label("错 (C)", systemImage: "xmark.circle.fill").font(.title3.bold()).frame(minWidth: 120).padding(.vertical, 10)
+                                        .foregroundStyle(.red).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
+                                }.buttonStyle(.plain).disabled(model.waiting)
+                            }
                         }
+                    } else {
+                        Label(model.classwide ? "当前课程没有闪卡。" : "题库里没有这位同学能练的闪卡。", systemImage: "tray").foregroundStyle(GameTheme.muted)
                     }
-                }.frame(maxHeight: 200)
-            }
-            if let draft = model.editing {
-                FlashCardEditor(draft: draft, onSave: { game.saveFlashCardEdit() }, onCancel: { model.editing = nil })
-            } else if let live = game.quiz, live.mode == .practice {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("正面：\(live.question.prompt)").font(.title2.bold())
+                    SkippedPromptBar(game: game)
+                    if model.classwide {
+                        HStack {
+                            Text("谁回答了（1–7，可多选）").font(.headline)
+                            Spacer()
+                            Button { game.selectAllPracticePlayers() } label: { Label("全选 (A)", systemImage: "person.3.sequence.fill") }.buttonStyle(GlassIconButtonStyle())
+                        }
+                        QuizPlayerChips(game: game, selected: model.players) { id in game.togglePracticePlayer(id) }
+                    } else {
+                        QuizPlayerChips(game: game, selected: [model.player]) { id in game.switchPractice(to: id) }
+                    }
+                    if let note = model.note { Text(note).font(.caption.bold()).foregroundStyle(.orange) }
+                    HStack(spacing: 10) {
+                        Picker("", selection: Binding(get: { model.order }, set: { game.setPracticeOrder($0) })) {
+                            Text("顺序").tag(PracticeModel.Order.sequential); Text("乱序").tag(PracticeModel.Order.shuffled)
+                        }.pickerStyle(.segmented).frame(width: 130)
+                        Button { game.stepPractice(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(GlassIconButtonStyle()).disabled(model.deck.isEmpty)
+                        Text(model.deck.isEmpty ? "0/0" : "第 \(model.cursor + 1)/\(model.deck.count) 张").font(.callout.bold()).monospacedDigit()
+                        Button { game.stepPractice(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(GlassIconButtonStyle()).disabled(model.deck.isEmpty)
                         Spacer()
-                        Button { game.editPracticeCard() } label: { Label("编辑 (E)", systemImage: "pencil") }.buttonStyle(GlassIconButtonStyle()).disabled(model.waiting)
+                        Button { model.showList.toggle() } label: { Label(model.showList ? "收起列表" : "选卡", systemImage: "list.bullet.rectangle") }.buttonStyle(GlassIconButtonStyle(prominent: model.showList))
                     }
-                    let part = live.question.parts[0]
-                    Text("背面：\(part.options[part.answer])").font(.title3.bold()).foregroundStyle(GameTheme.primary)
-                    HStack(spacing: 12) {
-                        Button { game.practiceAnswer(part.answer) } label: {
-                            Label("对 (D)", systemImage: "checkmark.circle.fill").font(.title3.bold()).frame(minWidth: 120).padding(.vertical, 10)
-                                .foregroundStyle(.green).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.green.opacity(0.12)))
-                        }.buttonStyle(.plain).disabled(model.waiting)
-                        Button { game.practiceAnswer(nil) } label: {
-                            Label("错 (C)", systemImage: "xmark.circle.fill").font(.title3.bold()).frame(minWidth: 120).padding(.vertical, 10)
-                                .foregroundStyle(.red).background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
-                        }.buttonStyle(.plain).disabled(model.waiting)
+                    if model.showList, let c = game.campaign {
+                        // Every card of the deck: tap one to show it now (✓ / ✗ = marked this round).
+                        ScrollView {
+                            FlowRow(spacing: 6) {
+                                ForEach(Array(model.deck.enumerated()), id: \.offset) { pos, index in
+                                    let current = pos == model.cursor, mark = model.results[index]
+                                    Button { game.pickPracticeCard(pos) } label: {
+                                        HStack(spacing: 4) {
+                                            Text("\(pos + 1)").font(.caption2.bold()).foregroundStyle(current ? Color.white.opacity(0.8) : GameTheme.muted)
+                                            Text(c.quizBank.indices.contains(index) ? c.quizBank[index].prompt : "?").font(.callout.weight(.semibold)).lineLimit(1)
+                                            if let mark { Image(systemName: mark ? "checkmark" : "xmark").font(.caption.bold()).foregroundStyle(current ? .white : (mark ? Color.green : Color.red)) }
+                                        }.padding(.horizontal, 9).padding(.vertical, 5)
+                                        .foregroundStyle(current ? Color.white : GameTheme.ink)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(current ? GameTheme.primary : Color.white.opacity(0.55)))
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+                        }.frame(maxHeight: 200)
                     }
-                }
-            } else {
-                Label(model.classwide ? "当前课程没有闪卡。" : "题库里没有这位同学能练的闪卡。", systemImage: "tray").foregroundStyle(GameTheme.muted)
+                    Text(model.classwide
+                         ? "键盘：1–7 选回答的同学，D 对、C 错：记录、揭晓背面并自动下一张；Tab 切换边看图；空格跳过这张；←/→ 上一张/下一张，O 顺序/乱序，A 全选（再按取消），Esc 结束。答对按难度发奖（★ 10 金币 / ★★ 20 / ★★★ 30，+1 行动，+1/2/3 积分），错词进报告。"
+                         : "键盘：D 对、C 错，记录后自动下一张；Tab 切换边看图；←/→ 上一张/下一张，O 顺序/乱序；1–7 换人，A 切到全班并全选，Esc 结束。答对按难度发奖，错词进报告。").font(.caption).foregroundStyle(GameTheme.muted)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text(model.classwide
-                 ? "键盘：1–7 选回答的同学，D 对、C 错：记录、揭晓背面并自动下一张；Tab 切换边看图；空格跳过这张；←/→ 上一张/下一张，O 顺序/乱序，A 全选（再按取消），Esc 结束。答对按难度发奖（★ 10 金币 / ★★ 20 / ★★★ 30，+1 行动，+1/2/3 积分），错词进报告。"
-                 : "键盘：D 对、C 错，记录后自动下一张；Tab 切换边看图；←/→ 上一张/下一张，O 顺序/乱序；1–7 换人，A 切到全班并全选，Esc 结束。答对按难度发奖，错词进报告。").font(.caption).foregroundStyle(GameTheme.muted)
-        }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(GlassBackdrop())
+        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(GlassBackdrop())
     }
 }
 

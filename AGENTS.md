@@ -1,3 +1,11 @@
+## iPad 安装、全班题/闪卡停靠栏在 iPad 上可用、地图上复活掉队队友（2026-12-02，基于 `b4155c7`，未改版本号、未存档）
+
+- **装到 iPad**：用本机 Apple Development 证书（团队 `L4HPWD66M7`，自动签名）在命令行临时打开签名构建 Release（工程文件本身仍关闭签名），`xcrun devicectl device install app` 装到已配对的 iPad Air（5 代，`00008103-000338143AB8A01E`）；首次需在 iPad 上信任开发者。免费账号签名约 7 天后需重装。`xcrun devicectl device capture screenshot` 可截 iPad 屏幕。
+- **iPad 上全班题看不到题、选不了学生**（`ClassroomQuiz.swift`）：iPad 停靠栏只有约 400pt 高，固定控件占满后学生对错列表高度为 0。全班题面板改为只固定标题行与“只揭晓/揭晓并发奖”行，中间（老师看的题目与正确答案、逐人对错或答案、奖励、出题方式、键盘说明）整体可滚动，学生列表排在最前；新增老师端题目+答案行（选择题网格自带题目时不重复）。闪卡面板同样改为中间可滚动、卡片（正反面与对/错）在前。内边距 22→16。
+- **新地图左栏在 iPad 上底部被切**（`MeadowMapSettingsViewController.swift`）：地图卡高度不超过所在栏（优先级 500），预览图先缩（最小 150pt）。
+- **地图上复活掉队队友**（`ActionPlanning.swift`、`GameEngine.swift`、`Campaign.swift`、`JourneyAuditTests.swift`）：队伍行进只带存活成员，阵亡队友留在倒下的地点，原规则要求同一地点才能用复活石，背包里“复活队友”因此失败。现在战斗外同队队友可在任何地点用自己的复活石复活倒地队友，被复活者回到施救者所在地点；若施救者的队伍停在路上（含其他队停放的路线），被复活者加入这段路一起走。战斗中仍需同节点并消耗 2 行动点。倒地者不能用自己的复活石。新增 `testTeammateRevivesFallenMemberLeftBehindOnTheMap`。
+- **实测与未实测边界**：`scripts/local-build.sh test` 全通过，`MAC_OPEN=0 scripts/local-build.sh mac` 与 iPad Release 签名构建通过并已装到 iPad。iPad 截图确认新地图学生行排版正常；全班题/闪卡新面板与背包复活**未在 iPad 上实测**（重装后答题状态不保留，截图过程中用户中止了后续截屏）。
+
 ## 新地图学生行排版修复（2026-12-02，基于 `0631430`，未改版本号、未存档）
 
 用户截图反馈：选 2 队后学生行过宽，职业按钮被挤成一条竖线、行高被撑大（`MeadowMapSettingsViewController.swift`）。行内控件重新分配宽度（新地图表单约 850pt 宽，学生卡内约 400pt）：外观按钮只留头像/骰子（40pt，菜单不变）；职业按钮单行不换行、字号 14、不被压缩；三段式“红队/蓝队/绿队”换成 54pt 的队伍色小胶囊（点开菜单选队，只列当前队伍数，选择仍存在原分段控件里）；姓名框吃剩余宽度（至少 64pt）；行内间距 8→6。

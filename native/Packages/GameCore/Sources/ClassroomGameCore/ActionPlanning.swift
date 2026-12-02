@@ -68,10 +68,14 @@ extension Evaluation {
     }
     func rescuePlan(actor id: String, target targetID: String) throws {
         let actor = try acting(id), target = try unit(targetID)
+        // On the map a fallen teammate stays where they fell while the team walks on, so outside battle a
+        // teammate can revive them from anywhere (they rejoin the rescuer); in battle they must share the spot.
         guard actor.kind == .player, target.kind == .player, !target.isAlive,
-              actor.nodeID == target.nodeID, GameRules.allies(actor, target, in: state),
+              actor.nodeID == target.nodeID || state.battle == nil, GameRules.allies(actor, target, in: state),
               state.battle == nil || actor.ap >= catalog.rules.rescueCost,
-              (actor.inventory[catalog.rules.revivalStone] ?? 0) > 0 else { throw GameError("救援需要同节点倒地队友、个人复活石（战斗中另需2行动点）。") }
+              (actor.inventory[catalog.rules.revivalStone] ?? 0) > 0 else {
+            throw GameError(state.battle == nil ? "复活需要倒地的同队队友和自己的复活石。" : "救援需要同节点倒地队友、个人复活石（战斗中另需2行动点）。")
+        }
     }
 
     func preview(_ command: GameCommand) throws -> ActionPreview {

@@ -928,7 +928,15 @@ public final class MeadowCampaignSession {
         return definition.kind == .revivalStone ? .rescue(actor:actor,target:target):.useItem(actor:actor,item:item,target:target)
     }
     @discardableResult public func useInventory(actor:String,item:String,target:String)throws->OperationReceipt {
-        try engine.apply(inventoryItemCommand(actor:actor,item:item,target:target))
+        let command=try inventoryItemCommand(actor:actor,item:item,target:target)
+        // A teammate revived while the team is stopped on a road walks on with it.
+        if case .rescue=command {
+            return try applyChangingRoads(command){next in
+                if let t=next.travel,t.actors.contains(actor),!t.actors.contains(target) {next.travel=Self.joining(target,t)}
+                for (key,t) in next.parkedTravels ?? [:] where t.actors.contains(actor) && !t.actors.contains(target) {next.parkedTravels?[key]=Self.joining(target,t)}
+            }
+        }
+        return try engine.apply(command)
     }
 
 }

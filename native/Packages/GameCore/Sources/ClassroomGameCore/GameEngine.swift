@@ -664,6 +664,8 @@ struct Evaluation {
         if state.battle != nil { try spend(id, cost: catalog.rules.rescueCost) }
         try consume(id, itemID: catalog.rules.revivalStone)
         try revive(targetID)
+        // Revived on the map away from the team: back on their feet next to the rescuer.
+        if state.battle == nil, let at = state.units[id]?.nodeID, state.units[targetID]?.nodeID != at { state.units[targetID]?.nodeID = at }
         try addScore(id, amount: catalog.rules.rescueScore, source: "rescue", target: targetID)
         state.remainingSeconds = catalog.rules.decisionSeconds
     }
