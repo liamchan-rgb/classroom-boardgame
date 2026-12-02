@@ -138,9 +138,15 @@ final class TrialTowerTests: XCTestCase {
 
         for floor in [1, 3, 5, 7, 9, 11] {
             try tower.spawnFloor(floor, catalog: catalog, dice: &dice)
+            let beforeIDs = tower.monsters.map(\.id)
             for i in tower.monsters.indices { tower.monsters[i].hp = 1; tower.monsters[i].shield = 0 }
             let round = MiniGameRound(level: 3, answers: tower.heroes.map { MiniGameAnswer(player: $0.id, right: true) })
             try tower.resolve(round, catalog: catalog, dice: &dice)
+            XCTAssertTrue(tower.lastFloorCleared)
+            XCTAssertEqual(tower.lastClearedFloor, floor)
+            XCTAssertEqual(tower.lastClearedMonsters.map(\.id), beforeIDs)
+            XCTAssertTrue(tower.lastClearedMonsters.allSatisfy { !$0.isAlive })
+            XCTAssertEqual(tower.floor, floor + 1)
         }
 
         for hero in tower.heroes where !hero.isHost {

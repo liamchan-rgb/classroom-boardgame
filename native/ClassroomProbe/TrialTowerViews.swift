@@ -37,18 +37,19 @@ struct TrialTowerTopPill: View {
             let timeStr = String(format: "%d:%02d", mins, secs)
             let urgentRed = t.remainingSeconds <= 15 && !t.finished
             let urgentAmber = t.remainingSeconds <= 60 && !urgentRed && !t.finished
+            let shownFloor = max(1, model.towerDisplayFloor)
             let bestShown = max(model.towerBestFloor, t.highestFloorReached)
-            let dmg = t.currentMonsterDamageBonus
-            let dmgStr = (dmg >= 0 ? "+" : "") + "\(dmg)"
 
             HStack(spacing: 12 * unit) {
                 HStack(spacing: 6 * unit) {
                     Image(systemName: MiniGameModel.Kind.tower.icon)
                         .font(.system(size: 20 * unit, weight: .heavy))
                         .foregroundStyle(MiniGamePalette.goldDeep)
-                    Text(t.finished ? "试炼塔结算 · 到达第 \(t.highestFloorReached) 层" : "第 \(t.floor) 层")
+                    Text(t.finished ? "到达第 \(t.highestFloorReached) 层" : "第 \(shownFloor) 层")
                         .font(.system(size: 23 * unit, weight: .black, design: .rounded))
                         .foregroundStyle(MiniGamePalette.ink)
+                        .contentTransition(.numericText())
+                        .animation(.easeInOut(duration: 0.3), value: shownFloor)
                 }
 
                 Divider().frame(height: 18 * unit)
@@ -56,7 +57,7 @@ struct TrialTowerTopPill: View {
                 HStack(spacing: 5 * unit) {
                     Image(systemName: t.paused ? "pause.circle.fill" : "timer")
                         .font(.system(size: 17 * unit, weight: .bold))
-                    Text(t.finished ? "已结束" : (t.paused ? "暂停 \(timeStr)" : "剩余 \(timeStr)"))
+                    Text(t.finished ? "已结束" : (t.paused ? "暂停 \(timeStr)" : timeStr))
                         .monospacedDigit()
                         .font(.system(size: 20 * unit, weight: .black, design: .rounded))
                 }
@@ -67,15 +68,7 @@ struct TrialTowerTopPill: View {
                     Capsule().fill(urgentRed ? Color(red: 0.84, green: 0.16, blue: 0.18) : Color.clear)
                 )
 
-                if !t.finished {
-                    Text("怪血 \(t.currentMonsterHPPercent)% / 攻 \(dmgStr)")
-                        .font(.system(size: 16 * unit, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color(red: 0.25, green: 0.36, blue: 0.42))
-                        .padding(.horizontal, 10 * unit).padding(.vertical, 3 * unit)
-                        .background(Capsule().fill(Color.black.opacity(0.06)))
-                }
-
-                Text("历史最高 \(bestShown) 层")
+                Text("最高 \(bestShown) 层")
                     .font(.system(size: 16 * unit, weight: .heavy, design: .rounded))
                     .foregroundStyle(MiniGamePalette.goldDeep)
             }
@@ -244,10 +237,13 @@ struct TrialTowerStage: View {
 
     @State private var heroAttackAt: Date?
     @State private var heroHurtAt: Date?
+    @State private var heroVictoryAt: Date?
     @State private var monsterHurtAt: Date?
     @State private var monsterAttackAt: Date?
     @State private var monsterCastAt: Date?
     @State private var fxAt: Date?
+    @State private var deathFXAt: Date?
+    @State private var entranceFXAt: Date?
     @State private var counterFXAt: Date?
     @State private var diceAt: Date?
     @State private var floatAt: Date?
@@ -257,8 +253,20 @@ struct TrialTowerStage: View {
     @State private var rolledDice: [BattleDie] = []
     @State private var shots: [ShotCue] = []
     @State private var heroFX: [EffectCue] = []
+    @State private var deathFX: [EffectCue] = []
+    @State private var entranceFX: [EffectCue] = []
     @State private var counterFX: [EffectCue] = []
     @State private var floatingCues: [FloatingTextCue] = []
+
+    // Staged floor & monster transition state so kills dissolve fully (40 frames) before backdrop crossfade & monster entry
+    @State private var displayedFloor: Int = 1
+    @State private var displayedMonsters: [TrialTowerMonster] = []
+    @State private var monsterDeadAt: [String: Date] = [:]
+    @State private var monsterEnteredAt: [String: Date] = [:]
+    @State private var floorCallout: String?
+    @State private var floorCalloutBoss = false
+    @State private var animSeq = 0
+    @State private var stageInitialized = false
 
     var body: some View {
         if let t = model.tower {
@@ -267,11 +275,15 @@ struct TrialTowerStage: View {
             } else {
                 let participants = model.towerParticipants
                 let spots = partyFormation(count: participants.count)
-                let monsterSpots = monsterFormation(monsters: t.monsters)
+                let activeMonsters = stageInitialized ? displayedMonsters : t.monsters
+                let monsterSpots = monsterFormation(monsters: activeMonsters)
+                let biome = TrialTowerBiome.forFloor(model.towerDisplayFloor)
 
                 ZStack(alignment: .topLeading) {
-                    brazierWithGlow(x: 688 * unit, y: 484 * unit, height: 112 * unit)
-                    brazierWithGlow(x: 1180 * unit, y: 500 * unit, height: 116 * unit)
+                    if biome.hasBraziers {
+                        brazierWithGlow(x: 688 * unit, y: 484 * unit, height: 112 * unit, biome: biome)
+                        brazierWithGlow(x: 1180 * unit, y: 500 * unit, height: 116 * unit, biome: biome)
+                    }
 
                     // Left Heroes (1...7 real equipment pixel heroes)
                     ForEach(Array(participants.enumerated()), id: \.element.id) { idx, student in
@@ -285,10 +297,11 @@ struct TrialTowerStage: View {
                             let action: HD2DBattleHero.Action = {
                                 if downed { return .hurt }
                                 if isAttacker { return .attack }
+                                if heroVictoryAt != nil { return .victory }
                                 if heroHurtAt != nil { return .hurt }
                                 return .ready
                             }()
-                            let triggerDate: Date? = isAttacker ? heroAttackAt : heroHurtAt
+                            let triggerDate: Date? = isAttacker ? heroAttackAt : (heroVictoryAt ?? heroHurtAt)
 
                             HD2DBattleHero(
                                 student: student,
@@ -308,28 +321,38 @@ struct TrialTowerStage: View {
                         }
                     }
 
+                    // Entrance back-layer summon / ground landing FX behind arriving monsters
+                    ForEach(entranceFX.filter { $0.layer == .back }) { cue in
+                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: entranceFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: .back)
+                            .zIndex(430)
+                    }
+
                     // Right Floor Monsters / Colossal Break-Frame Bosses
-                    ForEach(Array(t.monsters.enumerated()), id: \.element.id) { idx, m in
+                    ForEach(Array(activeMonsters.enumerated()), id: \.element.id) { idx, m in
                         if idx < monsterSpots.count {
                             let mp = monsterSpots[idx]
                             let spec = MonsterVisualSpec.find(m.templateID) ?? MonsterVisualSpec(id: m.templateID)
-                            let baseH = t.monsters.count == 1 && m.boss
+                            let baseH = activeMonsters.count == 1 && m.boss
                                 ? min(440.0, max(270.0, 225.0 + max(0.0, spec.scale - 0.8) * 120.0))
                                 : min(315.0, max(145.0, 118.0 + spec.scale * 112.0))
                             let mHeight = CGFloat(baseH) * unit
                             let mCenterY = mp.y - mHeight * 0.44
                             let barY = max(106 * unit, mp.y - mHeight * 0.94)
+                            let deadTimestamp = monsterDeadAt[m.id]
+                            let isDissolving = deadTimestamp != nil
 
                             HD2DMonster(
                                 id: m.templateID,
                                 height: mHeight,
                                 mirrored: false,
-                                hurtAt: m.isAlive ? monsterHurtAt : nil,
-                                attackAt: m.isAlive ? monsterAttackAt : nil,
-                                castAt: m.isAlive ? monsterCastAt : nil,
-                                dead: !m.isAlive
+                                hurtAt: isDissolving ? nil : monsterHurtAt,
+                                attackAt: (!isDissolving && m.isAlive) ? monsterAttackAt : nil,
+                                castAt: (!isDissolving && m.isAlive) ? monsterCastAt : nil,
+                                deadAt: deadTimestamp,
+                                enteredAt: monsterEnteredAt[m.id],
+                                dead: isDissolving
                             )
-                            .offset(x: shake && m.isAlive ? 12 * unit : 0)
+                            .offset(x: shake && !isDissolving ? 12 * unit : 0)
                             .position(x: mp.x, y: mCenterY)
                             .zIndex(Double(mp.y))
 
@@ -337,9 +360,11 @@ struct TrialTowerStage: View {
                                 name: m.name + (m.shield > 0 ? " · 🛡\(m.shield)" : ""),
                                 hp: m.hp,
                                 maxHP: m.maxHP,
-                                width: (t.monsters.count == 1 ? 300 : 210) * unit,
+                                width: (activeMonsters.count == 1 ? 300 : 210) * unit,
                                 unit: unit
                             )
+                            .opacity(isDissolving ? 0 : 1)
+                            .animation(.easeOut(duration: 0.25), value: isDissolving)
                             .position(x: mp.x - 10 * unit, y: barY)
                             .zIndex(710)
                         }
@@ -359,6 +384,18 @@ struct TrialTowerStage: View {
                             .zIndex(540)
                     }
 
+                    // Monster Death Dissolution Burst FX + Loot Sunburst
+                    ForEach(deathFX) { cue in
+                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: deathFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
+                            .zIndex(548)
+                    }
+
+                    // New-Floor Monster Entrance Landing Dust / Summon Burst FX
+                    ForEach(entranceFX.filter { $0.layer != .back }) { cue in
+                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: entranceFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
+                            .zIndex(552)
+                    }
+
                     // Monster Counterattack FX
                     ForEach(counterFX) { cue in
                         HD2DPixelFXEffect(clipID: cue.clip, playedAt: counterFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
@@ -369,6 +406,39 @@ struct TrialTowerStage: View {
                     HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
                         .position(x: 640 * unit, y: 126 * unit)
                         .zIndex(750)
+
+                    // Floor Transition Callout Ribbon (clear visual beat between floors)
+                    if let callout = floorCallout {
+                        HStack(spacing: 10 * unit) {
+                            Image(systemName: floorCalloutBoss ? "flame.fill" : "sparkles")
+                                .font(.system(size: 24 * unit, weight: .black))
+                                .foregroundStyle(MiniGamePalette.goldBright)
+                            Text(callout)
+                                .font(.system(size: 32 * unit, weight: .black, design: .rounded))
+                                .foregroundStyle(.white)
+                            if floorCalloutBoss {
+                                Text("BOSS")
+                                    .font(.system(size: 16 * unit, weight: .black, design: .rounded))
+                                    .foregroundStyle(MiniGamePalette.battlePlate)
+                                    .padding(.horizontal, 9 * unit).padding(.vertical, 3 * unit)
+                                    .background(Capsule().fill(MiniGamePalette.goldBright))
+                            }
+                        }
+                        .padding(.horizontal, 30 * unit).padding(.vertical, 12 * unit)
+                        .background(
+                            Capsule().fill(
+                                floorCalloutBoss
+                                    ? LinearGradient(colors: [Color(red: 0.62, green: 0.12, blue: 0.14).opacity(0.94), Color(red: 0.34, green: 0.06, blue: 0.12).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
+                                    : LinearGradient(colors: [MiniGamePalette.battlePlate.opacity(0.94), Color(red: 0.14, green: 0.24, blue: 0.30).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
+                            )
+                        )
+                        .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.9), lineWidth: 2.2 * unit))
+                        .shadow(color: MiniGamePalette.gold.opacity(0.45), radius: 14 * unit)
+                        .shadow(color: .black.opacity(0.42), radius: 12 * unit, y: 4 * unit)
+                        .position(x: 640 * unit, y: 246 * unit)
+                        .transition(.scale(scale: 0.76).combined(with: .opacity))
+                        .zIndex(770)
+                    }
 
                     // Floating Battle Numbers
                     if let floatAt {
@@ -412,8 +482,75 @@ struct TrialTowerStage: View {
                     }
                 }
                 .frame(width: 1280 * unit, height: 720 * unit)
+                .onAppear {
+                    syncInitialStage(t)
+                }
+                .onChange(of: t.round) { _, newRound in
+                    if newRound == 0 {
+                        syncInitialStage(t)
+                    }
+                }
                 .onChange(of: model.beat) { _, _ in
                     animateRound()
+                }
+            }
+        }
+    }
+
+    private func syncInitialStage(_ t: TrialTower) {
+        animSeq += 1
+        let seq = animSeq
+        stageInitialized = true
+        displayedFloor = t.floor
+        model.towerDisplayFloor = t.floor
+        displayedMonsters = t.monsters
+        monsterDeadAt = [:]
+        heroVictoryAt = nil
+        triggerMonsterEntrance(t.monsters, floor: t.floor, calloutText: "第 \(t.floor) 层", seq: seq, showCallout: t.round == 0)
+    }
+
+    private func triggerMonsterEntrance(_ monsters: [TrialTowerMonster], floor: Int, calloutText: String, seq: Int, showCallout: Bool) {
+        let now = Date()
+        let spots = monsterFormation(monsters: monsters)
+        let hasBoss = monsters.contains(where: \.boss)
+        var enters: [String: Date] = [:]
+        var cues: [EffectCue] = []
+        for (idx, m) in monsters.enumerated() {
+            let delay = Double(idx) * 0.11
+            enters[m.id] = now.addingTimeInterval(delay)
+            if idx < spots.count {
+                let foot = spots[idx]
+                let spec = MonsterVisualSpec.find(m.templateID) ?? MonsterVisualSpec(id: m.templateID)
+                let fxScale = CGFloat(min(2.4, max(1.35, 1.35 * spec.fxScale))) * unit
+                cues.append(EffectCue(id: "ent_back_\(seq)_\(m.id)", clip: "tribal_drum_chant", anchor: foot, direction: -1, delay: delay + 0.04, scale: fxScale, layer: .back))
+                cues.append(EffectCue(id: "ent_land_\(seq)_\(m.id)", clip: "impacts_heavy_landing_34", anchor: CGPoint(x: foot.x, y: foot.y + 4 * unit), direction: -1, delay: delay + 0.24, scale: fxScale * 1.08, layer: .front))
+                if m.boss {
+                    cues.append(EffectCue(id: "ent_boss_\(seq)_\(m.id)", clip: "shadow_dark_explosion", anchor: CGPoint(x: foot.x, y: foot.y - 36 * unit), direction: -1, delay: delay + 0.12, scale: fxScale * 1.15, layer: .front))
+                }
+            }
+        }
+        monsterEnteredAt = enters
+        entranceFX = cues
+        entranceFXAt = now
+        if showCallout {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                floorCalloutBoss = hasBoss
+                floorCallout = calloutText
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) {
+                guard animSeq == seq else { return }
+                withAnimation(.easeOut(duration: 0.32)) {
+                    floorCallout = nil
+                }
+            }
+        }
+        if hasBoss {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                guard animSeq == seq else { return }
+                withAnimation(.default.repeatCount(3, autoreverses: true).speed(4.5)) { shake = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                    guard animSeq == seq else { return }
+                    shake = false
                 }
             }
         }
@@ -443,7 +580,7 @@ struct TrialTowerStage: View {
                 }
             }
             if downed {
-                Text("倒地 · 答对自救")
+                Text("倒地")
                     .font(.system(size: 10.5 * unit, weight: .black, design: .rounded))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6 * unit).padding(.vertical, 1.5 * unit)
@@ -465,10 +602,65 @@ struct TrialTowerStage: View {
 
     private func animateRound() {
         guard let t = model.tower, !t.lastEvents.isEmpty else { return }
+        animSeq += 1
+        let seq = animSeq
         let now = Date()
+        stageInitialized = true
+        heroVictoryAt = nil
+        floorCallout = nil
+
+        let floorCleared = t.lastFloorCleared && !t.lastClearedMonsters.isEmpty
+        let retreated = t.lastFullWipeRetreated && !t.lastRetreatMonsters.isEmpty
+
+        // Determine the exact pre-impact monster lineup that hero attacks / counterattacks target!
+        let combatMonsters: [TrialTowerMonster]
+        let postHitMonsters: [TrialTowerMonster]
+        if floorCleared {
+            let clearedIDs = t.lastClearedMonsters.map(\.id)
+            if displayedMonsters.map(\.id) == clearedIDs {
+                combatMonsters = displayedMonsters
+            } else {
+                combatMonsters = t.lastClearedMonsters.map { m in
+                    var pre = m
+                    pre.hp = max(1, min(m.maxHP, max(m.maxHP / 3, 1)))
+                    return pre
+                }
+                displayedMonsters = combatMonsters
+                displayedFloor = t.lastClearedFloor ?? max(1, t.floor - 1)
+                model.towerDisplayFloor = displayedFloor
+                monsterDeadAt = [:]
+            }
+            postHitMonsters = t.lastClearedMonsters
+        } else if retreated {
+            let retreatIDs = t.lastRetreatMonsters.map(\.id)
+            if displayedMonsters.map(\.id) == retreatIDs {
+                combatMonsters = displayedMonsters
+            } else {
+                combatMonsters = t.lastRetreatMonsters
+                displayedMonsters = combatMonsters
+                displayedFloor = t.lastRetreatFromFloor ?? t.floor
+                model.towerDisplayFloor = displayedFloor
+                monsterDeadAt = [:]
+            }
+            postHitMonsters = t.lastRetreatMonsters
+        } else {
+            // Normal round on current floor: if a previous transition was cut short, snap cleanly to current floor first
+            if displayedFloor != t.floor || displayedMonsters.map(\.id) != t.monsters.map(\.id) {
+                displayedFloor = t.floor
+                model.towerDisplayFloor = t.floor
+                displayedMonsters = t.monsters
+                monsterDeadAt = [:]
+                for m in t.monsters where !m.isAlive {
+                    monsterDeadAt[m.id] = now.addingTimeInterval(-MonsterVisualSpec.deathDuration)
+                }
+            }
+            combatMonsters = displayedMonsters
+            postHitMonsters = t.monsters
+        }
+
         let participants = model.towerParticipants
         let hSpots = partyFormation(count: participants.count)
-        let mSpots = monsterFormation(monsters: t.monsters)
+        let mSpots = monsterFormation(monsters: combatMonsters)
         let defaultEnemyPt = mSpots.first.map { CGPoint(x: $0.x - 18 * unit, y: $0.y - 120 * unit) } ?? CGPoint(x: 920 * unit, y: 420 * unit)
         let defaultPartyCenter = CGPoint(x: 340 * unit, y: 480 * unit)
 
@@ -495,7 +687,10 @@ struct TrialTowerStage: View {
                 }
                 let style = heroIdx.map { participants[$0].style } ?? .melee
                 let projClip: String = style == .bow ? "projectiles_arrow_42" : style == .magic ? "fire_fireball_47" : "holy_orb_proj"
-                let targetPt = ev.targetIDs.first.flatMap { tid in t.monsters.firstIndex(where: { $0.id == tid }) }.flatMap { $0 < mSpots.count ? CGPoint(x: mSpots[$0].x - 16 * unit, y: mSpots[$0].y - 110 * unit) : nil } ?? defaultEnemyPt
+                let targetPt = ev.targetIDs.first
+                    .flatMap { tid in combatMonsters.firstIndex(where: { $0.id == tid }) }
+                    .flatMap { $0 < mSpots.count ? CGPoint(x: mSpots[$0].x - 16 * unit, y: mSpots[$0].y - 110 * unit) : nil }
+                    ?? defaultEnemyPt
 
                 if ev.damage > 0 {
                     nextShots.append(ShotCue(id: ev.id, from: CGPoint(x: heroPt.x + 28 * unit, y: heroPt.y - 44 * unit), to: targetPt, clip: projClip, delay: Double(i % 4) * 0.05, arc: style == .bow ? 12 * unit : 20 * unit))
@@ -539,10 +734,6 @@ struct TrialTowerStage: View {
             }
         }
 
-        if !t.lastDropsByHero.isEmpty {
-            nextHeroFX.append(EffectCue(id: "lootDropSunburst", clip: "collectLegendary", anchor: defaultEnemyPt, direction: 1, delay: 0.36, scale: 2.0 * unit, layer: .front))
-        }
-
         rolledDice = nextDice
         shots = nextShots
         heroFX = nextHeroFX
@@ -551,34 +742,147 @@ struct TrialTowerStage: View {
         if !nextDice.isEmpty { diceAt = now }
         fxAt = now
         floatAt = now
+
+        let newlySlainIDs: Set<String> = {
+            if floorCleared { return Set(postHitMonsters.map(\.id)) }
+            var killed: Set<String> = []
+            for m in postHitMonsters where !m.isAlive && monsterDeadAt[m.id] == nil {
+                killed.insert(m.id)
+            }
+            return killed
+        }()
+
+        // Phase 1: Hero attack windup & projectile impact -> slam monster HP bars down
         if !attackers.isEmpty {
             heroAttackAt = now
             withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) { attackingIDs = attackers }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                guard animSeq == seq else { return }
+                displayedMonsters = postHitMonsters
                 monsterHurtAt = Date()
                 withAnimation(.default.repeatCount(4, autoreverses: true).speed(4)) { shake = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { shake = false }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+                    guard animSeq == seq else { return }
+                    shake = false
+                }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.78) {
+                guard animSeq == seq else { return }
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) { attackingIDs = [] }
             }
+        } else {
+            displayedMonsters = postHitMonsters
         }
+
+        // Phase 2: Explicit 40-frame (`0.80s`) death dissolution + burst PixelFX for every slain monster!
+        if !newlySlainIDs.isEmpty {
+            let deathDelay = attackers.isEmpty ? 0.08 : 0.44
+            DispatchQueue.main.asyncAfter(deadline: .now() + deathDelay) {
+                guard animSeq == seq else { return }
+                let dNow = Date()
+                var dCues: [EffectCue] = []
+                for (idx, m) in postHitMonsters.enumerated() where newlySlainIDs.contains(m.id) {
+                    monsterDeadAt[m.id] = dNow
+                    if idx < mSpots.count {
+                        let foot = mSpots[idx]
+                        let spec = MonsterVisualSpec.find(m.templateID) ?? MonsterVisualSpec(id: m.templateID)
+                        let chest = CGPoint(x: foot.x, y: foot.y - CGFloat(min(180, max(72, spec.scale * 92))) * unit)
+                        let fxScale = CGFloat(min(2.5, max(1.55, 1.50 * spec.fxScale))) * unit
+                        dCues.append(EffectCue(id: "die_sun_\(seq)_\(m.id)", clip: "holy_sunburst_39", anchor: chest, direction: 1, delay: 0.0, scale: fxScale, layer: .front))
+                        dCues.append(EffectCue(id: "die_pop_\(seq)_\(m.id)", clip: m.boss ? "shadow_dark_explosion" : "bomb_star_smoke", anchor: foot, direction: 1, delay: 0.08, scale: fxScale * 0.96, layer: .front))
+                    }
+                }
+                if floorCleared && !t.lastDropsByHero.isEmpty {
+                    dCues.append(EffectCue(id: "lootDropSunburst_\(seq)", clip: "collectLegendary", anchor: defaultEnemyPt, direction: 1, delay: 0.16, scale: 2.15 * unit, layer: .front))
+                }
+                deathFX = dCues
+                deathFXAt = dNow
+                if floorCleared {
+                    heroVictoryAt = dNow
+                }
+            }
+        }
+
+        // Phase 3 (Floor Cleared): After 0.80s dissolution completes -> crossfade floor biome -> leap in next floor's monsters!
+        if floorCleared {
+            let nextFloor = t.floor
+            let nextMonsters = t.monsters
+            let hasNextBoss = nextMonsters.contains(where: \.boss)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.32) {
+                guard animSeq == seq else { return }
+                displayedMonsters = []
+                monsterDeadAt = [:]
+                displayedFloor = nextFloor
+                model.towerDisplayFloor = nextFloor
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                    floorCalloutBoss = hasNextBoss
+                    floorCallout = "第 \(nextFloor) 层"
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.66) {
+                guard animSeq == seq else { return }
+                heroVictoryAt = nil
+                displayedMonsters = nextMonsters
+                triggerMonsterEntrance(nextMonsters, floor: nextFloor, calloutText: "第 \(nextFloor) 层", seq: seq, showCallout: false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.48) {
+                guard animSeq == seq else { return }
+                withAnimation(.easeOut(duration: 0.32)) {
+                    floorCallout = nil
+                }
+            }
+            return
+        }
+
+        // Phase 3b (Enemy Counterattack)
         if hasEnemyCounter {
             let delay = attackers.isEmpty ? 0.05 : 0.70
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard animSeq == seq else { return }
                 let cNow = Date()
                 monsterAttackAt = cNow
                 monsterCastAt = cNow
                 counterFXAt = cNow
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                    guard animSeq == seq else { return }
                     heroHurtAt = Date()
                     withAnimation(.easeOut(duration: 0.15)) { counterFlash = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+                        guard animSeq == seq else { return }
                         withAnimation(.easeOut(duration: 0.3)) {
                             counterFlash = false
                             heroHurtAt = nil
                         }
                     }
+                }
+            }
+        }
+
+        // Phase 3c (Full Wipe Retreat): Let counterattack land, then crossfade back 1 floor & enter respawned monsters cleanly
+        if retreated {
+            let nextFloor = t.floor
+            let nextMonsters = t.monsters
+            let retreatBase = attackers.isEmpty ? 0.95 : 1.48
+            DispatchQueue.main.asyncAfter(deadline: .now() + retreatBase) {
+                guard animSeq == seq else { return }
+                displayedMonsters = []
+                monsterDeadAt = [:]
+                displayedFloor = nextFloor
+                model.towerDisplayFloor = nextFloor
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
+                    floorCalloutBoss = nextMonsters.contains(where: \.boss)
+                    floorCallout = "退守第 \(nextFloor) 层"
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + retreatBase + 0.36) {
+                guard animSeq == seq else { return }
+                displayedMonsters = nextMonsters
+                triggerMonsterEntrance(nextMonsters, floor: nextFloor, calloutText: "退守第 \(nextFloor) 层", seq: seq, showCallout: false)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + retreatBase + 1.18) {
+                guard animSeq == seq else { return }
+                withAnimation(.easeOut(duration: 0.32)) {
+                    floorCallout = nil
                 }
             }
         }
@@ -604,10 +908,11 @@ struct TrialTowerStage: View {
         }
     }
 
-    private func brazierWithGlow(x: CGFloat, y: CGFloat, height: CGFloat) -> some View {
-        ZStack {
+    private func brazierWithGlow(x: CGFloat, y: CGFloat, height: CGFloat, biome: TrialTowerBiome) -> some View {
+        let flame = biome.brazierFlameColors
+        return ZStack {
             Circle()
-                .fill(RadialGradient(colors: [Color(red: 1.0, green: 0.68, blue: 0.22).opacity(0.45), Color.orange.opacity(0.14), .clear], center: .center, startRadius: 6 * unit, endRadius: 90 * unit))
+                .fill(RadialGradient(colors: [flame.halo.opacity(0.45), flame.mid.opacity(0.14), .clear], center: .center, startRadius: 6 * unit, endRadius: 90 * unit))
                 .frame(width: 180 * unit, height: 180 * unit)
                 .offset(y: -34 * unit)
             HD2DProp(name: "MiniGameBrazier", height: height, depthBlur: 0, shadow: true)
@@ -680,7 +985,7 @@ struct TrialTowerSettlementWall: View {
                                         .shadow(color: MiniGamePalette.gold.opacity(0.65), radius: 8 * unit)
                                 }
                             }
-                            Text("难度：\(t.difficulty.title) · 共答 \(t.round) 题 · 每位同学选 1 件纯装备带去下一局")
+                            Text("\(t.difficulty.title) · \(t.round) 题")
                                 .font(.system(size: 14.5 * unit, weight: .semibold, design: .rounded))
                                 .foregroundStyle(Color(red: 0.24, green: 0.36, blue: 0.42))
                         }
@@ -696,7 +1001,7 @@ struct TrialTowerSettlementWall: View {
 
                     // Personal Pick-1 Equipment Wall
                     VStack(alignment: .leading, spacing: 8 * unit) {
-                        Text("试炼战利品 · 每人挑 1 件带去下局（只能用一局 · 绝无消耗品）")
+                        Text("试炼战利品")
                             .font(.system(size: 15.5 * unit, weight: .heavy, design: .rounded))
                             .foregroundStyle(MiniGamePalette.ink)
 
@@ -723,7 +1028,7 @@ struct TrialTowerSettlementWall: View {
                                 }
                                 .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                             } else {
-                                Label("传承已锁定 · 开新地图时自动穿戴", systemImage: "checkmark.circle.fill")
+                                Label("传承已锁定", systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 16 * unit, weight: .heavy, design: .rounded))
                                     .foregroundStyle(Color(red: 0.12, green: 0.55, blue: 0.30))
                                 Button {
@@ -793,7 +1098,7 @@ struct TrialTowerSettlementWall: View {
             .frame(width: 175 * unit, alignment: .leading)
 
             if hero.drops.isEmpty {
-                Text("本局未获得战利品（需通关第 1 层或答对 ≥ 1 题）")
+                Text("暂无战利品")
                     .font(.system(size: 13 * unit, weight: .medium, design: .rounded))
                     .foregroundStyle(Color.gray)
                     .padding(.vertical, 10 * unit)

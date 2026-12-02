@@ -300,7 +300,14 @@ public struct TrialTower: Equatable {
     public var lastEvents: [TrialTowerActionEvent] = []
     public var lastDropsByHero: [String: TrialTowerDrop] = [:]
     public var lastFloorCleared: Bool = false
+    public var lastClearedFloor: Int? = nil
+    /// Snapshot of the just-defeated floor's monsters (at 0 HP) before `spawnFloor(floor + 1)` replaced `monsters`,
+    /// allowing the stage to play their full hit, HP-drain, and 40-frame death dissolution animations before transitioning.
+    public var lastClearedMonsters: [TrialTowerMonster] = []
     public var lastFullWipeRetreated: Bool = false
+    public var lastRetreatFromFloor: Int? = nil
+    /// Snapshot of the floor's monsters right before a full-wipe retreat respawned `floor - 1`.
+    public var lastRetreatMonsters: [TrialTowerMonster] = []
     public var lastTeamCombo: Bool = false
     public var lastCounterTriggered: Bool = false
 
@@ -507,7 +514,11 @@ public struct TrialTower: Equatable {
         lastEvents = []
         lastDropsByHero = [:]
         lastFloorCleared = false
+        lastClearedFloor = nil
+        lastClearedMonsters = []
         lastFullWipeRetreated = false
+        lastRetreatFromFloor = nil
+        lastRetreatMonsters = []
         lastTeamCombo = false
         lastCounterTriggered = false
 
@@ -600,6 +611,8 @@ public struct TrialTower: Equatable {
         // 3) Check Floor Clear -> Immediate Milestone Loot + Next Floor (NO counterattack)
         if monsters.allSatisfy({ !$0.isAlive }) {
             lastFloorCleared = true
+            lastClearedFloor = floor
+            lastClearedMonsters = monsters
             bestClearedFloor = max(bestClearedFloor, floor)
             if TrialLootTable.isMilestoneFloor(floor) && !claimedMilestoneFloors.contains(floor) {
                 claimedMilestoneFloors.insert(floor)
@@ -625,6 +638,8 @@ public struct TrialTower: Equatable {
             }
             if heroes.allSatisfy({ !$0.isAlive }) {
                 lastFullWipeRetreated = true
+                lastRetreatFromFloor = floor
+                lastRetreatMonsters = monsters
                 for i in heroes.indices {
                     heroes[i].hp = (heroes[i].maxHP + 1) / 2
                     heroes[i].shield = 0

@@ -1,3 +1,18 @@
+## 小游戏公开屏精简去冗、无尽试炼塔逐层动态背景与怪物退场/入场演武重做（2026-12-02，基于 `85d4a9b`，未改版本号、未存档）
+
+响应用户反馈「小游戏公开屏说明性文字太累赘」「无尽试炼塔需按层数更换背景」「怪物死亡退场与新怪入场切换过快像卡 bug」完成三项体验升级：
+- **小游戏公开屏说明性文字全面精简**（`ClassroomMiniGames.swift`、`TrialTowerViews.swift`）：
+  - 移除 `MiniGameChromeLayer` 底部横幅说明条（覆盖全部 6 款小游戏）与 `RaceStage` 底部图例条（同时释放赛道纵向空间）；精简 `BossStage` 爱心旁文字、`CampStage` 进度条文案、`MemoryStage` 计数与冗余副标、`ArenaStage` 标签，以及 `TrialTowerTopPill`（去掉 `怪血 X% / 攻 +Y` 数值条）、`heroPlaque`（`倒地`）与 `TrialTowerSettlementWall` 说明副标题，公开大屏仅保留画面、数值与核心图标。
+- **无尽试炼塔逐层动态 HD-2D 背景与氛围系统**（`ClassroomMiniGames.swift`、`TrialTowerViews.swift`）：
+  - 新增 `TrialTowerBiome` 10 层递进场景主题（F1 晨光草甸 → F2 林间古道 → F3 幽翠密林 → F4 烈日试炼场 → F5 暮色竞技场 → F6 月光古迹 → F7 翡翠秘境 → F8 熔火圣殿 → F9 冰霜极殿 → F10 星穹圣殿，11 层起在 5 套高阶圣殿间轮换），复用 4 套 `MiniGameScene*` 16:9 实景底图经 CoreImage 调色矩阵 + 移轴景深缓存与 `0.65s` 平滑淡入淡出切换；同步联动火盆开关/火光配色、飘落花瓣、余烬、冰霜降雪与星尘氛围，`TrialTowerTopPill` 层数与背景过渡同步切换。
+- **怪物死亡溶解退场与新层入场分阶段演武**（`TrialTower.swift`、`TrialTowerTests.swift`、`ClassroomMiniGames.swift`、`TrialTowerViews.swift`）：
+  - `TrialTower` 新增通关/团灭回退瞬间被清场怪物快照（`lastClearedFloor`、`lastClearedMonsters`、`lastRetreatFromFloor`、`lastRetreatMonsters`），解决原逻辑同帧覆盖怪物数组导致旧怪无受击/无死亡动画即消失、新怪瞬移吃旧弹道的问题。
+  - 升级 `HD2DMonster`（30fps、`enteredAt` 右侧滑跃入场弧线 + 缩放弹出 + 到达高光，修正 `512×320` 死亡溶解帧相对 `384×256` 待机帧的 `+0.25×height` 横向居中偏移实现零位移像素级衔接，并在 0.80s 溶解结束后彻底隐藏）。
+  - `TrialTowerStage` 落地完整分阶段演武（英雄攻击与弹道精准打向旧层怪物 → 0.24s 扣血震屏 → 0.44s 播放 40 帧 `0.80s` 死亡溶解 + `holy_sunburst_39`/`bomb_star_smoke`/`shadow_dark_explosion` 退场特效与英雄欢呼 → 1.32s 清场并淡入新层背景 + 居中层数横幅 → 1.66s 新层怪物分批跃入并触发 `impacts_heavy_landing_34`/`tribal_drum_chant` 落地特效，Boss 附带登场震屏；多怪层中途单杀同样播放完整 40 帧溶解）；`CampStage` 同步补齐换波怪物溶解退场与新波跃入过渡。
+- **实测与未实测边界**：
+  - `TrialTowerTests` 补充通关清场怪物快照断言；`scripts/local-build.sh test` 全量通过（工程配置与锁定原文件校验、工具单测、`ProbeCore` 9/9、`GameCore` 73/73 零失败）；`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译产出 `artifacts/ClassroomProbe.app`。
+  - 通过后台静默离屏渲染复核全部 10 层 `TrialTowerBiome` 调色对比（据此提亮 F9 冰霜极殿与 F6 月光古迹拉开层次）以及 `RuinDragon` 待机帧 vs 死亡第 0/14/28 帧与入场帧的像素级脚底对齐（零跳变）；另短暂启动本机 App 后立即关闭，并通过 SHA-256 校验逐字节还原 `ClassroomMeadow`、`ClassroomStage0` 及 `org.personal.classroom.stage0` 偏好设置。尚未在真机 iPad 或外接 TV 上连续人工实测 6 款小游戏完整交互与多连击快速出题时的连续播放手感。
+
 ## 大型 Boss 专属真 3D 透视四构型护盾重做与完整受击/击破碎裂动效（2026-12-01，基于 `fe92398`，未改版本号、未存档）
 
 响应用户反馈「原护盾像破海绵、透视失真、不同 Boss 仅换色、缺受击与击破动效」，全面重写大型 Boss（`scale >= 1.20`）专属非全包护盾体系：

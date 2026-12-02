@@ -83,6 +83,9 @@ import MeadowBattleSupport
     @Published var includeHostInTower: Bool
     @Published var towerDurationMinutes: Int = 8
     @Published var tower: TrialTower?
+    /// Synchronized display floor used for smooth HD-2D backdrop, atmosphere, and top-pill transitions
+    /// after defeated monsters finish their death dissolution animation.
+    @Published var towerDisplayFloor: Int = 1
     @Published var towerPicks: [String: TrialTowerDrop] = [:]
     @Published var towerLocked = false
     @Published var towerNewRecord = false
@@ -128,7 +131,8 @@ import MeadowBattleSupport
         "thorn_vine_erupt", "nature_boulder_smash", "nature_quake_rift", "iron_bastion_wall",
         "astral_dome_barrier", "wind_dash_step", "wind_spark_impact", "tribal_drum_chant",
         "holy_sunburst_16", "holy_sunburst_39", "holy_blessing_17", "oath_banner_plant",
-        "warlord_roar_wave", "seraph_aegis_descend", "sonic_anthem_burst", "collectGold", "collectLegendary"
+        "warlord_roar_wave", "seraph_aegis_descend", "sonic_anthem_burst", "collectGold", "collectLegendary",
+        "impacts_heavy_landing_34", "frost_blizzard_storm", "astral_meteor_rain"
     ]
 
     init(
@@ -226,6 +230,7 @@ import MeadowBattleSupport
             let built = try? TrialTower(state: state, catalog: self.catalog, includeHost: includeHostInTower, durationMinutes: towerDurationMinutes, dice: &initialDice)
             self.dice = initialDice
             self.tower = built
+            self.towerDisplayFloor = built?.floor ?? 1
             startTowerTimer()
         }
     }
@@ -280,7 +285,8 @@ import MeadowBattleSupport
         let paused = tower?.paused ?? false
         tower = try? TrialTower(state: sourceState, catalog: catalog, includeHost: includeHostInTower, durationMinutes: towerDurationMinutes, dice: &dice)
         tower?.paused = paused
-        banner = includeHostInTower ? "已计入老师协同出战" : "仅学生出战"
+        towerDisplayFloor = tower?.floor ?? 1
+        banner = nil
         beat += 1
     }
 
@@ -639,7 +645,7 @@ extension MeadowTeacherCoordinator {
             course: c.courseIndices,
             memoryPairs: memoryPairs
         )
-        model.banner = kind.rule
+        model.banner = nil
         model.onTowerTimeExpired = { [weak self, weak model] in
             guard let self, let model, self.miniGame === model else { return }
             if self.quizActive { self.abortQuiz() }
@@ -1119,22 +1125,94 @@ final class MiniGameStageTouchView: UIView {
 
 // MARK: - HD-2D Shared Battle-Engine Stage Components
 
+/// Progressive per-floor HD-2D biomes for Endless Trial Tower so every floor climb visually enters a distinct realm.
+enum TrialTowerBiome: String, Equatable {
+    case sunlitMeadow    // Floor 1: Bright morning meadow (`MiniGameSceneRace`)
+    case woodlandTrail   // Floor 2: Sunlit forest road (`MiniGameSceneCamp`)
+    case deepWoods       // Floor 3: Deep twilight emerald woods (`MiniGameSceneCamp` graded)
+    case sunlitArena     // Floor 4: Sunlit tournament ring (`MiniGameSceneArena`)
+    case duskArena       // Floor 5 (Mini-Boss): Amber sunset arena (`MiniGameSceneArena` graded)
+    case moonlitRuins    // Floor 6: Moonlit ancient sanctum (`MiniGameSceneBoss`)
+    case emeraldAbyss    // Floor 7 (Dual Elites): Mystic jade ruins (`MiniGameSceneBoss` graded)
+    case emberSanctum    // Floor 8 (Dragon/Treant): Blazing molten sanctum (`MiniGameSceneBoss` graded)
+    case frostSanctum    // Floor 9 (Frost Phoenix): Glacial aurora sanctum (`MiniGameSceneBoss` graded)
+    case astralSanctum   // Floor 10+ (Eclipse Behemoth): Cosmic indigo sanctum (`MiniGameSceneBoss` graded)
+
+    static func forFloor(_ floor: Int) -> TrialTowerBiome {
+        switch max(1, floor) {
+        case 1: return .sunlitMeadow
+        case 2: return .woodlandTrail
+        case 3: return .deepWoods
+        case 4: return .sunlitArena
+        case 5: return .duskArena
+        case 6: return .moonlitRuins
+        case 7: return .emeraldAbyss
+        case 8: return .emberSanctum
+        case 9: return .frostSanctum
+        case 10: return .astralSanctum
+        default:
+            let cycle: [TrialTowerBiome] = [.emberSanctum, .frostSanctum, .astralSanctum, .duskArena, .emeraldAbyss]
+            return cycle[(floor - 11) % cycle.count]
+        }
+    }
+
+    var baseSceneName: String {
+        switch self {
+        case .sunlitMeadow: "MiniGameSceneRace"
+        case .woodlandTrail, .deepWoods: "MiniGameSceneCamp"
+        case .sunlitArena, .duskArena: "MiniGameSceneArena"
+        case .moonlitRuins, .emeraldAbyss, .emberSanctum, .frostSanctum, .astralSanctum: "MiniGameSceneBoss"
+        }
+    }
+
+    /// True on stone ruins / sanctum floors where twin stone braziers belong naturally on the flagstones.
+    var hasBraziers: Bool {
+        switch self {
+        case .moonlitRuins, .emeraldAbyss, .emberSanctum, .astralSanctum: true
+        default: false
+        }
+    }
+
+    var brazierFlameColors: (core: Color, mid: Color, outer: Color, halo: Color) {
+        switch self {
+        case .emeraldAbyss:
+            return (Color(red: 0.78, green: 1.0, blue: 0.86), Color(red: 0.24, green: 0.90, blue: 0.56), Color(red: 0.08, green: 0.56, blue: 0.36), Color(red: 0.28, green: 0.96, blue: 0.62))
+        case .astralSanctum:
+            return (Color(red: 0.96, green: 0.86, blue: 1.0), Color(red: 0.70, green: 0.40, blue: 1.0), Color(red: 0.38, green: 0.16, blue: 0.82), Color(red: 0.72, green: 0.44, blue: 1.0))
+        case .emberSanctum:
+            return (Color(red: 1.0, green: 0.96, blue: 0.68), Color(red: 1.0, green: 0.44, blue: 0.12), Color(red: 0.84, green: 0.12, blue: 0.08), Color(red: 1.0, green: 0.46, blue: 0.14))
+        default:
+            return (Color(red: 1.0, green: 0.94, blue: 0.62), Color(red: 1.0, green: 0.56, blue: 0.16), Color(red: 0.90, green: 0.24, blue: 0.10), Color(red: 1.0, green: 0.72, blue: 0.24))
+        }
+    }
+
+    var isDarkRealm: Bool {
+        switch self {
+        case .deepWoods, .moonlitRuins, .emeraldAbyss, .emberSanctum, .frostSanctum, .astralSanctum: true
+        case .sunlitMeadow, .woodlandTrail, .sunlitArena, .duskArena: false
+        }
+    }
+}
+
 /// Loads & caches each mini-game's dedicated 16:9 HD-2D scene with CoreImage tilt-shift optical depth-of-field
-/// (soft out-of-focus distant forest/horizon & near foreground bokeh, razor-sharp playable ground plane — matching
-/// `MeadowBattlePlateProcessor` without reusing `MeadowCampWide*`!).
+/// and per-floor biome grading for Endless Trial Tower.
 private enum HD2DSceneCache {
     private static let context = CIContext(options: [.useSoftwareRenderer: false])
     private static let cache = NSCache<NSString, UIImage>()
 
-    static func scene(for kind: MiniGameModel.Kind) -> UIImage? {
-        let name: String = switch kind {
-        case .boss, .tower: "MiniGameSceneBoss"
-        case .camp: "MiniGameSceneCamp"
-        case .race: "MiniGameSceneRace"
-        case .memory: "MiniGameSceneMemory"
-        case .arena: "MiniGameSceneArena"
-        }
-        let key = "hd2d:\(name)" as NSString
+    static func scene(for kind: MiniGameModel.Kind, towerBiome: TrialTowerBiome? = nil) -> UIImage? {
+        let name: String = {
+            if kind == .tower, let biome = towerBiome { return biome.baseSceneName }
+            switch kind {
+            case .boss, .tower: return "MiniGameSceneBoss"
+            case .camp: return "MiniGameSceneCamp"
+            case .race: return "MiniGameSceneRace"
+            case .memory: return "MiniGameSceneMemory"
+            case .arena: return "MiniGameSceneArena"
+            }
+        }()
+        let biomeTag = (kind == .tower ? towerBiome?.rawValue : nil) ?? "default"
+        let key = "hd2d:\(name):\(biomeTag)" as NSString
         if let hit = cache.object(forKey: key) { return hit }
         guard let source = UIImage(named: name) else { return nil }
         if kind == .memory {
@@ -1142,7 +1220,7 @@ private enum HD2DSceneCache {
             return source
         }
         guard let cg = source.cgImage,
-              let processed = applyTiltShift(cg, scale: source.scale, kind: kind) else {
+              let processed = applyTiltShiftAndGrade(cg, scale: source.scale, isWideLowHorizon: name == "MiniGameSceneRace", biome: kind == .tower ? towerBiome : nil) else {
             cache.setObject(source, forKey: key)
             return source
         }
@@ -1150,16 +1228,19 @@ private enum HD2DSceneCache {
         return processed
     }
 
-    /// Subtle HD-2D diorama tilt-shift: keeps playable ground band 100% sharp while gently softening distant treeline & very bottom edge.
-    private static func applyTiltShift(_ cg: CGImage, scale: CGFloat, kind: MiniGameModel.Kind) -> UIImage? {
+    /// Subtle HD-2D diorama tilt-shift + optional crisp biome color grading (keeps playable ground plane 100% sharp).
+    private static func applyTiltShiftAndGrade(_ cg: CGImage, scale: CGFloat, isWideLowHorizon: Bool, biome: TrialTowerBiome?) -> UIImage? {
         let extent = CGRect(x: 0, y: 0, width: cg.width, height: cg.height)
-        let input = CIImage(cgImage: cg)
-        let blurRadius: CGFloat = kind == .race ? 1.8 : 2.6
+        var input = CIImage(cgImage: cg)
+        if let biome {
+            input = applyBiomeGrade(input, biome: biome).cropped(to: extent)
+        }
+        let blurRadius: CGFloat = isWideLowHorizon ? 1.8 : 2.6
         guard let blurFilter = CIFilter(name: "CIGaussianBlur") else { return nil }
         blurFilter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
         blurFilter.setValue(blurRadius, forKey: kCIInputRadiusKey)
         guard let blurred = blurFilter.outputImage?.cropped(to: extent),
-              let mask = focusMask(width: cg.width, height: cg.height, kind: kind),
+              let mask = focusMask(width: cg.width, height: cg.height, isWideLowHorizon: isWideLowHorizon),
               let blend = CIFilter(name: "CIBlendWithMask") else { return nil }
         blend.setValue(input, forKey: kCIInputImageKey)
         blend.setValue(blurred, forKey: kCIInputBackgroundImageKey)
@@ -1169,12 +1250,92 @@ private enum HD2DSceneCache {
         return UIImage(cgImage: result, scale: scale, orientation: .up)
     }
 
+    private static func applyBiomeGrade(_ image: CIImage, biome: TrialTowerBiome) -> CIImage {
+        func matrix(_ r: CIVector, _ g: CIVector, _ b: CIVector, bias: CIVector = CIVector(x: 0, y: 0, z: 0, w: 0), sat: Double = 1.0, contrast: Double = 1.0) -> CIImage {
+            var img = image
+            if let m = CIFilter(name: "CIColorMatrix") {
+                m.setValue(img, forKey: kCIInputImageKey)
+                m.setValue(r, forKey: "inputRVector")
+                m.setValue(g, forKey: "inputGVector")
+                m.setValue(b, forKey: "inputBVector")
+                m.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                m.setValue(bias, forKey: "inputBiasVector")
+                if let out = m.outputImage { img = out }
+            }
+            if sat != 1.0 || contrast != 1.0, let c = CIFilter(name: "CIColorControls") {
+                c.setValue(img, forKey: kCIInputImageKey)
+                c.setValue(sat, forKey: kCIInputSaturationKey)
+                c.setValue(contrast, forKey: kCIInputContrastKey)
+                if let out = c.outputImage { img = out }
+            }
+            return img
+        }
+        switch biome {
+        case .sunlitMeadow, .woodlandTrail, .sunlitArena, .moonlitRuins:
+            return image
+        case .deepWoods:
+            // Cool mystic emerald twilight woods
+            return matrix(
+                CIVector(x: 0.68, y: 0.04, z: 0.02, w: 0),
+                CIVector(x: 0.02, y: 0.88, z: 0.06, w: 0),
+                CIVector(x: 0.02, y: 0.14, z: 0.94, w: 0),
+                bias: CIVector(x: -0.02, y: 0.01, z: 0.05, w: 0),
+                sat: 1.08, contrast: 1.08
+            )
+        case .duskArena:
+            // Golden-crimson sunset arena for Floor 5 mini-boss
+            return matrix(
+                CIVector(x: 1.14, y: 0.10, z: 0.00, w: 0),
+                CIVector(x: 0.06, y: 0.86, z: 0.00, w: 0),
+                CIVector(x: 0.00, y: 0.02, z: 0.68, w: 0),
+                bias: CIVector(x: 0.04, y: -0.01, z: -0.02, w: 0),
+                sat: 1.14, contrast: 1.08
+            )
+        case .emeraldAbyss:
+            // Jade-teal ancient ruin sanctuary
+            return matrix(
+                CIVector(x: 0.72, y: 0.06, z: 0.04, w: 0),
+                CIVector(x: 0.04, y: 1.14, z: 0.10, w: 0),
+                CIVector(x: 0.00, y: 0.10, z: 0.92, w: 0),
+                bias: CIVector(x: -0.02, y: 0.03, z: 0.01, w: 0),
+                sat: 1.15, contrast: 1.06
+            )
+        case .emberSanctum:
+            // Blazing molten crimson/amber volcanic ruins for Dragon/Treant
+            return matrix(
+                CIVector(x: 1.32, y: 0.22, z: 0.10, w: 0),
+                CIVector(x: 0.12, y: 0.78, z: 0.04, w: 0),
+                CIVector(x: 0.04, y: 0.02, z: 0.62, w: 0),
+                bias: CIVector(x: 0.06, y: -0.02, z: -0.03, w: 0),
+                sat: 1.20, contrast: 1.10
+            )
+        case .frostSanctum:
+            // Crystalline snow-white & glacier-blue sanctum for Frost Phoenix
+            return matrix(
+                CIVector(x: 0.74, y: 0.24, z: 0.28, w: 0),
+                CIVector(x: 0.12, y: 1.08, z: 0.34, w: 0),
+                CIVector(x: 0.16, y: 0.26, z: 1.38, w: 0),
+                bias: CIVector(x: 0.09, y: 0.14, z: 0.20, w: 0),
+                sat: 0.78, contrast: 1.04
+            )
+        case .astralSanctum:
+            // Cosmic indigo-violet eclipse sanctum for Eclipse Behemoth
+            return matrix(
+                CIVector(x: 1.06, y: 0.06, z: 0.24, w: 0),
+                CIVector(x: 0.02, y: 0.74, z: 0.14, w: 0),
+                CIVector(x: 0.14, y: 0.12, z: 1.26, w: 0),
+                bias: CIVector(x: 0.02, y: -0.03, z: 0.07, w: 0),
+                sat: 1.22, contrast: 1.12
+            )
+        }
+    }
+
     /// White (255) = razor-sharp playable ground plane; black (0) = soft HD-2D depth-of-field bokeh.
-    private static func focusMask(width: Int, height: Int, kind: MiniGameModel.Kind) -> CIImage? {
+    private static func focusMask(width: Int, height: Int, isWideLowHorizon: Bool) -> CIImage? {
         guard width > 0, height > 0 else { return nil }
         // Focus band authored from top (0.0) to bottom (1.0)
         let (farEnd, sharpStart, sharpEnd, nearStart): (CGFloat, CGFloat, CGFloat, CGFloat) =
-            kind == .race ? (0.24, 0.36, 0.87, 0.97) : (0.36, 0.50, 0.86, 0.97)
+            isWideLowHorizon ? (0.24, 0.36, 0.87, 0.97) : (0.36, 0.50, 0.86, 0.97)
         var pixels = [UInt8](repeating: 0, count: width * height)
         for row in 0..<height {
             let y = CGFloat(row) / CGFloat(max(1, height - 1))
@@ -1209,11 +1370,12 @@ private enum HD2DSceneCache {
 /// so ultrawide Mac teacher windows and narrower quiz-dock panes have zero black bars AND zero vertical coordinate drift!
 private struct HD2DAmbientBackdrop: View {
     let kind: MiniGameModel.Kind
+    var towerBiome: TrialTowerBiome? = nil
     let size: CGSize
     var body: some View {
         ZStack {
             Color(red: 0.09, green: 0.12, blue: 0.09)
-            if let img = HD2DSceneCache.scene(for: kind) {
+            if let img = HD2DSceneCache.scene(for: kind, towerBiome: towerBiome) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -1222,8 +1384,11 @@ private struct HD2DAmbientBackdrop: View {
                     .scaleEffect(1.06)
                     .overlay(Color.black.opacity(0.24))
                     .clipped()
+                    .id("ambient:\(kind.rawValue):\(towerBiome?.rawValue ?? "none")")
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.65), value: towerBiome)
         .frame(width: size.width, height: size.height)
         .clipped()
         .allowsHitTesting(false)
@@ -1234,20 +1399,25 @@ private struct HD2DAmbientBackdrop: View {
 /// Shares exact coordinate space with `MiniGameWorldLayer` so actors, stones, braziers, arches & lanterns never shift across aspect ratios!
 private struct HD2DMeadowBackdrop: View {
     let kind: MiniGameModel.Kind
+    var towerBiome: TrialTowerBiome? = nil
     let size: CGSize
     var featherEdges = false
     var body: some View {
         ZStack {
             Color(red: 0.11, green: 0.15, blue: 0.11)
-            if let img = HD2DSceneCache.scene(for: kind) {
+            if let img = HD2DSceneCache.scene(for: kind, towerBiome: towerBiome) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size.width, height: size.height)
                     .clipped()
+                    .id("scene:\(kind.rawValue):\(towerBiome?.rawValue ?? "none")")
+                    .transition(.opacity)
             }
-            // Subtle cohesive warm/twilight atmospheric polish
-            if kind == .boss || kind == .tower {
+            // Subtle cohesive warm/twilight/biome atmospheric polish
+            if kind == .tower, let biome = towerBiome {
+                biomeWash(biome)
+            } else if kind == .boss {
                 LinearGradient(
                     colors: [Color(red: 0.08, green: 0.07, blue: 0.22).opacity(0.14), .clear, Color(red: 0.03, green: 0.04, blue: 0.09).opacity(0.22)],
                     startPoint: .top, endPoint: .bottom
@@ -1259,6 +1429,7 @@ private struct HD2DMeadowBackdrop: View {
                 )
             }
         }
+        .animation(.easeInOut(duration: 0.65), value: towerBiome)
         .frame(width: size.width, height: size.height)
         .clipped()
         .mask {
@@ -1277,25 +1448,84 @@ private struct HD2DMeadowBackdrop: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func biomeWash(_ biome: TrialTowerBiome) -> some View {
+        switch biome {
+        case .sunlitMeadow, .woodlandTrail, .sunlitArena:
+            LinearGradient(
+                colors: [Color(red: 1.0, green: 0.92, blue: 0.70).opacity(0.08), .clear, Color(red: 0.04, green: 0.07, blue: 0.04).opacity(0.10)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        case .deepWoods:
+            LinearGradient(
+                colors: [Color(red: 0.06, green: 0.20, blue: 0.18).opacity(0.18), .clear, Color(red: 0.02, green: 0.08, blue: 0.07).opacity(0.24)],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .duskArena:
+            LinearGradient(
+                colors: [Color(red: 1.0, green: 0.56, blue: 0.22).opacity(0.14), .clear, Color(red: 0.18, green: 0.06, blue: 0.04).opacity(0.20)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        case .moonlitRuins:
+            LinearGradient(
+                colors: [Color(red: 0.08, green: 0.07, blue: 0.22).opacity(0.14), .clear, Color(red: 0.03, green: 0.04, blue: 0.09).opacity(0.22)],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .emeraldAbyss:
+            LinearGradient(
+                colors: [Color(red: 0.04, green: 0.24, blue: 0.18).opacity(0.18), .clear, Color(red: 0.02, green: 0.09, blue: 0.08).opacity(0.24)],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .emberSanctum:
+            LinearGradient(
+                colors: [Color(red: 0.50, green: 0.10, blue: 0.04).opacity(0.18), .clear, Color(red: 0.16, green: 0.03, blue: 0.02).opacity(0.26)],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .frostSanctum:
+            LinearGradient(
+                colors: [Color(red: 0.72, green: 0.94, blue: 1.0).opacity(0.24), .clear, Color(red: 0.14, green: 0.30, blue: 0.48).opacity(0.20)],
+                startPoint: .top, endPoint: .bottom
+            )
+        case .astralSanctum:
+            LinearGradient(
+                colors: [Color(red: 0.22, green: 0.08, blue: 0.44).opacity(0.22), .clear, Color(red: 0.04, green: 0.02, blue: 0.14).opacity(0.28)],
+                startPoint: .top, endPoint: .bottom
+            )
+        }
+    }
 }
 
-/// Scene-tailored animated HD-2D atmosphere: volumetric light shafts, brazier fire tongues, fluttering flags,
-/// wind-blown petals/leaves, warm lantern candle flicker & dappled tabletop canopy light, and restrained optical vignette.
+/// Scene-tailored animated HD-2D atmosphere: volumetric light shafts, brazier fire tongues, falling frost snow,
+/// cosmic stardust, wind-blown petals/leaves, warm lantern candle flicker & restrained optical vignette.
 private struct HD2DAtmosphereOverlay: View {
     let kind: MiniGameModel.Kind
+    var towerBiome: TrialTowerBiome? = nil
     let size: CGSize
 
     var body: some View {
         let unit = min(size.height / 720, size.width / 1280)
+        let darkRealm = kind == .boss || (kind == .tower && (towerBiome?.isDarkRealm == true))
         ZStack {
             TimelineView(.animation(minimumInterval: 1.0 / 24)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 Canvas { g, canvasSize in
-                    // 1. Soft diagonal volumetric sun/moon shafts
-                    let rayColor: Color = (kind == .boss || kind == .tower)
-                        ? Color(red: 0.72, green: 0.78, blue: 1.0)
-                        : Color(red: 1.0, green: 0.91, blue: 0.68)
-                    let rayAlpha: Double = (kind == .boss || kind == .tower) ? 0.055 : (kind == .memory ? 0.045 : 0.085)
+                    // 1. Soft diagonal volumetric light shafts
+                    let rayColor: Color = {
+                        if kind == .tower, let biome = towerBiome {
+                            switch biome {
+                            case .frostSanctum: return Color(red: 0.66, green: 0.94, blue: 1.0)
+                            case .emberSanctum: return Color(red: 1.0, green: 0.66, blue: 0.34)
+                            case .astralSanctum: return Color(red: 0.82, green: 0.64, blue: 1.0)
+                            case .emeraldAbyss, .deepWoods: return Color(red: 0.56, green: 0.96, blue: 0.78)
+                            case .duskArena: return Color(red: 1.0, green: 0.76, blue: 0.44)
+                            case .moonlitRuins: return Color(red: 0.72, green: 0.78, blue: 1.0)
+                            case .sunlitMeadow, .woodlandTrail, .sunlitArena: return Color(red: 1.0, green: 0.91, blue: 0.68)
+                            }
+                        }
+                        return kind == .boss ? Color(red: 0.72, green: 0.78, blue: 1.0) : Color(red: 1.0, green: 0.91, blue: 0.68)
+                    }()
+                    let rayAlpha: Double = darkRealm ? 0.06 : (kind == .memory ? 0.045 : 0.085)
                     for i in 0..<4 {
                         let phase = sin(t * 0.28 + Double(i) * 1.7)
                         let x0 = canvasSize.width * (0.04 + Double(i) * 0.24) + phase * 26 * unit
@@ -1315,110 +1545,67 @@ private struct HD2DAtmosphereOverlay: View {
                     }
 
                     // 2. Scene-specific living world motion
-                    switch kind {
-                    case .boss, .tower:
-                        // Pulsing amethyst crystal gleam on sanctum arch keystone (x:1004, y:118)
-                        let pulse = 0.65 + 0.35 * sin(t * 2.4)
-                        let cPt = CGPoint(x: 1004 * unit, y: 118 * unit)
-                        let cRad = 96 * unit * (0.9 + 0.14 * pulse)
-                        g.fill(Path(ellipseIn: CGRect(x: cPt.x - cRad, y: cPt.y - cRad, width: cRad * 2, height: cRad * 2)),
-                               with: .radialGradient(Gradient(colors: [Color(red: 0.80, green: 0.48, blue: 1.0).opacity(0.32 * pulse), .clear]), center: cPt, startRadius: 4 * unit, endRadius: cRad))
-                        // Animated live flames & rising sparks on both mossy stone braziers
-                        let braziers: [CGPoint] = [CGPoint(x: 708 * unit, y: 446 * unit), CGPoint(x: 1172 * unit, y: 462 * unit)]
-                        for (bi, bp) in braziers.enumerated() {
-                            let flick = 0.78 + 0.22 * sin(t * 9.5 + Double(bi) * 2.1) * cos(t * 5.3 + Double(bi))
-                            let haloR = 72 * unit * flick
-                            g.fill(Path(ellipseIn: CGRect(x: bp.x - haloR, y: bp.y - haloR, width: haloR * 2, height: haloR * 2)),
-                                   with: .radialGradient(Gradient(colors: [Color(red: 1.0, green: 0.72, blue: 0.24).opacity(0.34 * flick), Color.orange.opacity(0.10 * flick), .clear]), center: bp, startRadius: 4 * unit, endRadius: haloR))
-                            for f in 0..<7 {
-                                let seed = Double(bi * 11 + f) * 4.7
-                                let age = (t * (1.5 + Double(f % 3) * 0.45) + seed).truncatingRemainder(dividingBy: 1.0)
-                                let fx = bp.x + CGFloat(sin(age * 9.0 + seed) * 10.0) * unit + CGFloat(f - 3) * 2.4 * unit
-                                let fy = bp.y - CGFloat(age * 52.0) * unit
-                                let fr = CGFloat(max(1.5, (1.0 - age) * 7.5)) * unit
-                                let fCol = age < 0.35 ? Color(red: 1.0, green: 0.94, blue: 0.62) : age < 0.72 ? Color(red: 1.0, green: 0.56, blue: 0.16) : Color(red: 0.90, green: 0.24, blue: 0.10)
-                                g.fill(Path(ellipseIn: CGRect(x: fx - fr, y: fy - fr * 1.25, width: fr * 2, height: fr * 2.5)), with: .color(fCol.opacity((1.0 - age) * 0.85)))
+                    if kind == .tower, let biome = towerBiome {
+                        drawTowerBiomeAtmosphere(biome, g: &g, canvasSize: canvasSize, t: t, unit: unit)
+                    } else {
+                        switch kind {
+                        case .boss, .tower:
+                            drawSanctumAtmosphere(g: &g, t: t, unit: unit, flame: TrialTowerBiome.moonlitRuins.brazierFlameColors, mistColor: Color(red: 0.56, green: 0.66, blue: 0.94), crystalColor: Color(red: 0.80, green: 0.48, blue: 1.0), braziers: [CGPoint(x: 708 * unit, y: 446 * unit), CGPoint(x: 1172 * unit, y: 462 * unit)])
+                        case .memory:
+                            let flick = 0.84 + 0.16 * sin(t * 7.2) * cos(t * 4.1)
+                            let lPt = CGPoint(x: 126 * unit, y: 120 * unit)
+                            let lRad = 155 * unit * flick
+                            g.fill(Path(ellipseIn: CGRect(x: lPt.x - lRad, y: lPt.y - lRad, width: lRad * 2, height: lRad * 2)),
+                                   with: .radialGradient(Gradient(colors: [Color(red: 1.0, green: 0.82, blue: 0.36).opacity(0.34 * flick), Color(red: 1.0, green: 0.58, blue: 0.18).opacity(0.10 * flick), .clear]), center: lPt, startRadius: 6 * unit, endRadius: lRad))
+                            for i in 0..<7 {
+                                let sx = (220.0 + Double(i) * 145.0 + sin(t * 0.65 + Double(i) * 1.4) * 18.0) * Double(unit)
+                                let sy = (118.0 + Double(i % 2) * 36.0 + cos(t * 0.55 + Double(i)) * 10.0) * Double(unit)
+                                let sr = (28.0 + Double(i % 3) * 12.0) * Double(unit)
+                                let a = 0.055 + 0.03 * sin(t * 1.1 + Double(i) * 1.9)
+                                g.fill(Path(ellipseIn: CGRect(x: sx - sr, y: sy - sr * 0.6, width: sr * 2, height: sr * 1.2)), with: .color(Color(red: 1.0, green: 0.92, blue: 0.62).opacity(a)))
                             }
-                        }
-                        // Drifting low twilight mist wisps across ruins flagstones
-                        for m in 0..<5 {
-                            let mx = ((t * (18 + Double(m) * 4) + Double(m) * 290).truncatingRemainder(dividingBy: 1580) - 150) * Double(unit)
-                            let my = (530.0 + Double(m % 3) * 48.0 + sin(t * 0.7 + Double(m)) * 12.0) * Double(unit)
-                            let mw = (210.0 + Double(m % 2) * 80.0) * Double(unit)
-                            let mh = 42.0 * Double(unit)
-                            g.fill(Path(ellipseIn: CGRect(x: mx - mw / 2, y: my - mh / 2, width: mw, height: mh)),
-                                   with: .color(Color(red: 0.56, green: 0.66, blue: 0.94).opacity(0.065)))
-                        }
-
-                    case .memory:
-                        // Warm breathing candlelight glow right over the top-left brass lantern (x:126, y:120)
-                        let flick = 0.84 + 0.16 * sin(t * 7.2) * cos(t * 4.1)
-                        let lPt = CGPoint(x: 126 * unit, y: 120 * unit)
-                        let lRad = 155 * unit * flick
-                        g.fill(Path(ellipseIn: CGRect(x: lPt.x - lRad, y: lPt.y - lRad, width: lRad * 2, height: lRad * 2)),
-                               with: .radialGradient(Gradient(colors: [Color(red: 1.0, green: 0.82, blue: 0.36).opacity(0.34 * flick), Color(red: 1.0, green: 0.58, blue: 0.18).opacity(0.10 * flick), .clear]), center: lPt, startRadius: 6 * unit, endRadius: lRad))
-                        // Soft dappled canopy light spots swaying gently on the oak table edges
-                        for i in 0..<7 {
-                            let sx = (220.0 + Double(i) * 145.0 + sin(t * 0.65 + Double(i) * 1.4) * 18.0) * Double(unit)
-                            let sy = (118.0 + Double(i % 2) * 36.0 + cos(t * 0.55 + Double(i)) * 10.0) * Double(unit)
-                            let sr = (28.0 + Double(i % 3) * 12.0) * Double(unit)
-                            let a = 0.055 + 0.03 * sin(t * 1.1 + Double(i) * 1.9)
-                            g.fill(Path(ellipseIn: CGRect(x: sx - sr, y: sy - sr * 0.6, width: sr * 2, height: sr * 1.2)), with: .color(Color(red: 1.0, green: 0.92, blue: 0.62).opacity(a)))
-                        }
-
-                    case .camp, .race, .arena:
-                        // Wind-blown sunlit leaves, flower petals & dandelion fluff drifting gently rightward across the meadow!
-                        let petalCount = kind == .race ? 24 : 18
-                        for i in 0..<petalCount {
-                            let seed = Double(i) * 17.3 + 2.7
-                            let vx = 42.0 + Double(i % 4) * 16.0
-                            let x = ((t * vx + seed * 93.0).truncatingRemainder(dividingBy: 1380.0) - 50.0) * Double(unit)
-                            let baseY = (70.0 + (sin(seed * 1.9) * 0.5 + 0.5) * 560.0)
-                            let y = (baseY + sin(t * (1.8 + Double(i % 3) * 0.5) + seed) * 26.0 + (t * 10.0).truncatingRemainder(dividingBy: 90.0) * 0.2) * Double(unit)
-                            let rot = Angle(radians: t * (2.4 + Double(i % 3)) + seed)
-                            let isPetal = i % 3 != 0
-                            let color: Color = {
-                                if kind == .race && i % 4 == 0 { return [Color(red: 1.0, green: 0.45, blue: 0.52), Color(red: 1.0, green: 0.84, blue: 0.28), Color(red: 0.42, green: 0.84, blue: 1.0)][i % 3] }
-                                return isPetal
-                                    ? (i % 2 == 0 ? Color(red: 1.0, green: 0.96, blue: 0.82) : Color(red: 1.0, green: 0.84, blue: 0.88))
-                                    : Color(red: 0.54, green: 0.86, blue: 0.36)
-                            }()
-                            let w = CGFloat(isPetal ? 5.5 : 7.5) * unit
-                            let h = CGFloat(isPetal ? 3.5 : 4.0) * unit
-                            var ctxCopy = g
-                            ctxCopy.translateBy(x: x, y: y)
-                            ctxCopy.rotate(by: rot)
-                            ctxCopy.fill(Path(ellipseIn: CGRect(x: -w / 2, y: -h / 2, width: w, height: h)), with: .color(color.opacity(0.76)))
+                        case .camp, .race, .arena:
+                            drawDriftingPetals(g: &g, t: t, unit: unit, count: kind == .race ? 24 : 18, festive: kind == .race, warmDusk: false)
                         }
                     }
 
-                    // 3. Floating golden sunlight dust motes (or glowing twilight fire embers in Boss)
-                    let moteCount = kind == .boss ? 26 : (kind == .memory ? 16 : 18)
-                    for i in 0..<moteCount {
-                        let seed = Double(i) * 13.7 + 1.3
-                        let speed = kind == .boss ? 20.0 : 9.5
-                        let cycle = (t * (speed + Double(i % 5) * 3.0) + seed * 37).truncatingRemainder(dividingBy: Double(canvasSize.height + 60))
-                        let y = Double(canvasSize.height + 30) - cycle
-                        let baseX = (sin(seed * 2.13) * 0.5 + 0.5) * Double(canvasSize.width)
-                        let x = baseX + sin(t * 0.85 + seed) * 26.0 * Double(unit)
-                        let r = CGFloat(2.0 + Double(i % 3) * 1.1) * unit
-                        let twinkle = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * 2.4 + seed * 1.9))
-                        let edgeFade = min(1.0, min(y / Double(60 * unit), (Double(canvasSize.height) - y) / Double(60 * unit)))
-                        let a = max(0, twinkle * edgeFade * (kind == .boss ? 0.82 : 0.58))
-                        let color: Color = kind == .boss
-                            ? (i % 3 == 0 ? Color(red: 1.0, green: 0.82, blue: 0.36) : Color(red: 1.0, green: 0.48, blue: 0.18))
-                            : Color(red: 1.0, green: 0.95, blue: 0.72)
-                        let glowRect = CGRect(x: x - Double(r * 2.4), y: y - Double(r * 2.4), width: Double(r * 4.8), height: Double(r * 4.8))
-                        g.fill(Path(ellipseIn: glowRect), with: .color(color.opacity(a * 0.30)))
-                        let coreRect = CGRect(x: x - Double(r), y: y - Double(r), width: Double(r * 2), height: Double(r * 2))
-                        g.fill(Path(ellipseIn: coreRect), with: .color(color.opacity(a)))
+                    // 3. Floating motes / embers / cosmic stars
+                    let isFrost = kind == .tower && towerBiome == .frostSanctum
+                    let isEmber = kind == .boss || (kind == .tower && (towerBiome == .emberSanctum || towerBiome == .duskArena))
+                    let isAstral = kind == .tower && towerBiome == .astralSanctum
+                    let isEmerald = kind == .tower && (towerBiome == .emeraldAbyss || towerBiome == .deepWoods)
+                    if !isFrost {
+                        let moteCount = (isEmber || isAstral) ? 26 : (kind == .memory ? 16 : 18)
+                        for i in 0..<moteCount {
+                            let seed = Double(i) * 13.7 + 1.3
+                            let speed = isEmber ? 22.0 : (isAstral ? 11.0 : 9.5)
+                            let cycle = (t * (speed + Double(i % 5) * 3.0) + seed * 37).truncatingRemainder(dividingBy: Double(canvasSize.height + 60))
+                            let y = Double(canvasSize.height + 30) - cycle
+                            let baseX = (sin(seed * 2.13) * 0.5 + 0.5) * Double(canvasSize.width)
+                            let x = baseX + sin(t * 0.85 + seed) * 26.0 * Double(unit)
+                            let r = CGFloat((isAstral ? 2.2 : 2.0) + Double(i % 3) * 1.1) * unit
+                            let twinkle = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * (isAstral ? 3.8 : 2.4) + seed * 1.9))
+                            let edgeFade = min(1.0, min(y / Double(60 * unit), (Double(canvasSize.height) - y) / Double(60 * unit)))
+                            let a = max(0, twinkle * edgeFade * ((isEmber || isAstral) ? 0.86 : 0.58))
+                            let color: Color = isEmber
+                                ? (i % 3 == 0 ? Color(red: 1.0, green: 0.84, blue: 0.36) : Color(red: 1.0, green: 0.44, blue: 0.14))
+                                : isAstral
+                                ? (i % 2 == 0 ? Color(red: 0.88, green: 0.78, blue: 1.0) : Color(red: 1.0, green: 0.88, blue: 0.52))
+                                : isEmerald
+                                ? Color(red: 0.56, green: 1.0, blue: 0.74)
+                                : Color(red: 1.0, green: 0.95, blue: 0.72)
+                            let glowRect = CGRect(x: x - Double(r * 2.4), y: y - Double(r * 2.4), width: Double(r * 4.8), height: Double(r * 4.8))
+                            g.fill(Path(ellipseIn: glowRect), with: .color(color.opacity(a * 0.30)))
+                            let coreRect = CGRect(x: x - Double(r), y: y - Double(r), width: Double(r * 2), height: Double(r * 2))
+                            g.fill(Path(ellipseIn: coreRect), with: .color(color.opacity(a)))
+                        }
                     }
                 }
             }
 
-            // 4. Restrained HD-2D diorama vignette (matches MeadowPostProcess)
+            // 4. Restrained HD-2D diorama vignette
             RadialGradient(
-                colors: [.clear, .clear, Color(red: 0.03, green: 0.05, blue: 0.04).opacity((kind == .boss || kind == .tower) ? 0.38 : (kind == .memory ? 0.24 : 0.20))],
+                colors: [.clear, .clear, Color(red: 0.03, green: 0.05, blue: 0.04).opacity(darkRealm ? 0.38 : (kind == .memory ? 0.24 : 0.20))],
                 center: .center,
                 startRadius: min(size.width, size.height) * 0.38,
                 endRadius: max(size.width, size.height) * 0.76
@@ -1427,6 +1614,106 @@ private struct HD2DAtmosphereOverlay: View {
         .frame(width: size.width, height: size.height)
         .clipped()
         .allowsHitTesting(false)
+    }
+
+    private func drawTowerBiomeAtmosphere(_ biome: TrialTowerBiome, g: inout GraphicsContext, canvasSize: CGSize, t: Double, unit: CGFloat) {
+        let towerBraziers = [CGPoint(x: 688 * unit, y: 456 * unit), CGPoint(x: 1180 * unit, y: 470 * unit)]
+        switch biome {
+        case .sunlitMeadow:
+            drawDriftingPetals(g: &g, t: t, unit: unit, count: 20, festive: false, warmDusk: false)
+        case .woodlandTrail, .sunlitArena:
+            drawDriftingPetals(g: &g, t: t, unit: unit, count: 16, festive: false, warmDusk: false)
+        case .deepWoods:
+            drawDriftingPetals(g: &g, t: t, unit: unit, count: 12, festive: false, warmDusk: false)
+        case .duskArena:
+            drawDriftingPetals(g: &g, t: t, unit: unit, count: 16, festive: false, warmDusk: true)
+        case .moonlitRuins:
+            drawSanctumAtmosphere(g: &g, t: t, unit: unit, flame: biome.brazierFlameColors, mistColor: Color(red: 0.56, green: 0.66, blue: 0.94), crystalColor: Color(red: 0.80, green: 0.48, blue: 1.0), braziers: towerBraziers)
+        case .emeraldAbyss:
+            drawSanctumAtmosphere(g: &g, t: t, unit: unit, flame: biome.brazierFlameColors, mistColor: Color(red: 0.32, green: 0.86, blue: 0.62), crystalColor: Color(red: 0.38, green: 1.0, blue: 0.72), braziers: towerBraziers)
+        case .emberSanctum:
+            drawSanctumAtmosphere(g: &g, t: t, unit: unit, flame: biome.brazierFlameColors, mistColor: Color(red: 0.96, green: 0.42, blue: 0.16), crystalColor: Color(red: 1.0, green: 0.54, blue: 0.18), braziers: towerBraziers)
+        case .astralSanctum:
+            drawSanctumAtmosphere(g: &g, t: t, unit: unit, flame: biome.brazierFlameColors, mistColor: Color(red: 0.64, green: 0.44, blue: 0.98), crystalColor: Color(red: 0.90, green: 0.62, blue: 1.0), braziers: towerBraziers)
+        case .frostSanctum:
+            // Falling crystalline snow + glacial aurora mist
+            for i in 0..<38 {
+                let seed = Double(i) * 19.1 + 3.4
+                let vy = 32.0 + Double(i % 5) * 11.0
+                let y = ((t * vy + seed * 47.0).truncatingRemainder(dividingBy: Double(canvasSize.height + 50))) - 25.0
+                let baseX = (sin(seed * 3.17) * 0.5 + 0.5) * Double(canvasSize.width)
+                let x = (baseX + sin(t * 1.1 + seed) * 32.0 * Double(unit) + t * 14.0).truncatingRemainder(dividingBy: Double(canvasSize.width))
+                let r = CGFloat(2.0 + Double(i % 4) * 1.05) * unit
+                let a = 0.55 + 0.38 * sin(t * 2.6 + seed)
+                let col = i % 3 == 0 ? Color(red: 0.76, green: 0.95, blue: 1.0) : Color.white
+                g.fill(Path(ellipseIn: CGRect(x: x - Double(r * 1.9), y: y - Double(r * 1.9), width: Double(r * 3.8), height: Double(r * 3.8))), with: .color(col.opacity(a * 0.28)))
+                g.fill(Path(ellipseIn: CGRect(x: x - Double(r), y: y - Double(r), width: Double(r * 2), height: Double(r * 2))), with: .color(col.opacity(a)))
+            }
+            for m in 0..<5 {
+                let mx = ((t * (16 + Double(m) * 4) + Double(m) * 290).truncatingRemainder(dividingBy: 1580) - 150) * Double(unit)
+                let my = (535.0 + Double(m % 3) * 46.0 + sin(t * 0.7 + Double(m)) * 10.0) * Double(unit)
+                let mw = (220.0 + Double(m % 2) * 80.0) * Double(unit)
+                let mh = 42.0 * Double(unit)
+                g.fill(Path(ellipseIn: CGRect(x: mx - mw / 2, y: my - mh / 2, width: mw, height: mh)),
+                       with: .color(Color(red: 0.70, green: 0.92, blue: 1.0).opacity(0.085)))
+            }
+        }
+    }
+
+    private func drawSanctumAtmosphere(g: inout GraphicsContext, t: Double, unit: CGFloat, flame: (core: Color, mid: Color, outer: Color, halo: Color), mistColor: Color, crystalColor: Color, braziers: [CGPoint]) {
+        let pulse = 0.65 + 0.35 * sin(t * 2.4)
+        let cPt = CGPoint(x: 1004 * unit, y: 118 * unit)
+        let cRad = 96 * unit * (0.9 + 0.14 * pulse)
+        g.fill(Path(ellipseIn: CGRect(x: cPt.x - cRad, y: cPt.y - cRad, width: cRad * 2, height: cRad * 2)),
+               with: .radialGradient(Gradient(colors: [crystalColor.opacity(0.34 * pulse), .clear]), center: cPt, startRadius: 4 * unit, endRadius: cRad))
+        for (bi, bp) in braziers.enumerated() {
+            let flick = 0.78 + 0.22 * sin(t * 9.5 + Double(bi) * 2.1) * cos(t * 5.3 + Double(bi))
+            let haloR = 72 * unit * flick
+            g.fill(Path(ellipseIn: CGRect(x: bp.x - haloR, y: bp.y - haloR, width: haloR * 2, height: haloR * 2)),
+                   with: .radialGradient(Gradient(colors: [flame.halo.opacity(0.34 * flick), flame.mid.opacity(0.10 * flick), .clear]), center: bp, startRadius: 4 * unit, endRadius: haloR))
+            for f in 0..<7 {
+                let seed = Double(bi * 11 + f) * 4.7
+                let age = (t * (1.5 + Double(f % 3) * 0.45) + seed).truncatingRemainder(dividingBy: 1.0)
+                let fx = bp.x + CGFloat(sin(age * 9.0 + seed) * 10.0) * unit + CGFloat(f - 3) * 2.4 * unit
+                let fy = bp.y - CGFloat(age * 52.0) * unit
+                let fr = CGFloat(max(1.5, (1.0 - age) * 7.5)) * unit
+                let fCol = age < 0.35 ? flame.core : age < 0.72 ? flame.mid : flame.outer
+                g.fill(Path(ellipseIn: CGRect(x: fx - fr, y: fy - fr * 1.25, width: fr * 2, height: fr * 2.5)), with: .color(fCol.opacity((1.0 - age) * 0.85)))
+            }
+        }
+        for m in 0..<5 {
+            let mx = ((t * (18 + Double(m) * 4) + Double(m) * 290).truncatingRemainder(dividingBy: 1580) - 150) * Double(unit)
+            let my = (530.0 + Double(m % 3) * 48.0 + sin(t * 0.7 + Double(m)) * 12.0) * Double(unit)
+            let mw = (210.0 + Double(m % 2) * 80.0) * Double(unit)
+            let mh = 42.0 * Double(unit)
+            g.fill(Path(ellipseIn: CGRect(x: mx - mw / 2, y: my - mh / 2, width: mw, height: mh)),
+                   with: .color(mistColor.opacity(0.068)))
+        }
+    }
+
+    private func drawDriftingPetals(g: inout GraphicsContext, t: Double, unit: CGFloat, count: Int, festive: Bool, warmDusk: Bool) {
+        for i in 0..<count {
+            let seed = Double(i) * 17.3 + 2.7
+            let vx = 42.0 + Double(i % 4) * 16.0
+            let x = ((t * vx + seed * 93.0).truncatingRemainder(dividingBy: 1380.0) - 50.0) * Double(unit)
+            let baseY = (70.0 + (sin(seed * 1.9) * 0.5 + 0.5) * 560.0)
+            let y = (baseY + sin(t * (1.8 + Double(i % 3) * 0.5) + seed) * 26.0 + (t * 10.0).truncatingRemainder(dividingBy: 90.0) * 0.2) * Double(unit)
+            let rot = Angle(radians: t * (2.4 + Double(i % 3)) + seed)
+            let isPetal = i % 3 != 0
+            let color: Color = {
+                if festive && i % 4 == 0 { return [Color(red: 1.0, green: 0.45, blue: 0.52), Color(red: 1.0, green: 0.84, blue: 0.28), Color(red: 0.42, green: 0.84, blue: 1.0)][i % 3] }
+                if warmDusk { return i % 2 == 0 ? Color(red: 1.0, green: 0.72, blue: 0.30) : Color(red: 0.96, green: 0.42, blue: 0.24) }
+                return isPetal
+                    ? (i % 2 == 0 ? Color(red: 1.0, green: 0.96, blue: 0.82) : Color(red: 1.0, green: 0.84, blue: 0.88))
+                    : Color(red: 0.54, green: 0.86, blue: 0.36)
+            }()
+            let w = CGFloat(isPetal ? 5.5 : 7.5) * unit
+            let h = CGFloat(isPetal ? 3.5 : 4.0) * unit
+            var ctxCopy = g
+            ctxCopy.translateBy(x: x, y: y)
+            ctxCopy.rotate(by: rot)
+            ctxCopy.fill(Path(ellipseIn: CGRect(x: -w / 2, y: -h / 2, width: w, height: h)), with: .color(color.opacity(0.76)))
+        }
     }
 }
 
@@ -1604,7 +1891,7 @@ struct HD2DBattleHero: View {
 }
 
 /// Real animated battle monster (`MeadowMonsterFrames` + `MonsterVisualSpec`) supporting full idle, attack, cast,
-/// hurt, and 40-frame death dissolution animations with oblique sunlight shadow + crisp hit flash.
+/// hurt, 40-frame death dissolution, and crisp slide+leap entrance animations with oblique sunlight shadow.
 struct HD2DMonster: View {
     let id: String
     let height: CGFloat
@@ -1613,19 +1900,45 @@ struct HD2DMonster: View {
     var attackAt: Date? = nil
     var castAt: Date? = nil
     var deadAt: Date? = nil
+    var enteredAt: Date? = nil
     var dead = false
 
     var body: some View {
         let spec = MonsterVisualSpec.find(id) ?? MonsterVisualSpec(id: id)
-        TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
             let now = context.date
             let t = now.timeIntervalSinceReferenceDate
             let hurtAge = hurtAt.map { now.timeIntervalSince($0) }
             let attackAge = attackAt.map { now.timeIntervalSince($0) }
             let castAge = castAt.map { now.timeIntervalSince($0) }
-            let flashOn = !dead && (hurtAge.map { $0 >= 0 && $0 < 0.14 } ?? false)
+            let enterAge = enteredAt.map { now.timeIntervalSince($0) }
             let isDeath = dead
             let deathAge = deadAt.map { now.timeIntervalSince($0) } ?? MonsterVisualSpec.deathDuration
+            let deathFinished = isDeath && deathAge >= MonsterVisualSpec.deathDuration
+            let flashOn = !dead && (hurtAge.map { $0 >= 0 && $0 < 0.14 } ?? false)
+            let deathFlashAlpha: Double = isDeath && deathAge >= 0 && deathAge < 0.18
+                ? (1.0 - deathAge / 0.18) * 0.72
+                : 0
+            let enterDuration = 0.50
+            let waitingToEnter = !isDeath && (enterAge.map { $0 < 0 } ?? false)
+            let enterProgress: Double = {
+                guard !isDeath, let e = enterAge, e >= 0 else { return 1.0 }
+                return min(1.0, e / enterDuration)
+            }()
+            let enterEase = 1.0 - pow(1.0 - enterProgress, 3.0)
+            let enterOffsetX: CGFloat = !isDeath && enterProgress < 1.0
+                ? CGFloat(1.0 - enterEase) * min(210, height * 0.70)
+                : 0
+            let enterOffsetY: CGFloat = !isDeath && enterProgress < 1.0
+                ? -CGFloat(sin(min(1.0, enterProgress / 0.88) * .pi)) * min(44, height * 0.16)
+                : 0
+            let enterScale: CGFloat = !isDeath && enterProgress < 1.0
+                ? CGFloat(0.74 + 0.26 * enterEase)
+                : 1.0
+            let enterAlpha: Double = waitingToEnter ? 0 : (!isDeath && enterProgress < 1.0 ? min(1.0, enterProgress / 0.34) : 1.0)
+            let enterFlashAlpha: Double = (!isDeath && !waitingToEnter && enterProgress < 0.42)
+                ? (1.0 - enterProgress / 0.42) * 0.55
+                : 0
             let image: UIImage? = {
                 if isDeath {
                     let idx = MonsterVisualSpec.deathFrame(deathAge)
@@ -1634,42 +1947,54 @@ struct HD2DMonster: View {
                 let idx = spec.frame(time: t, attackAge: attackAge, castAge: castAge, hurtAge: hurtAge)
                 return MeadowMonsterFrames.image(id, index: idx)
             }()
-            // Death frames are 512×320 vs motion 384×256: keep consistent ground scale during dissolution.
+            // Death frames are 512×320 vs motion 384×256: same vertical center-to-foot (112*s) and same left edge
+            // (`foot.x - 178.5*s`), so the wider death canvas extends +128*s to the right -> center shifts +0.25*height!
             let drawH = isDeath ? height * (320.0 / 256.0) : height
+            let drawW = isDeath ? height * (512.0 / 256.0) : height * (384.0 / 256.0)
+            let deathShiftX: CGFloat = isDeath ? (mirrored ? -1 : 1) * height * 0.25 : 0
             let lungeX: CGFloat = {
                 guard !dead, let a = attackAge, a >= 0 && a < 0.65 else { return 0 }
                 let k = sin((a / 0.65) * .pi)
                 return (mirrored ? 1 : -1) * CGFloat(k) * height * 0.14
             }()
-            ZStack(alignment: .bottom) {
-                if let image {
-                    if !isDeath || deathAge < MonsterVisualSpec.deathDuration * 0.7 {
-                        ObliqueShadowView(image: image, width: height * 1.45, height: height, mirrored: mirrored)
-                            .opacity(isDeath ? max(0, 1 - deathAge / (MonsterVisualSpec.deathDuration * 0.7)) : 1)
-                            .offset(x: lungeX, y: -height * 0.04)
-                    }
-                    Image(uiImage: image)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(height: drawH)
-                        .overlay {
-                            if flashOn {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .renderingMode(.template)
-                                    .interpolation(.none)
-                                    .scaledToFit()
-                                    .frame(height: drawH)
-                                    .foregroundStyle(.white.opacity(0.75))
-                            }
+            ZStack {
+                if !deathFinished && !waitingToEnter {
+                    if let image {
+                        if !isDeath || deathAge < MonsterVisualSpec.deathDuration * 0.72 {
+                            ObliqueShadowView(image: image, width: height * 1.45, height: height, mirrored: mirrored)
+                                .opacity((isDeath ? max(0, 1 - deathAge / (MonsterVisualSpec.deathDuration * 0.72)) : 1) * enterAlpha)
+                                .frame(width: height * 1.5, height: height, alignment: .bottom)
+                                .offset(x: lungeX + enterOffsetX, y: -height * 0.04)
                         }
-                        .scaleEffect(x: mirrored ? -1 : 1, y: 1)
-                        .offset(x: lungeX)
-                } else {
-                    Image(systemName: "pawprint.fill").font(.system(size: height * 0.45)).foregroundStyle(.brown)
+                        Image(uiImage: image)
+                            .resizable()
+                            .interpolation(.none)
+                            .scaledToFit()
+                            .frame(width: drawW, height: drawH)
+                            .overlay {
+                                if flashOn || deathFlashAlpha > 0.01 || enterFlashAlpha > 0.01 {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .renderingMode(.template)
+                                        .interpolation(.none)
+                                        .scaledToFit()
+                                        .frame(width: drawW, height: drawH)
+                                        .foregroundStyle(
+                                            deathFlashAlpha > 0.01
+                                                ? Color(red: 1.0, green: 0.94, blue: 0.68).opacity(deathFlashAlpha)
+                                                : Color.white.opacity(flashOn ? 0.75 : enterFlashAlpha)
+                                        )
+                                }
+                            }
+                            .scaleEffect(x: (mirrored ? -1 : 1) * enterScale, y: enterScale, anchor: .bottom)
+                            .offset(x: lungeX + enterOffsetX + deathShiftX, y: enterOffsetY)
+                            .opacity(enterAlpha)
+                    } else {
+                        Image(systemName: "pawprint.fill").font(.system(size: height * 0.45)).foregroundStyle(.brown)
+                    }
                 }
             }
+            .frame(width: height * 1.5, height: height)
         }
     }
 }
@@ -2012,27 +2337,28 @@ private struct RPGHeartView: View {
 struct MiniGameStage: View {
     @ObservedObject var model: MiniGameModel
     var body: some View {
+        let towerBiome: TrialTowerBiome? = model.kind == .tower ? TrialTowerBiome.forFloor(model.towerDisplayFloor) : nil
         GeometryReader { g in
             let unit = min(g.size.height / 720, g.size.width / 1280)
             let stageSize = CGSize(width: 1280 * unit, height: 720 * unit)
             let isUltrawide = g.size.width > stageSize.width + 6
             ZStack {
                 // Layer 0: Full-bleed soft blurred ambient fill for ultrawide / tall viewports (zero black bars, zero coordinate drift!)
-                HD2DAmbientBackdrop(kind: model.kind, size: g.size)
+                HD2DAmbientBackdrop(kind: model.kind, towerBiome: towerBiome, size: g.size)
 
                 // Layers 1-4: Pixel-locked 16:9 HD-2D Stage (`1280*unit × 720*unit`)
                 ZStack {
-                    // Layer 1: Dedicated HD-2D per-game scene with CoreImage tilt-shift optical depth-of-field
-                    HD2DMeadowBackdrop(kind: model.kind, size: stageSize, featherEdges: isUltrawide)
+                    // Layer 1: Dedicated HD-2D per-game scene (with per-floor biome transitions for Trial Tower)
+                    HD2DMeadowBackdrop(kind: model.kind, towerBiome: towerBiome, size: stageSize, featherEdges: isUltrawide)
 
                     // Layer 2: Grounded interactive props, full-body animated heroes, monsters, shadows & pixel VFX
                     MiniGameWorldLayer(model: model, unit: unit)
                         .frame(width: stageSize.width, height: stageSize.height)
 
-                    // Layer 3: Drifting volumetric sun/moon shafts, embers/motes & optical vignette
-                    HD2DAtmosphereOverlay(kind: model.kind, size: stageSize)
+                    // Layer 3: Drifting volumetric sun/moon shafts, embers/snow/motes & optical vignette
+                    HD2DAtmosphereOverlay(kind: model.kind, towerBiome: towerBiome, size: stageSize)
 
-                    // Layer 4: Crisp UI HUD (unblurred, matching `MeadowPartyStageView` glass captions & vitals)
+                    // Layer 4: Crisp minimal UI HUD (no verbose explanatory bottom banners on public screen)
                     MiniGameChromeLayer(model: model, unit: unit)
                         .frame(width: stageSize.width, height: stageSize.height)
                 }
@@ -2060,11 +2386,10 @@ private struct MiniGameWorldLayer: View {
     }
 }
 
-/// Authentic Meadow frosted-glass title pill, bottom announcement banner (zero ghosting), and finale plaque.
+/// Clean top title pill & finale plaque on public TV stage (explanatory rule/narration banners removed).
 private struct MiniGameChromeLayer: View {
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
-    @State private var bannerPulse = false
 
     var body: some View {
         ZStack {
@@ -2075,19 +2400,8 @@ private struct MiniGameChromeLayer: View {
                     titlePill.padding(.top, 14 * unit)
                 }
                 Spacer()
-                if let line = model.banner, !(model.kind == .tower && model.finished) {
-                    meadowBanner(line)
-                        .padding(.bottom, 16 * unit)
-                        .padding(.horizontal, 52 * unit)
-                }
             }
             if model.finished && model.kind != .tower { MiniGameFinale(model: model, unit: unit) }
-        }
-        .onChange(of: model.beat) { _, _ in
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.55)) { bannerPulse = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-                withAnimation(.easeOut(duration: 0.25)) { bannerPulse = false }
-            }
         }
     }
 
@@ -2112,28 +2426,6 @@ private struct MiniGameChromeLayer: View {
         .overlay(Capsule().stroke(.white, lineWidth: 1.8 * unit))
         .shadow(color: MiniGamePalette.gold.opacity(0.32), radius: 10 * unit)
         .shadow(color: .black.opacity(0.22), radius: 8 * unit, y: 3 * unit)
-    }
-
-    private func meadowBanner(_ line: String) -> some View {
-        let topColor = Color.white.opacity(0.92)
-        let botColor = Color(red: 0.96, green: 0.98, blue: 0.97).opacity(0.88)
-        let bg = LinearGradient(colors: [topColor, botColor], startPoint: .top, endPoint: .bottom)
-        let scale: CGFloat = bannerPulse ? 1.035 : 1.0
-        let label = Text(line)
-            .font(.system(size: 25 * unit, weight: .heavy, design: .rounded))
-            .foregroundStyle(MiniGamePalette.ink)
-            .multilineTextAlignment(.center)
-            .lineLimit(2)
-            .minimumScaleFactor(0.65)
-            .contentTransition(.opacity)
-        let pill = label
-            .padding(.horizontal, 26 * unit)
-            .padding(.vertical, 10 * unit)
-            .background(Capsule().fill(bg))
-            .overlay(Capsule().stroke(Color.white, lineWidth: 2 * unit))
-        return pill
-            .shadow(color: Color.black.opacity(0.24), radius: 10 * unit, y: 4 * unit)
-            .scaleEffect(scale)
     }
 }
 
@@ -2373,18 +2665,14 @@ private struct BossStage: View {
 
                 // 4) Top-Left Class Hearts & Top-Right Battle-Style Boss Vitals HUD
                 HStack(spacing: 6 * unit) {
-                    Text("全班生命")
-                        .font(.system(size: 15 * unit, weight: .heavy, design: .rounded))
-                        .foregroundStyle(MiniGamePalette.battleRim)
-                        .padding(.trailing, 4 * unit)
                     ForEach(0..<BossRaid.hearts, id: \.self) { i in
                         RPGHeartView(filled: i < b.hearts, bursting: shatteredHeart == i, unit: unit)
                     }
                 }
-                .padding(.horizontal, 16 * unit).padding(.vertical, 9 * unit)
+                .padding(.horizontal, 14 * unit).padding(.vertical, 8 * unit)
                 .background(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).fill(MiniGamePalette.battlePlate.opacity(0.86)))
                 .overlay(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).stroke(MiniGamePalette.battleRim.opacity(0.68), lineWidth: 1.5 * unit))
-                .position(x: 192 * unit, y: 52 * unit)
+                .position(x: 148 * unit, y: 52 * unit)
                 .zIndex(700)
 
                 BattleVitalsBar(name: MiniGameModel.monsterName(b.monster), hp: b.hp, maxHP: b.maxHP, width: 320 * unit, unit: unit)
@@ -2516,6 +2804,7 @@ private struct CampStage: View {
     let unit: CGFloat
     @State private var hurtAt: Date?
     @State private var deadAt: Date?
+    @State private var enteredAt: Date?
     @State private var monsterAttackAt: Date?
     @State private var pushbackFXAt: Date?
     @State private var shieldFXAt: Date?
@@ -2525,7 +2814,9 @@ private struct CampStage: View {
     @State private var cheerAt: Date?
     @State private var campWarn = false
     @State private var waveCallout: String?
-    @State private var lastWave = 0
+    @State private var displayedWave = 0
+    @State private var waveDying = false
+    @State private var waveSeq = 0
 
     var body: some View {
         if let c = model.camp {
@@ -2534,7 +2825,8 @@ private struct CampStage: View {
             // `MiniGameSceneCamp`'s sunlit dirt road runs cleanly through y ≈ 495...558
             let trailY = 532 * unit
             let dist = CampDefense.length - c.position
-            let species = model.campWaveSpecies[min(c.wave, max(0, model.campWaveSpecies.count - 1))]
+            let shownWave = min(displayedWave, max(0, model.campWaveSpecies.count - 1))
+            let species = model.campWaveSpecies[shownWave]
             let spec = MonsterVisualSpec.find(species) ?? MonsterVisualSpec(id: species)
             let monsterH: CGFloat = CGFloat(min(325.0, max(145.0, 108.0 + spec.scale * 112.0))) * unit
             let monsterFootX = dist > 0 ? (left + CGFloat(dist - 1) * cell + cell / 2) : 332 * unit
@@ -2607,15 +2899,18 @@ private struct CampStage: View {
                     .zIndex(430)
 
                 VStack(spacing: -10 * unit) {
-                    Text("第 \(c.wave + 1) 波 · \(MiniGameModel.monsterName(species))")
+                    Text("第 \(shownWave + 1) 波 · \(MiniGameModel.monsterName(species))")
                         .font(.system(size: 15 * unit, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11 * unit).padding(.vertical, 3 * unit)
                         .background(RoundedRectangle(cornerRadius: 6 * unit).fill(MiniGamePalette.battlePlate.opacity(0.86)))
                         .overlay(RoundedRectangle(cornerRadius: 6 * unit).stroke(MiniGamePalette.battleRim.opacity(0.82), lineWidth: 1.4 * unit))
+                        .opacity(waveDying || c.outcome == .won ? 0 : 1)
+                        .animation(.easeOut(duration: 0.25), value: waveDying)
                     HD2DMonster(
                         id: species, height: monsterH, mirrored: false,
-                        hurtAt: hurtAt, attackAt: monsterAttackAt, deadAt: deadAt, dead: c.outcome == .won
+                        hurtAt: hurtAt, attackAt: monsterAttackAt, deadAt: deadAt, enteredAt: enteredAt,
+                        dead: waveDying || c.outcome == .won
                     )
                 }
                 .position(x: monsterFootX, y: monsterCenterY)
@@ -2666,12 +2961,14 @@ private struct CampStage: View {
                 )
                 .zIndex(532)
 
-                // New Wave arrival smoke & drum ring
-                HD2DPixelFXEffect(clipID: "shadow_dark_explosion", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 1.75 * unit, direction: -1)
+                // New Wave arrival landing & drum ring
+                HD2DPixelFXEffect(clipID: "impacts_heavy_landing_34", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 2.0 * unit, direction: -1, delay: 0.12)
                     .zIndex(535)
+                HD2DPixelFXEffect(clipID: "shadow_dark_explosion", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 1.65 * unit, direction: -1)
+                    .zIndex(536)
 
-                // 5) Frosted Meadow-Glass Progress & Distance HUD (top center, below title pill)
-                HStack(spacing: 14 * unit) {
+                // 5) Frosted Meadow-Glass Progress & Distance HUD (compact, zero verbose prose)
+                HStack(spacing: 12 * unit) {
                     HStack(spacing: 5 * unit) {
                         ForEach(0..<CampDefense.rounds, id: \.self) { i in
                             Circle()
@@ -2680,18 +2977,18 @@ private struct CampStage: View {
                                 .overlay(Circle().stroke(i == c.round ? MiniGamePalette.goldDeep : Color.white.opacity(0.8), lineWidth: 1.5 * unit))
                         }
                     }
-                    Text("第 \(c.round)/\(CampDefense.rounds) 题")
+                    Text("\(c.round)/\(CampDefense.rounds)")
                         .font(.system(size: 18 * unit, weight: .heavy, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(MiniGamePalette.ink)
-                    Text(dist == 0 ? "营地失守" : "离营地 \(dist) 步")
+                    Text(dist == 0 ? "失守" : "\(dist) 步")
                         .font(.system(size: 18 * unit, weight: .black, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 13 * unit).padding(.vertical, 4 * unit)
+                        .padding(.horizontal, 12 * unit).padding(.vertical, 4 * unit)
                         .background(Capsule().fill(dist <= 2 ? Color(red: 0.86, green: 0.22, blue: 0.20) : Color(red: 0.16, green: 0.56, blue: 0.36)))
                 }
-                .padding(.horizontal, 18 * unit).padding(.vertical, 8 * unit)
+                .padding(.horizontal, 16 * unit).padding(.vertical, 8 * unit)
                 .background(Capsule().fill(Color.white.opacity(0.86)))
                 .overlay(Capsule().stroke(.white, lineWidth: 1.5 * unit))
                 .shadow(color: .black.opacity(0.20), radius: 8 * unit, y: 3 * unit)
@@ -2713,6 +3010,10 @@ private struct CampStage: View {
                 }
             }
             .frame(width: 1280 * unit, height: 720 * unit)
+            .onAppear {
+                displayedWave = c.wave
+                enteredAt = Date()
+            }
             .onChange(of: model.beat) { _, _ in
                 guard let c = model.camp else { return }
                 let now = Date()
@@ -2737,14 +3038,30 @@ private struct CampStage: View {
                     withAnimation(.default.repeatCount(3, autoreverses: true).speed(4)) { campWarn = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { campWarn = false }
                 }
-                if c.wave != lastWave {
-                    lastWave = c.wave
-                    waveSpawnFXAt = Date()
-                    let nextSpecies = model.campWaveSpecies[min(c.wave, max(0, model.campWaveSpecies.count - 1))]
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                        waveCallout = "第 \(c.wave + 1) 波 · \(MiniGameModel.monsterName(nextSpecies))来袭！"
+                if c.wave != displayedWave {
+                    waveSeq += 1
+                    let seq = waveSeq
+                    let targetWave = c.wave
+                    let nextSpecies = model.campWaveSpecies[min(targetWave, max(0, model.campWaveSpecies.count - 1))]
+                    // Let outgoing wave monster dissolve cleanly before new wave leaps in!
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                        guard waveSeq == seq else { return }
+                        waveDying = true
+                        deadAt = Date()
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) {
+                        guard waveSeq == seq else { return }
+                        waveDying = false
+                        deadAt = nil
+                        displayedWave = targetWave
+                        enteredAt = Date()
+                        waveSpawnFXAt = Date()
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                            waveCallout = "第 \(targetWave + 1) 波 · \(MiniGameModel.monsterName(nextSpecies))"
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.65) {
+                        guard waveSeq == seq else { return }
                         withAnimation(.easeOut(duration: 0.35)) { waveCallout = nil }
                     }
                 }
@@ -2774,11 +3091,11 @@ private struct RaceStage: View {
     var body: some View {
         if let r = model.race {
             let lanes = max(1, r.sides.count)
-            // Always leave breathing room for sunlit festival sky/bunting & finish arch while maximizing lane legibility.
-            let top: CGFloat = (lanes <= 3 ? 210 : lanes <= 5 ? 148 : 118) * unit
-            let bottom: CGFloat = (lanes <= 3 ? 98 : 88) * unit
+            // Keep lanes cleanly on the sunlit emerald meadow with generous bottom breathing room (no banner below!).
+            let top: CGFloat = (lanes <= 3 ? 196 : lanes <= 5 ? 124 : 96) * unit
+            let bottom: CGFloat = (lanes <= 3 ? 52 : 42) * unit
             let laneAreaH = 720 * unit - top - bottom
-            let laneH = min(136 * unit, laneAreaH / CGFloat(lanes))
+            let laneH = min(142 * unit, laneAreaH / CGFloat(lanes))
             let firstLaneY = top + (laneAreaH - laneH * CGFloat(lanes)) / 2
             let laneW = 1196 * unit
             let laneLeft = 36 * unit
@@ -2790,21 +3107,7 @@ private struct RaceStage: View {
             let leadPos = r.positions.values.max() ?? 0
 
             ZStack(alignment: .topLeading) {
-                // 1) Frosted Meadow-Glass Special Tile Legend Strip
-                HStack(spacing: 14 * unit) {
-                    legendChest("礼物转盘")
-                    legendItem("bolt.fill", color: MiniGamePalette.goldDeep, text: "闪电 +3")
-                    legendItem("exclamationmark.triangle.fill", color: .orange, text: "陷阱答错 -2")
-                    legendItem("flag.checkered", color: MiniGamePalette.ink, text: "冲线获胜")
-                }
-                .padding(.horizontal, 16 * unit).padding(.vertical, 5 * unit)
-                .background(Capsule().fill(Color.white.opacity(0.86)))
-                .overlay(Capsule().stroke(.white, lineWidth: 1.4 * unit))
-                .shadow(color: .black.opacity(0.18), radius: 6 * unit, y: 2 * unit)
-                .position(x: 640 * unit, y: 82 * unit)
-                .zIndex(700)
-
-                // 2) Translucent Frosted-Glass Lanes Letting Sunlit HD-2D Grass Shine Through
+                // 1) Translucent Frosted-Glass Lanes Letting Sunlit HD-2D Grass Shine Through
                 ForEach(Array(r.sides.enumerated()), id: \.element.id) { lane, side in
                     let y = firstLaneY + CGFloat(lane) * laneH
                     let midY = y + laneH / 2
@@ -2942,20 +3245,6 @@ private struct RaceStage: View {
                     fxAt = now
                 }
             }
-        }
-    }
-
-    private func legendChest(_ text: String) -> some View {
-        HStack(spacing: 5 * unit) {
-            Image("MiniGameChestClosed").resizable().interpolation(.none).scaledToFit().frame(width: 18 * unit, height: 18 * unit)
-            Text(text).font(.system(size: 13 * unit, weight: .bold, design: .rounded)).foregroundStyle(MiniGamePalette.ink)
-        }
-    }
-
-    private func legendItem(_ symbol: String, color: Color, text: String) -> some View {
-        HStack(spacing: 4 * unit) {
-            Image(systemName: symbol).font(.system(size: 13 * unit, weight: .bold)).foregroundStyle(color)
-            Text(text).font(.system(size: 13 * unit, weight: .bold, design: .rounded)).foregroundStyle(MiniGamePalette.ink)
         }
     }
 
@@ -3132,8 +3421,8 @@ private struct MemoryStage: View {
                     HStack(spacing: 6 * unit) {
                         Image("MiniGameChestOpen").resizable().interpolation(.none).scaledToFit()
                             .frame(width: 22 * unit, height: 22 * unit)
-                        Text("已寻获 \(m.owner.count) / \(m.pairCount) 对")
-                            .font(.system(size: 16 * unit, weight: .heavy, design: .rounded))
+                        Text("\(m.owner.count) / \(m.pairCount)")
+                            .font(.system(size: 18 * unit, weight: .black, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(MiniGamePalette.ink)
                         Spacer(minLength: 0)
@@ -3158,17 +3447,10 @@ private struct MemoryStage: View {
                                     MiniGameFace(student: model.student(id), size: (compactRow ? 32 : 38) * unit, tint: sideColor)
                                 }
                             }
-                            VStack(alignment: .leading, spacing: 1 * unit) {
-                                Text(side.name)
-                                    .font(.system(size: (compactRow ? 17 : 20) * unit, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(MiniGamePalette.ink)
-                                    .lineLimit(1).minimumScaleFactor(0.65)
-                                if turn {
-                                    Text("当前翻牌")
-                                        .font(.system(size: 11.5 * unit, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(MiniGamePalette.goldDeep)
-                                }
-                            }
+                            Text(side.name)
+                                .font(.system(size: (compactRow ? 17 : 20) * unit, weight: .heavy, design: .rounded))
+                                .foregroundStyle(MiniGamePalette.ink)
+                                .lineLimit(1).minimumScaleFactor(0.65)
                             Spacer(minLength: 4 * unit)
                             Image("MiniGameChestOpen")
                                 .resizable().interpolation(.none).scaledToFit()
@@ -3420,10 +3702,10 @@ private struct ArenaStage: View {
                         .zIndex(520)
                 }
 
-                // 4) Top-Left `下一位挑战` & Top-Right `胜场榜` in Frosted Meadow Glass (zero collision with fighters!)
+                // 4) Top-Left `下一位` & Top-Right `胜场榜` in Frosted Meadow Glass (zero collision with fighters!)
                 if !a.line.isEmpty {
                     VStack(alignment: .leading, spacing: 6 * unit) {
-                        Text("下一位挑战")
+                        Text("下一位")
                             .font(.system(size: 14 * unit, weight: .heavy, design: .rounded))
                             .foregroundStyle(MiniGamePalette.ink.opacity(0.75))
                         HStack(spacing: 8 * unit) {
@@ -3563,7 +3845,7 @@ private struct ArenaStage: View {
                     .font(.system(size: 24 * unit, weight: .black, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text(champion ? (streak > 0 ? "擂主 · 连胜 \(streak)" : "现任擂主") : "挑战者")
+                Text(champion ? (streak > 0 ? "擂主 · \(streak)连胜" : "擂主") : "挑战者")
                     .font(.system(size: 13 * unit, weight: .heavy, design: .rounded))
                     .foregroundStyle(champion ? MiniGamePalette.goldBright : MiniGamePalette.battleRim)
             }
