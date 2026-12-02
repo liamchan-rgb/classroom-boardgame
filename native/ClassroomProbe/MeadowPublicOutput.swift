@@ -12,11 +12,11 @@ struct PublicSurface:View {
     var teacherPreview=false
     var body:some View {
         Group {
-            if game.surface == .book {PublicBookPage(model:model,players:game.backend.bookPlayers)}
+            if game.surface == .book {PublicBookPage(model:model,players:game.seatOrderedBookPlayers)}
             else {
                 GeometryReader { geometry in
                     let rect=ClassroomCanvas.fitted(in:geometry.size)
-                    let gamePlayers=game.backend.bookPlayers
+                    let gamePlayers=game.seatOrderedBookPlayers
                     let showCompactPlayers = !gamePlayers.isEmpty && game.surface != .results && game.campaign?.engine.state.battle == nil && game.miniGame == nil
                     ZStack {
                     if teacherPreview && game.externalConnected {MeadowLiveMirror(game:game)}
@@ -155,8 +155,9 @@ private struct CompactGamePlayerStrip:View {
         VStack(alignment:.trailing,spacing:layout.spacing){
             ForEach(Array(rowSlices(layout.rows).enumerated()),id:\.offset){_,range in
                 HStack(spacing:layout.spacing){
-                    ForEach(range,id:\.self){i in
-                        BookPlayerCard(unit:players[i],index:i,size:layout.card,dropTarget:dropTarget,dropSource:.game)
+                    // Keyed by student, so a card (and its coin animation) moves with its student when seats change.
+                    ForEach(range.map{players[$0]}){unit in
+                        BookPlayerCard(unit:unit,index:players.firstIndex(of:unit) ?? 0,size:layout.card,dropTarget:dropTarget,dropSource:.game)
                     }
                 }
             }
@@ -195,7 +196,7 @@ struct PublicBookPage:View {
                     VStack(spacing:layout.spacing){
                         ForEach(Array(rowSlices(layout.rows).enumerated()),id:\.offset){_,range in
                             HStack(spacing:layout.spacing){
-                                ForEach(range,id:\.self){i in BookPlayerCard(unit:players[i],index:i,size:layout.card,dropTarget:draggable)}
+                                ForEach(range.map{players[$0]}){unit in BookPlayerCard(unit:unit,index:players.firstIndex(of:unit) ?? 0,size:layout.card,dropTarget:draggable)}
                             }
                         }
                     }.padding(.bottom,layout.spacing*1.6)

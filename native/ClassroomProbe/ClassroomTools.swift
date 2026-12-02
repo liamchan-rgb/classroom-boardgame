@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import ClassroomGameCore
 import MeadowWorldSupport
+import MeadowClassroomSupport
 
 extension Date {
     /// A fixed start for `TimelineView(.periodic(from:by:))`. `from: .now` made a new schedule on every update of
@@ -544,6 +545,11 @@ extension MeadowTeacherCoordinator {
     var seatOrderedPlayers:[GameUnit] {
         let list=campaign?.engine.state.players ?? []
         return list.sorted{a,b in let x=seatNumber(a.id),y=seatNumber(b.id);return x==y ? a.id<b.id:x<y}
+    }
+    /// The player cards (book page, game corner) in seat-number order, so renumbering moves the cards too.
+    var seatOrderedBookPlayers:[ClassroomBookPlayerStatus] {
+        let order=Dictionary(uniqueKeysWithValues:seatOrderedPlayers.enumerated().map{($1.id,$0)})
+        return backend.bookPlayers.sorted{(order[$0.id] ?? .max,$0.id)<(order[$1.id] ?? .max,$1.id)}
     }
     /// Give `id` number `n`; whoever had `n` takes `id`'s old number.
     func setSeatNumber(_ id:String,_ n:Int) {

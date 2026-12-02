@@ -94,7 +94,7 @@ private struct TeacherBookConsole:View {
             }.buttonStyle(GlassIconButtonStyle()).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
             HStack(alignment:.top,spacing:12){
                 VStack(spacing:8){
-                    PublicBookPage(model:session.display,players:game.backend.bookPlayers,draggable:true).frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity)
+                    PublicBookPage(model:session.display,players:game.seatOrderedBookPlayers,draggable:true).frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity)
                         // The teacher's preview shows the same countdown / scoreboard as the TV.
                         .overlay{ClassroomTVOverlays(timer:game.classTimer,overlays:game.overlays,game:game,teacherPreview:true)}
                         .overlay{MiniGameTapLayer(game:game)}

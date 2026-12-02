@@ -21,7 +21,8 @@ final class MeadowMapSettingsViewController: UIViewController {
     private let preview = MeadowMapThumbnail()
     private let startCampaignButton=UIButton(type:.system)
 
-    private var selectedClasses:[String]=["spellblade","ranger","adventurer","guardian","elementalist","acolyte"]
+    private static let defaultClasses=["spellblade","ranger","adventurer","guardian","elementalist","acolyte"]
+    private var selectedClasses:[String]=MeadowMapSettingsViewController.defaultClasses
     private let classButtons=(0..<6).map{_ in UIButton(type:.system)}
     private let classSummaries=(0..<6).map{_ in UILabel()}
     private let studentCount=UIStepper()
@@ -29,6 +30,7 @@ final class MeadowMapSettingsViewController: UIViewController {
     private let teamCount=UISegmentedControl(items:["1队","2队","3队"])
     private let teamPickers=(0..<6).map{_ in UISegmentedControl(items:["红队","蓝队","绿队"])}
     private let studentCountLabel=UILabel()
+    private let addStudentButton=UIButton(type:.system)
     private var classRows:[UIStackView]=[]
     private var studentNames:[UITextField]=[]
     private var profileLooks:[String:PlayerAppearance]=[:]
@@ -157,12 +159,27 @@ final class MeadowMapSettingsViewController: UIViewController {
         studentCount.minimumValue=1;studentCount.maximumValue=6;studentCount.value=2
         studentCount.addTarget(self,action:#selector(refreshPartySummary),for:.valueChanged)
         studentCountLabel.textColor=MeadowPreviewPalette.ink;studentCountLabel.font = .boldSystemFont(ofSize:16)
-        let countRow=UIStackView(arrangedSubviews:[rosterButton,UIView(),studentCountLabel,studentCount]);countRow.alignment = .center;countRow.spacing=10
+        // The count is kept by the (hidden) stepper; students are added here and removed from their own row (✕).
+        studentCount.isHidden=true
+        var addConfig=UIButton.Configuration.tinted();addConfig.title="添加学生";addConfig.image=UIImage(systemName:"plus");addConfig.imagePadding=4
+        addConfig.baseForegroundColor=MeadowPreviewPalette.primary;addConfig.baseBackgroundColor=MeadowPreviewPalette.primary.withAlphaComponent(0.14);addConfig.cornerStyle = .capsule
+        addStudentButton.configuration=addConfig
+        addStudentButton.addAction(UIAction{[weak self] _ in self?.addStudent()},for:.touchUpInside)
+        let countRow=UIStackView(arrangedSubviews:[rosterButton,UIView(),studentCountLabel,addStudentButton,studentCount]);countRow.alignment = .center;countRow.spacing=10
         partyCard.addArrangedSubview(countRow)
         for (i,button) in classButtons.enumerated() {
-            let number=label("\(i+1)",16,.heavy,.white);number.textAlignment = .center;number.backgroundColor=MeadowPreviewPalette.primary
-            number.layer.cornerRadius=13;number.clipsToBounds=true
+            // The number is a menu: move this student up / down / to a number, or remove them.
+            let number=UIButton(type:.system);number.setTitle("\(i+1)",for:.normal);number.titleLabel?.font = .systemFont(ofSize:16,weight:.heavy)
+            number.setTitleColor(.white,for:.normal);number.backgroundColor=MeadowPreviewPalette.primary
+            number.layer.cornerRadius=13;number.clipsToBounds=true;number.accessibilityLabel="第\(i+1)位：调整顺序"
             number.widthAnchor.constraint(equalToConstant:26).isActive=true;number.heightAnchor.constraint(equalToConstant:26).isActive=true
+            number.showsMenuAsPrimaryAction=true
+            number.menu=UIMenu(children:[UIDeferredMenuElement.uncached{[weak self] done in done(self?.orderMenuItems(for:i) ?? [])}])
+            let remove=UIButton(type:.system);remove.setImage(UIImage(systemName:"xmark.circle.fill"),for:.normal)
+            remove.tintColor=MeadowPreviewPalette.muted;remove.accessibilityLabel="删除第\(i+1)位学生"
+            remove.widthAnchor.constraint(equalToConstant:24).isActive=true
+            remove.addAction(UIAction{[weak self] _ in self?.removeStudent(i)},for:.touchUpInside)
+            removeButtons.append(remove)
             var cfg=UIButton.Configuration.tinted();cfg.baseForegroundColor=MeadowPreviewPalette.ink;cfg.baseBackgroundColor=MeadowPreviewPalette.primary.withAlphaComponent(0.16)
             cfg.cornerStyle = .medium;cfg.imagePadding=6;cfg.indicator = .popup
             cfg.contentInsets=NSDirectionalEdgeInsets(top:6,leading:10,bottom:6,trailing:10)
@@ -209,7 +226,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             heirloomBadges.append(badge)
             let team=teamPickers[i];team.selectedSegmentIndex=0;styleSegments(team,size:13);team.accessibilityLabel="P\(i+1)队伍"
             team.widthAnchor.constraint(equalToConstant:150).isActive=true
-            let line=UIStackView(arrangedSubviews:[number,name,dice,button,badge,team]);line.spacing=8;line.alignment = .center
+            let line=UIStackView(arrangedSubviews:[number,name,dice,button,badge,team,remove]);line.spacing=8;line.alignment = .center
             line.heightAnchor.constraint(greaterThanOrEqualToConstant:40).isActive=true
             classRows.append(line);partyCard.addArrangedSubview(line)
         }
@@ -434,6 +451,59 @@ final class MeadowMapSettingsViewController: UIViewController {
         changed()
     }
     /// Row i's look shown as a round face on its dice button (the portrait bakes in the background on first use).
+    // MARK: student rows: order and removal
+    private var removeButtons:[UIButton]=[]
+    private struct RowData {var name:String;var look:PlayerAppearance?;var job:String;var team:Int;var teamSet:Int}
+    private func rowData(_ i:Int)->RowData {
+        RowData(name:studentNames[i].text ?? "",look:profileLooks["p\(i+1)"],job:selectedClasses[i],team:teamPickers[i].selectedSegmentIndex,teamSet:teamPickers[i].tag)
+    }
+    private func setRow(_ i:Int,_ d:RowData) {
+        studentNames[i].text=d.name;profileLooks["p\(i+1)"]=d.look;selectedClasses[i]=d.job
+        teamPickers[i].selectedSegmentIndex=d.team;teamPickers[i].tag=d.teamSet;showFace(i)
+    }
+    private func rewriteRows(_ rows:[RowData]) {
+        for (i,d) in rows.enumerated() {setRow(i,d)}
+        studentCount.value=Double(rows.count);refreshPartySummary()
+    }
+    private func orderMenuItems(for i:Int)->[UIMenuElement] {
+        let count=Int(studentCount.value),who=(studentNames[i].text ?? "").isEmpty ? "第\(i+1)位":(studentNames[i].text ?? "")
+        var items:[UIMenuElement]=[]
+        if i>0 {items.append(UIAction(title:"上移",image:UIImage(systemName:"arrow.up")){[weak self] _ in self?.moveStudent(i,to:i-1)})}
+        if i<count-1 {items.append(UIAction(title:"下移",image:UIImage(systemName:"arrow.down")){[weak self] _ in self?.moveStudent(i,to:i+1)})}
+        if count>2 {
+            items.append(UIMenu(title:"改为第几位",image:UIImage(systemName:"number"),children:(0..<count).filter{$0 != i}.map{n in
+                UIAction(title:"第 \(n+1) 位"){[weak self] _ in self?.moveStudent(i,to:n)}
+            }))
+        }
+        items.append(UIAction(title:"删除\(who)",image:UIImage(systemName:"trash"),attributes:count>1 ? .destructive:.disabled){[weak self] _ in self?.removeStudent(i)})
+        return [UIMenu(title:who,options:.displayInline,children:items)]
+    }
+    private func moveStudent(_ from:Int,to:Int) {
+        let count=Int(studentCount.value)
+        guard (0..<count).contains(from),(0..<count).contains(to),from != to else{return}
+        view.endEditing(true)
+        var rows=(0..<count).map(rowData)
+        rows.insert(rows.remove(at:from),at:to)
+        rewriteRows(rows)
+        status.text="已把\(rows[to].name.isEmpty ? "这名学生":rows[to].name)移到第 \(to+1) 位。"
+    }
+    private func removeStudent(_ i:Int) {
+        let count=Int(studentCount.value)
+        guard count>1,i<count else{status.text="至少要留一名学生。";return}
+        view.endEditing(true)
+        var rows=(0..<count).map(rowData)
+        let gone=rows.remove(at:i)
+        // The freed last row starts empty if it is added back.
+        setRow(count-1,RowData(name:"",look:nil,job:Self.defaultClasses[count-1],team:0,teamSet:0))
+        rewriteRows(rows)
+        status.text="已删除"+(gone.name.isEmpty ? "第 \(i+1) 位学生":"“\(gone.name)”")+"，后面的同学依次前移。"
+    }
+    private func addStudent() {
+        let count=Int(studentCount.value)
+        guard count<6 else{status.text="最多 6 名学生。";return}
+        studentCount.value=Double(count+1);refreshPartySummary()
+        studentNames[count].becomeFirstResponder()
+    }
     private func showFace(_ i:Int) {
         guard diceButtons.indices.contains(i) else{return}
         let dice=diceButtons[i],key="p\(i+1)"
@@ -529,6 +599,8 @@ final class MeadowMapSettingsViewController: UIViewController {
         do {
             let catalog=try MeadowCampaignSession.catalog()
             studentCountLabel.text="\(Int(studentCount.value)) 人"
+            addStudentButton.isEnabled=Int(studentCount.value)<6
+            for (i,remove) in removeButtons.enumerated() {remove.isHidden=Int(studentCount.value)<2;remove.tag=i}
             for (i,button) in classButtons.enumerated() {
                 classRows[i].isHidden=i>=Int(studentCount.value)
                 let id=selectedClasses[i]
