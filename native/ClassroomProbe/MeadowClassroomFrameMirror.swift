@@ -130,14 +130,17 @@ final class MeadowPanelMirrorView:UIView {
     func stop(){link?.invalidate();link=nil;clear()}
     private func clear(){current?.removeFromSuperview();current=nil;isHidden=true}
     fileprivate func tick() {
-        guard let source=game?.publicPanelSource,source.window != nil,source.bounds.width>0,source.bounds.height>0,
+        // A screen already inside this window (opened from the renderer that lives here) is not copied a second time.
+        guard let source=game?.publicPanelSource,source.window != nil,source.window !== window,source.bounds.width>0,source.bounds.height>0,
               let snapshot=source.snapshotView(afterScreenUpdates:false) else{clear();return}
         // Same aspect as the teacher's screen, fitted into the public display.
-        let scale=min(bounds.width/source.bounds.width,bounds.height/source.bounds.height)
+        // Fitted into the part of this view the window actually shows (a 4:3 window crops a wider surface).
+        let visible=window.map{bounds.intersection(convert($0.bounds,from:$0))}.flatMap{$0.isNull || $0.isEmpty ? nil:$0} ?? bounds
+        let scale=min(visible.width/source.bounds.width,visible.height/source.bounds.height)
         snapshot.isUserInteractionEnabled=false
         snapshot.bounds=CGRect(origin:.zero,size:source.bounds.size)
         snapshot.transform=CGAffineTransform(scaleX:scale,y:scale)
-        snapshot.center=CGPoint(x:bounds.midX,y:bounds.midY)
+        snapshot.center=CGPoint(x:visible.midX,y:visible.midY)
         addSubview(snapshot)
         current?.removeFromSuperview();current=snapshot;isHidden=false
     }

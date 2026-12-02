@@ -34,7 +34,9 @@ final class MeadowMapSettingsViewController: UIViewController {
     private var profileLooks:[String:PlayerAppearance]=[:]
     private var profileButtons:[UIButton]=[]
     private var diceButtons:[UIButton]=[]
-    private var heirloomBadges:[UILabel]=[]
+    private var heirloomBadges:[UIButton]=[]
+    /// Students (by trimmed name) whose waiting heirloom stays waiting this time.
+    private var heirloomSkipped=Set<String>()
     private let bringHeirloomsSwitch=UISwitch()
     private let bringHeirloomsLabel=UILabel()
     /// 班级: a saved roster fills the student rows in one pick.
@@ -48,8 +50,10 @@ final class MeadowMapSettingsViewController: UIViewController {
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
     /// Map size presets (number of places); a hand-edited count shows as 自定义.
-    private let sizes=[8,10,14,20]
-    private let sizePicker=UISegmentedControl(items:["小 · 8","标准 · 10","大 · 14","超大 · 20","自定义"])
+    private let sizes=[8,10,14,20,30]
+    /// New maps start at the largest preset (30 locations).
+    private static let defaultSize=30
+    private let sizePicker=UISegmentedControl(items:["小 · 8","标准 · 10","大 · 14","超大 · 20","巨型 · 30","自定义"])
     private let advanced=UIStackView()
     private let advancedToggle=UIButton(type:.system)
     private let encounterToggle=UIButton(type:.system)
@@ -80,14 +84,17 @@ final class MeadowMapSettingsViewController: UIViewController {
         // ── 地图 ──
         let mapCard=card()
         mapCard.addArrangedSubview(section("地图","map"))
-        styleSegments(sizePicker);sizePicker.selectedSegmentIndex=1
+        styleSegments(sizePicker,size:13);sizePicker.selectedSegmentIndex=sizes.firstIndex(of:Self.defaultSize) ?? 1
         sizePicker.addAction(UIAction{[weak self] _ in self?.sizeChosen()},for:.valueChanged)
         mapCard.addArrangedSubview(row("大小",sizePicker))
         styleSegments(teamCount);teamCount.selectedSegmentIndex=0
         teamCount.addAction(UIAction{[weak self] _ in self?.teamCountChanged()},for:.valueChanged)
+        teamCount.accessibilityHint="每队一个出生营地；两队相遇可以 PVP 一次。"
         mapCard.addArrangedSubview(row("队伍",teamCount))
-        mapCard.addArrangedSubview(label("每队一个出生营地；两队相遇可以 PVP 一次。",13,.medium,MeadowPreviewPalette.muted))
-        preview.heightAnchor.constraint(equalToConstant:250).isActive=true
+        // The preview takes whatever height is left, so every setting stays on screen without scrolling.
+        preview.heightAnchor.constraint(greaterThanOrEqualToConstant:150).isActive=true
+        let tall=preview.heightAnchor.constraint(equalToConstant:300);tall.priority=UILayoutPriority(250);tall.isActive=true
+        preview.setContentCompressionResistancePriority(UILayoutPriority(240),for:.vertical)
         mapCard.addArrangedSubview(preview)
         status.textColor=MeadowPreviewPalette.ink;status.numberOfLines=0;status.font = .systemFont(ofSize:15,weight:.semibold)
         var shuffle=UIButton.Configuration.filled();shuffle.title="换一张";shuffle.image=UIImage(systemName:"dice.fill");shuffle.imagePadding=8
@@ -96,11 +103,11 @@ final class MeadowMapSettingsViewController: UIViewController {
         shuffleButton.setContentHuggingPriority(.required,for:.horizontal)
         let statusRow=UIStackView(arrangedSubviews:[status,shuffleButton]);statusRow.alignment = .center;statusRow.spacing=12
         mapCard.addArrangedSubview(statusRow)
-        // Details behind two toggles: the exact counts and seed, and the planned fights and supplies.
-        disclosure(advancedToggle,"详细设置（地点数量、道路、种子）"){[weak self] in self?.advanced.isHidden.toggle();self?.refreshToggles()}
-        mapCard.addArrangedSubview(advancedToggle)
-        advanced.axis = .vertical;advanced.spacing=6;advanced.isHidden=true
-        let defaults=["10","4","1","3","1","1",String(UInt64.random(in:0...UInt64.max))]
+        // Every count, the roads and the seed are always shown (two per line); the planned fights stay behind a toggle.
+        advanced.axis = .vertical;advanced.spacing=4;advanced.isHidden=false
+        var gridCells:[UIView]=[]
+        let start=MeadowMapConfiguration.suggested(total:Self.defaultSize)
+        let defaults=[start.total,start.combat,start.boss,start.reward,start.empty,1].map(String.init)+[String(UInt64.random(in:0...UInt64.max))]
         for (index,name) in fields.enumerated() {
             let field=UITextField();field.text=defaults[index];field.tag=index
             field.font = .monospacedDigitSystemFont(ofSize:17,weight:.semibold);field.textColor=MeadowPreviewPalette.ink
@@ -109,19 +116,29 @@ final class MeadowMapSettingsViewController: UIViewController {
             field.addTarget(self,action:#selector(inputChanged(_:)),for:.editingChanged)
             inputs.append(field)
             if index<6 {
-                field.widthAnchor.constraint(equalToConstant:64).isActive=true
+                field.widthAnchor.constraint(equalToConstant:50).isActive=true
+                field.font = .monospacedDigitSystemFont(ofSize:15,weight:.semibold)
                 let slider=UISlider();slider.tag=index;slider.minimumValue=index==0 ? 4:0
-                slider.maximumValue=index==0 ? 30:index==5 ? Float(MeadowMapGenerator.maximumExtraRoads(total:10)):9
+                slider.maximumValue=index==0 ? 30:index==5 ? Float(MeadowMapGenerator.maximumExtraRoads(total:start.total)):Float(start.total-1)
                 slider.value=Float(defaults[index]) ?? 0;slider.minimumTrackTintColor=MeadowPreviewPalette.primary;slider.isContinuous=true
                 slider.accessibilityLabel=name+"滑块"
                 slider.addTarget(self,action:#selector(slid(_:)),for:.valueChanged)
                 sliders.append(slider)
-                let pair=UIStackView(arrangedSubviews:[field,slider]);pair.spacing=10;pair.alignment = .center
-                advanced.addArrangedSubview(row(name,pair,width:72))
-            } else {advanced.addArrangedSubview(row("种子",field,width:72))}
+                let pair=UIStackView(arrangedSubviews:[field,slider]);pair.spacing=6;pair.alignment = .center
+                gridCells.append(compactRow(["总数","战斗","Boss","补给","空地","岔路"][index],pair))
+            } else {
+                field.font = .monospacedDigitSystemFont(ofSize:13,weight:.medium)
+                let suggest=UIButton(type:.system);suggest.setTitle("按总数自动分配",for:.normal);suggest.addTarget(self,action:#selector(suggested),for:.touchUpInside)
+                suggest.titleLabel?.font = .systemFont(ofSize:13,weight:.semibold);suggest.setContentHuggingPriority(.required,for:.horizontal)
+                let seedRow=UIStackView(arrangedSubviews:[compactRow("种子",field),suggest]);seedRow.spacing=10;seedRow.alignment = .center
+                gridCells.append(seedRow)
+            }
         }
-        let suggest=UIButton(type:.system);suggest.setTitle("按总数自动分配",for:.normal);suggest.addTarget(self,action:#selector(suggested),for:.touchUpInside)
-        suggest.contentHorizontalAlignment = .leading;advanced.addArrangedSubview(suggest)
+        for start in stride(from:0,to:6,by:2) {
+            let line=UIStackView(arrangedSubviews:[gridCells[start],gridCells[start+1]]);line.distribution = .fillEqually;line.spacing=14
+            advanced.addArrangedSubview(line)
+        }
+        advanced.addArrangedSubview(gridCells[6])
         mapCard.addArrangedSubview(advanced)
         disclosure(encounterToggle,"本图的战斗与补给"){[weak self] in self?.encounters.isHidden.toggle();self?.refreshToggles()}
         mapCard.addArrangedSubview(encounterToggle)
@@ -181,12 +198,14 @@ final class MeadowMapSettingsViewController: UIViewController {
             }])
             diceButtons.append(dice)
             dice.setContentCompressionResistancePriority(.required,for:.horizontal);dice.widthAnchor.constraint(greaterThanOrEqualToConstant:86).isActive=true
-            let badge=UILabel()
-            badge.font=MeadowPreviewPalette.font(11,.heavy)
-            badge.textAlignment = .center
-            badge.layer.cornerRadius=7;badge.layer.cornerCurve = .continuous;badge.layer.borderWidth=1
-            badge.clipsToBounds=true;badge.isHidden=true
-            badge.setContentCompressionResistancePriority(.required,for:.horizontal)
+            // Compact heirloom icon: tap to leave this student's item waiting for another trip.
+            var badgeCfg=UIButton.Configuration.plain()
+            badgeCfg.contentInsets=NSDirectionalEdgeInsets(top:3,leading:3,bottom:3,trailing:3)
+            let badge=UIButton(configuration:badgeCfg)
+            badge.layer.cornerRadius=7;badge.layer.cornerCurve = .continuous;badge.layer.borderWidth=1.5
+            badge.clipsToBounds=true;badge.isHidden=true;badge.tag=i
+            badge.widthAnchor.constraint(equalToConstant:32).isActive=true;badge.heightAnchor.constraint(equalToConstant:32).isActive=true
+            badge.addTarget(self,action:#selector(toggleHeirloom(_:)),for:.touchUpInside)
             heirloomBadges.append(badge)
             let team=teamPickers[i];team.selectedSegmentIndex=0;styleSegments(team,size:13);team.accessibilityLabel="P\(i+1)队伍"
             team.widthAnchor.constraint(equalToConstant:150).isActive=true
@@ -254,6 +273,11 @@ final class MeadowMapSettingsViewController: UIViewController {
     private func label(_ text:String,_ size:CGFloat,_ weight:UIFont.Weight,_ color:UIColor)->UILabel {
         let l=UILabel();l.text=text;l.font = .systemFont(ofSize:size,weight:weight);l.textColor=color;l.numberOfLines=0;return l
     }
+    private func compactRow(_ title:String,_ control:UIView)->UIStackView {
+        let l=label(title,13,.bold,MeadowPreviewPalette.ink);l.widthAnchor.constraint(equalToConstant:34).isActive=true
+        let r=UIStackView(arrangedSubviews:[l,control]);r.spacing=6;r.alignment = .center
+        r.heightAnchor.constraint(equalToConstant:32).isActive=true;return r
+    }
     private func row(_ title:String,_ control:UIView,width:CGFloat=44)->UIStackView {
         let l=label(title,15,.bold,MeadowPreviewPalette.ink);l.widthAnchor.constraint(equalToConstant:width).isActive=true
         let r=UIStackView(arrangedSubviews:[l,control]);r.spacing=10;r.alignment = .center;return r
@@ -276,7 +300,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         }
     }
     private func sizeChosen() {
-        guard sizes.indices.contains(sizePicker.selectedSegmentIndex) else{advanced.isHidden=false;refreshToggles();return}
+        guard sizes.indices.contains(sizePicker.selectedSegmentIndex) else{return}
         inputs[0].text=String(sizes[sizePicker.selectedSegmentIndex]);suggested()
     }
     private static func classBadge(_ id:String,side:CGFloat=22)->UIImage? {
@@ -357,7 +381,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             }
             status.text="正在生成…"
             generateButton.isEnabled=true
-            sizePicker.selectedSegmentIndex=sizes.firstIndex(of:c.total).flatMap{i in (try? MeadowMapConfiguration.suggested(total:c.total).changingTotal(to:c.total)).map{s in s.combat==c.combat && s.boss==c.boss && s.reward==c.reward && s.empty==c.empty ? i:4}} ?? 4
+            sizePicker.selectedSegmentIndex=sizes.firstIndex(of:c.total).flatMap{i in (try? MeadowMapConfiguration.suggested(total:c.total).changingTotal(to:c.total)).map{s in s.combat==c.combat && s.boss==c.boss && s.reward==c.reward && s.empty==c.empty ? i:self.sizes.count}} ?? sizes.count
             // The preview follows every change by itself (a moment after the last one).
             autoGenerate?.cancel()
             let work=DispatchWorkItem{[weak self] in self?.generate()}
@@ -524,30 +548,54 @@ final class MeadowMapSettingsViewController: UIViewController {
             refreshHeirloomBadges()
         }catch{for label in classSummaries{label.text="职业信息读取失败："+error.localizedDescription}}
     }
+    private func trimmedName(_ i:Int)->String {(studentNames[i].text ?? "").trimmingCharacters(in:.whitespacesAndNewlines)}
+    @objc private func toggleHeirloom(_ sender:UIButton) {
+        let name=trimmedName(sender.tag)
+        guard !name.isEmpty else{return}
+        if heirloomSkipped.contains(name){heirloomSkipped.remove(name)}else{heirloomSkipped.insert(name)}
+        refreshHeirloomBadges()
+    }
+    /// Waiting heirlooms the new trip will wear (row index → entry), leaving out students the teacher skipped.
+    private func heirloomsToBring(_ names:[String],catalog:GameCatalog)throws->[Int:HeirloomEntry] {
+        guard bringHeirloomsSwitch.isOn else{return [:]}
+        return try Self.towerStore.previewHeirlooms(className:rosterName,studentNames:names,catalog:catalog)
+            .filter{!heirloomSkipped.contains(names[$0.key].trimmingCharacters(in:.whitespacesAndNewlines))}
+    }
     @objc private func refreshHeirloomBadges() {
         let count=Int(studentCount.value)
         let names=(0..<count).map{studentNames[$0].text ?? ""}
         let catalog=try? MeadowCampaignSession.catalog()
         let matches=(catalog.flatMap{try? Self.towerStore.previewHeirlooms(className:rosterName,studentNames:names,catalog:$0)}) ?? [:]
         let enabled=bringHeirloomsSwitch.isOn
+        var bringing:[String]=[],kept:[String]=[]
         for i in heirloomBadges.indices {
             let badge=heirloomBadges[i]
+            // The slot keeps its width when empty (job pickers stay lined up); rows past the count hide with the row.
             guard i<count,enabled,let entry=matches[i],let item=try? catalog?.item(entry.itemID) else {
-                badge.isHidden=true;continue
+                badge.isHidden=matches.isEmpty || !enabled;badge.alpha=0;badge.isUserInteractionEnabled=false;continue
             }
-            let r=MeadowItemRarity.of(item.id,item:item)
-            badge.text="  ✦ \(item.name) [继承]  "
-            badge.textColor=r.inkColor
-            badge.backgroundColor=r.surfaceTint
-            badge.layer.borderColor=r.borderColor.cgColor
+            badge.isUserInteractionEnabled=true
+            let r=MeadowItemRarity.of(item.id,item:item),skipped=heirloomSkipped.contains(trimmedName(i))
+            badge.configuration?.image=MeadowItemIcon.image(item.id,item:item,side:24)
+            badge.backgroundColor=skipped ? UIColor.systemGray5:r.surfaceTint
+            badge.layer.borderColor=(skipped ? UIColor.systemGray3:r.borderColor).cgColor
+            badge.alpha=skipped ? 0.4:1
+            badge.accessibilityLabel="\(trimmedName(i)) 传承 \(item.name)"+(skipped ? "（这次不带）":"")
+            badge.toolTip="\(item.name) [继承]"+(skipped ? " · 这次不带，点按恢复":" · 点按这次不带")
             badge.isHidden=false
+            if skipped {kept.append(trimmedName(i))} else {bringing.append("\(trimmedName(i)) \(item.name)")}
         }
         if matches.isEmpty {
             bringHeirloomsLabel.text="带入上次试炼战利品（当前名单暂无待领记录）"
             bringHeirloomsLabel.textColor=MeadowPreviewPalette.muted
+        } else if !enabled {
+            bringHeirloomsLabel.text="带入上次试炼战利品（本局不带，待领记录保留）"
+            bringHeirloomsLabel.textColor=MeadowPreviewPalette.muted
         } else {
-            bringHeirloomsLabel.text=enabled ? "带入上次试炼战利品（命中 \(matches.count) 名学生，开局自动穿戴并核销）":"带入上次试炼战利品（已暂停本局带入，待领记录保留）"
-            bringHeirloomsLabel.textColor=enabled ? MeadowPreviewPalette.primary:MeadowPreviewPalette.muted
+            var text="带入：" + (bringing.isEmpty ? "无" : bringing.joined(separator:"、"))
+            if !kept.isEmpty {text+="；留到下次："+kept.joined(separator:"、")}
+            bringHeirloomsLabel.text=text+"（点图标可单独不带）"
+            bringHeirloomsLabel.textColor=MeadowPreviewPalette.primary
         }
     }
     @objc private func startCampaign() {
@@ -569,13 +617,13 @@ final class MeadowMapSettingsViewController: UIViewController {
                 let count=Int(self.studentCount.value)
                 let namesList=self.studentNames.prefix(count).map{$0.text ?? ""}
                 let catalog=try MeadowCampaignSession.catalog()
-                let previewed=self.bringHeirloomsSwitch.isOn
-                    ? (try Self.towerStore.previewHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog))
-                    : [:]
+                let previewed=try self.heirloomsToBring(namesList,catalog:catalog)
                 let session=try MeadowCampaignSession.new(layout:result,appearanceID:appearance,playerClassID:config.playerClassID,companionClassID:config.companionClassID,studentClasses:Array(self.selectedClasses.prefix(count)),studentNames:namesList,playerAppearances:self.profileLooks,loadouts:units,difficulty:GameDifficulty.lastChosen,quizBank:self.quizBank,studentTeams:self.teamPickers.prefix(count).map{max(0,$0.selectedSegmentIndex)},className:self.rosterName,heirloomItems:previewed.mapValues(\.itemID),persist:store.write)
                 if self.bringHeirloomsSwitch.isOn,!previewed.isEmpty {
                     // The trip already wears the items; a failed write would let them be handed out again next time.
-                    do{try Self.towerStore.redeemHeirlooms(className:self.rosterName,studentNames:namesList,catalog:catalog)}
+                    // Only the students who wear one now; skipped students keep theirs waiting.
+                    let wearing=namesList.indices.map{previewed[$0] != nil ? namesList[$0]:""}
+                    do{try Self.towerStore.redeemHeirlooms(className:self.rosterName,studentNames:wearing,catalog:catalog)}
                     catch{self.status.text="传承装备已穿上，但待领记录没能核销："+error.localizedDescription}
                 }
                 self.presentCampaign(session)
@@ -699,7 +747,7 @@ final class MeadowCampaignResultsViewController:UIViewController {
 
 
 /// Scrollable 14-class guide with badges, base stats, and skills.
-private final class MeadowClassGuideController:UIViewController {
+final class MeadowClassGuideController:UIViewController {
     private let scroll=UIScrollView(),stack=UIStackView(),closeButton=MeadowPreviewPalette.button("关闭")
     init(){super.init(nibName:nil,bundle:nil);modalPresentationStyle = .formSheet;preferredContentSize=CGSize(width:680,height:640)}
     required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}

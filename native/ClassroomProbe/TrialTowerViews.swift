@@ -1097,37 +1097,95 @@ struct TrialTowerSettlementWall: View {
             }
             .frame(width: 175 * unit, alignment: .leading)
 
-            if hero.drops.isEmpty {
+            let existing = model.towerExisting[hero.id]
+            let existingDef = existing.flatMap { try? model.catalog.item($0.itemID) }
+            let editable = interactive && !model.towerLocked
+            if hero.drops.isEmpty && existing == nil {
                 Text("暂无战利品")
                     .font(.system(size: 13 * unit, weight: .medium, design: .rounded))
                     .foregroundStyle(Color.gray)
                     .padding(.vertical, 10 * unit)
                 Spacer(minLength: 0)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8 * unit) {
-                        ForEach(hero.drops) { drop in
-                            let def = try? model.catalog.item(drop.itemID)
-                            let selected = picked?.id == drop.id
-                            let card = dropCard(drop: drop, def: def, selected: selected)
-                            if interactive && !model.towerLocked {
+                VStack(alignment: .leading, spacing: 3 * unit) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8 * unit) {
+                            ForEach(hero.drops) { drop in
+                                let def = try? model.catalog.item(drop.itemID)
+                                let selected = picked?.id == drop.id
+                                let card = dropCard(drop: drop, def: def, selected: selected)
+                                if editable {
+                                    Button {
+                                        model.towerPicks[hero.id] = drop
+                                        model.beat += 1
+                                    } label: { card }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    card
+                                }
+                            }
+                            // No new item: keeps the heirloom from before, or takes nothing this time.
+                            let keepCard = keepOldCard(existing: existing, def: existingDef, selected: picked == nil)
+                            if editable && !hero.drops.isEmpty {
                                 Button {
-                                    model.towerPicks[hero.id] = drop
+                                    model.towerPicks[hero.id] = nil
                                     model.beat += 1
-                                } label: { card }
+                                } label: { keepCard }
                                 .buttonStyle(.plain)
                             } else {
-                                card
+                                keepCard
                             }
                         }
+                        .padding(.vertical, 2 * unit)
                     }
-                    .padding(.vertical, 2 * unit)
+                    if let existing, picked != nil {
+                        Text("将替换原传承：\(existingDef?.name ?? existing.itemID)")
+                            .font(.system(size: 11 * unit, weight: .bold, design: .rounded))
+                            .foregroundStyle(Color(red: 0.78, green: 0.38, blue: 0.06))
+                    }
                 }
             }
         }
         .padding(.horizontal, 12 * unit).padding(.vertical, 8 * unit)
         .background(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).fill(Color(red: 0.95, green: 0.97, blue: 0.98)))
         .overlay(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).stroke(Color.black.opacity(0.08), lineWidth: 1 * unit))
+    }
+
+    @ViewBuilder
+    private func keepOldCard(existing: HeirloomEntry?, def: ItemDefinition?, selected: Bool) -> some View {
+        let r = existing.map { ItemRarity.of($0.itemID, item: def) }
+        let border = selected ? Color(red: 0.94, green: 0.60, blue: 0.08) : Color.black.opacity(0.14)
+        HStack(spacing: 8 * unit) {
+            if let existing {
+                PixelItemIconView(itemID: existing.itemID, item: def, size: 34 * unit)
+                    .frame(width: 34 * unit, height: 34 * unit)
+                    .opacity(0.85)
+            } else {
+                Image(systemName: "minus.circle")
+                    .font(.system(size: 22 * unit, weight: .semibold))
+                    .foregroundStyle(Color.gray)
+                    .frame(width: 34 * unit, height: 34 * unit)
+            }
+            VStack(alignment: .leading, spacing: 2 * unit) {
+                HStack(spacing: 4 * unit) {
+                    Text(existing == nil ? "这次不带" : "保留原传承")
+                        .font(.system(size: 13 * unit, weight: .black, design: .rounded))
+                        .foregroundStyle(MiniGamePalette.ink)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13 * unit))
+                            .foregroundStyle(Color(red: 0.90, green: 0.52, blue: 0.04))
+                    }
+                }
+                Text(existing.map { (def?.name ?? $0.itemID) + (r.map { " · " + $0.title } ?? "") } ?? "不存传承")
+                    .font(.system(size: 11 * unit, weight: .semibold, design: .rounded))
+                    .foregroundStyle(r.map { Color(uiColor: $0.inkColor) } ?? Color(red: 0.25, green: 0.35, blue: 0.40))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 9 * unit).padding(.vertical, 6 * unit)
+        .background(RoundedRectangle(cornerRadius: 11 * unit, style: .continuous).fill(Color.white.opacity(0.7)))
+        .overlay(RoundedRectangle(cornerRadius: 11 * unit, style: .continuous).strokeBorder(border, style: StrokeStyle(lineWidth: (selected ? 2.6 : 1.2) * unit, dash: selected ? [] : [5 * unit, 3 * unit])))
     }
 
     @ViewBuilder

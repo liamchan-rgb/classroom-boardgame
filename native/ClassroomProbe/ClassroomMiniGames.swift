@@ -86,7 +86,10 @@ import MeadowBattleSupport
     /// Synchronized display floor used for smooth HD-2D backdrop, atmosphere, and top-pill transitions
     /// after defeated monsters finish their death dissolution animation.
     @Published var towerDisplayFloor: Int = 1
+    /// Each student's new heirloom; no entry = no new item (keeps the old heirloom, if any).
     @Published var towerPicks: [String: TrialTowerDrop] = [:]
+    /// Heirloom each student already has waiting from an earlier tower (a new pick replaces it).
+    @Published var towerExisting: [String: HeirloomEntry] = [:]
     @Published var towerLocked = false
     @Published var towerNewRecord = false
     @Published var towerBestFloor = 0
@@ -307,15 +310,26 @@ import MeadowBattleSupport
     }
 
     func finishTowerNow(byTimeout: Bool) {
-        guard kind == .tower, var t = tower, !t.finished else { return }
+        guard kind == .tower, tower?.finished == false else { return }
         stopTowerTimer()
-        pending = nil
-        hasPendingRound = false
+        // The answers already sent still count: the last question hits before the tower closes.
+        if let p = pending { pending = nil; hasPendingRound = false; apply(p.round, revenges: p.revenges) }
+        guard var t = tower, !t.finished else { return }
         t.finishTower(catalog: catalog, dice: &dice)
         tower = t
+        let store = TowerProgressStore()
+        var existing: [String: HeirloomEntry] = [:]
+        for hero in t.heroes where !hero.isHost {
+            if let old = try? store.pendingHeirloom(className: className, studentName: hero.name, catalog: catalog) {
+                existing[hero.id] = old
+            }
+        }
+        towerExisting = existing
         var defaultPicks: [String: TrialTowerDrop] = [:]
         for hero in t.heroes where !hero.isHost && !hero.drops.isEmpty {
             if let best = hero.drops.max(by: { ($0.rarity, $0.sourceFloor, $0.itemID) < ($1.rarity, $1.sourceFloor, $1.itemID) }) {
+                // Keep a better heirloom from before unless the teacher picks the new one.
+                if let old = existing[hero.id], ItemRarity.of(old.itemID, item: try? catalog.item(old.itemID)) > best.rarity { continue }
                 defaultPicks[hero.id] = best
             }
         }

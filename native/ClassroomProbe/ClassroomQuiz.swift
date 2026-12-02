@@ -1158,6 +1158,7 @@ struct ClassQuizPanel: View {
                     Text("\(draft.question.type.title) \(MeadowQuizCard.stars(draft.question)) · 老师发奖").font(.caption).foregroundStyle(GameTheme.muted)
                 }
                 Spacer()
+                Button { game.selectAllClassQuizPlayers() } label: { Label(!useChoiceGrid && (draft.question.type == .flashcard || game.miniGame?.kind == .arena) ? "全选 (A)" : "全选 (⇧A)", systemImage: "person.3.sequence.fill") }.buttonStyle(GlassIconButtonStyle())
                 if model.sent.isEmpty { Button { onOther() } label: { Label(QuizDrawSettings.shared.mode == .manual ? "重新选题 (空格)" : "换一题 (空格)", systemImage: "arrow.triangle.2.circlepath") }.buttonStyle(GlassIconButtonStyle()) }
                 TimelineView(.periodic(from: .timelineAnchor, by: 1)) { context in
                     Text("\(Int(context.date.timeIntervalSince(start)))s").font(.system(size: 18, weight: .heavy, design: .rounded)).monospacedDigit().foregroundStyle(GameTheme.muted)
@@ -1205,10 +1206,10 @@ struct ClassQuizPanel: View {
                 }
             }
             Text(useChoiceGrid
-                 ? "键盘：1–7 选人（可多选）再按 A–H 记下他们的答案，0 不会，⌫ 清掉选中的人的答案；Tab 切换边看图；回车揭晓答案、按每人的答案发奖并记录；Esc 只揭晓不发奖。"
+                 ? "键盘：1–7 选人（可多选，⇧A 全选）再按 A–H 记下他们的答案，0 不会，⌫ 清掉选中的人的答案；Tab 切换边看图；回车揭晓答案、按每人的答案发奖并记录；Esc 只揭晓不发奖。"
                  : usePerStudent
-                 ? "键盘：直接点对/错，或按 1–7 选人再按 D（对）/ C（错），⌫ 清除；Tab 切换边看图；回车揭晓并发奖；Esc 只揭晓不发奖。"
-                 : "键盘：1–7 选人，A–H 选答案，0 不会，⌫ 撤回；Tab 切换边看图；回车揭晓答案、同时发奖并记录；Esc 只揭晓不发奖。").font(.caption).foregroundStyle(GameTheme.muted)
+                 ? "键盘：直接点对/错，或按 1–7 选人（A 全选）再按 D（对）/ C（错），⌫ 清除；Tab 切换边看图；回车揭晓并发奖；Esc 只揭晓不发奖。"
+                 : "键盘：1–7 选人（⇧A 全选），A–H 选答案，0 不会，⌫ 撤回；Tab 切换边看图；回车揭晓答案、同时发奖并记录；Esc 只揭晓不发奖。").font(.caption).foregroundStyle(GameTheme.muted)
         }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(GlassBackdrop())
     }
     private var marks: [String: String] {

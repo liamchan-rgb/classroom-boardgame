@@ -510,6 +510,10 @@ final class MeadowTeacherCoordinator:ObservableObject {
             case "⏎":self.sendClassQuiz()
             case "⎋":self.endClassQuiz(nobodyAnswered:true)
             case " ":other()
+            // A picks the whole class (again: nobody). Where A–H are answers (choice / fill), ⇧A does it.
+            case "⇧a":self.selectAllClassQuizPlayers()
+            case "a" where !ClassQuizModel.isChoicePerStudent(draft.question) && (draft.question.type == .flashcard || self.miniGame?.kind == .arena):
+                self.selectAllClassQuizPlayers()
             default:
                 if let n=Int(key),n>0,let id=self.player(forSeat:n) {if model.players.contains(id){model.players.remove(id)}else{model.players.insert(id)};return true}
                 // One answer per student: choice/fill uses A–H + 0; flashcard / Arena duel uses D 对 + C/0 错.
@@ -531,6 +535,12 @@ final class MeadowTeacherCoordinator:ObservableObject {
             return true
         }
         presentPanel(panel,size:CGSize(width:780,height:q.type == .reading ? 820:680),dock:true,instant:instant)
+    }
+    /// Class question: pick every student (pressed again with everyone picked: nobody).
+    func selectAllClassQuizPlayers(){
+        guard let c=campaign,let model=classModel else{return}
+        let everyone=Set(c.engine.state.players.filter{!$0.host}.map(\.id))
+        model.players=model.players==everyone ? []:everyone;model.note=nil
     }
     /// 老师点选 (or a draw that found nothing): the class question list in the dock.
     private func openClassPicker(){
@@ -979,14 +989,17 @@ final class MeadowTeacherCoordinator:ObservableObject {
         return !localOutputPreview || first.presentedViewController != nil
     }
     /// The teacher-window inventory, shop or character studio that the public display copies live (nil when none is open).
+    /// The new-map page (students see their jobs being picked) and the job guide on top of it are copied too;
+    /// the topmost copied screen wins.
     var publicPanelSource:UIView? {
-        var next=privatePresenter?.presentedViewController
+        var next=privatePresenter?.presentedViewController,found:UIView?
         while let controller=next {
             if controller is MeadowCampaignInventoryViewController || controller is MeadowShopViewController || controller is CustomWheelViewController
-                || controller is UIHostingController<TeacherCharacterStudio> {return controller.view}
+                || controller is UIHostingController<TeacherCharacterStudio>
+                || controller is MeadowMapSettingsViewController || controller is MeadowClassGuideController {found=controller.view}
             next=controller.presentedViewController
         }
-        return nil
+        return found
     }
     var presentationHost:UIViewController? {
         var top=privatePresenter
