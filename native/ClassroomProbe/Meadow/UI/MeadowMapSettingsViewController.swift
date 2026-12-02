@@ -226,7 +226,14 @@ final class MeadowMapSettingsViewController: UIViewController {
             heirloomBadges.append(badge)
             let team=teamPickers[i];team.selectedSegmentIndex=0;styleSegments(team,size:13);team.accessibilityLabel="P\(i+1)队伍"
             team.widthAnchor.constraint(equalToConstant:150).isActive=true
-            let line=UIStackView(arrangedSubviews:[number,name,dice,button,badge,team,remove]);line.spacing=8;line.alignment = .center
+            // ≡ grip: drag it up or down to move this student (the rows swap as it passes them).
+            let grip=UIImageView(image:UIImage(systemName:"line.3.horizontal",withConfiguration:UIImage.SymbolConfiguration(pointSize:15,weight:.bold)))
+            grip.tintColor=MeadowPreviewPalette.muted;grip.contentMode = .center;grip.isUserInteractionEnabled=true;grip.tag=i
+            grip.accessibilityLabel="拖动调整第\(i+1)位的顺序"
+            grip.widthAnchor.constraint(equalToConstant:20).isActive=true;grip.heightAnchor.constraint(equalToConstant:32).isActive=true
+            let gripPan=UIPanGestureRecognizer(target:self,action:#selector(dragRow(_:)));grip.addGestureRecognizer(gripPan);gripPans.append(gripPan)
+            if #available(iOS 13.4,*) {grip.addInteraction(UIPointerInteraction(delegate:nil))}
+            let line=UIStackView(arrangedSubviews:[grip,number,name,dice,button,badge,team,remove]);line.spacing=8;line.alignment = .center
             line.heightAnchor.constraint(greaterThanOrEqualToConstant:40).isActive=true
             classRows.append(line);partyCard.addArrangedSubview(line)
         }
@@ -254,6 +261,8 @@ final class MeadowMapSettingsViewController: UIViewController {
         // Both cards reach down to the start button's bottom edge (a flexible spacer takes the slack).
         for c in [mapCard,partyCard] {let gap=UIView();gap.setContentHuggingPriority(UILayoutPriority(1),for:.vertical);gap.setContentCompressionResistancePriority(UILayoutPriority(1),for:.vertical);c.addArrangedSubview(gap)}
         let leftScroll=UIScrollView(),rightScroll=UIScrollView()
+        // A drag that starts on a row's ≡ grip moves the student; the list does not scroll with it.
+        for pan in gripPans {rightScroll.panGestureRecognizer.require(toFail:pan)}
         leftScroll.addSubview(mapCard);rightScroll.addSubview(partyCard)
         for v in [header,leftScroll,rightScroll,mapCard,partyCard,startCampaignButton] {v.translatesAutoresizingMaskIntoConstraints=false}
         view.addSubview(header);view.addSubview(leftScroll);view.addSubview(rightScroll);view.addSubview(startCampaignButton)
@@ -453,6 +462,7 @@ final class MeadowMapSettingsViewController: UIViewController {
     /// Row i's look shown as a round face on its dice button (the portrait bakes in the background on first use).
     // MARK: student rows: order and removal
     private var removeButtons:[UIButton]=[]
+    private var gripPans:[UIPanGestureRecognizer]=[]
     private struct RowData {var name:String;var look:PlayerAppearance?;var job:String;var team:Int;var teamSet:Int}
     private func rowData(_ i:Int)->RowData {
         RowData(name:studentNames[i].text ?? "",look:profileLooks["p\(i+1)"],job:selectedClasses[i],team:teamPickers[i].selectedSegmentIndex,teamSet:teamPickers[i].tag)
@@ -478,14 +488,58 @@ final class MeadowMapSettingsViewController: UIViewController {
         items.append(UIAction(title:"删除\(who)",image:UIImage(systemName:"trash"),attributes:count>1 ? .destructive:.disabled){[weak self] _ in self?.removeStudent(i)})
         return [UIMenu(title:who,options:.displayInline,children:items)]
     }
-    private func moveStudent(_ from:Int,to:Int) {
+    private func moveStudent(_ from:Int,to:Int,quiet:Bool=false) {
         let count=Int(studentCount.value)
         guard (0..<count).contains(from),(0..<count).contains(to),from != to else{return}
         view.endEditing(true)
         var rows=(0..<count).map(rowData)
         rows.insert(rows.remove(at:from),at:to)
         rewriteRows(rows)
-        status.text="已把\(rows[to].name.isEmpty ? "这名学生":rows[to].name)移到第 \(to+1) 位。"
+        if !quiet {status.text="已把\(rows[to].name.isEmpty ? "这名学生":rows[to].name)移到第 \(to+1) 位。"}
+    }
+    /// Drag state: the row under the finger now, where it started, and the finger's start.
+    private var drag:(index:Int,start:Int,startY:CGFloat)?
+    @objc private func dragRow(_ pan:UIPanGestureRecognizer) {
+        let count=Int(studentCount.value)
+        guard count>1,classRows.count>1 else{return}
+        let pitch=max(1,classRows[1].frame.minY-classRows[0].frame.minY)
+        let y=pan.location(in:classRows[0].superview).y
+        func lift(_ i:Int,_ on:Bool) {
+            let row=classRows[i]
+            row.layer.zPosition=on ? 10:0
+            row.backgroundColor=on ? UIColor.white.withAlphaComponent(0.92):.clear
+            row.layer.cornerRadius=10;row.layer.shadowColor=UIColor.black.cgColor
+            row.layer.shadowOpacity=on ? 0.22:0;row.layer.shadowRadius=8;row.layer.shadowOffset=CGSize(width:0,height:3)
+        }
+        switch pan.state {
+        case .began:
+            guard let i=pan.view?.tag,i<count else{return}
+            view.endEditing(true)
+            drag=(i,i,y);lift(i,true)
+            UIView.animate(withDuration:0.12){self.classRows[i].transform=CGAffineTransform(scaleX:1.02,y:1.02)}
+        case .changed:
+            guard var d=drag else{return}
+            let offset=y-d.startY
+            // Past half a row: swap with the neighbour (data moves, the lifted look moves to the new row).
+            var target=d.index
+            while offset-CGFloat(target-d.start)*pitch > pitch*0.5, target<count-1 {target += 1}
+            while offset-CGFloat(target-d.start)*pitch < -pitch*0.5, target>0 {target -= 1}
+            if target != d.index {
+                classRows[d.index].transform = .identity;lift(d.index,false)
+                moveStudent(d.index,to:target,quiet:true)
+                d.index=target;lift(target,true);drag=d
+            }
+            let shift=offset-CGFloat(d.index-d.start)*pitch
+            classRows[d.index].transform=CGAffineTransform(translationX:0,y:shift).scaledBy(x:1.02,y:1.02)
+        default:
+            guard let d=drag else{return}
+            drag=nil
+            UIView.animate(withDuration:0.2,animations:{self.classRows[d.index].transform = .identity},completion:{_ in lift(d.index,false)})
+            if d.index != d.start {
+                let name=studentNames[d.index].text ?? ""
+                status.text="已把\(name.isEmpty ? "这名学生":name)从第 \(d.start+1) 位移到第 \(d.index+1) 位。"
+            }
+        }
     }
     private func removeStudent(_ i:Int) {
         let count=Int(studentCount.value)
