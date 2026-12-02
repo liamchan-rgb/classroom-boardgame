@@ -304,4 +304,61 @@ final class TrialTowerTests: XCTestCase {
         XCTAssertEqual(p1.equipment.weapon, "flameAxe")
         XCTAssertEqual(p1.inventory[oldWeapon], 1)
     }
+
+    func testTowerProgressStoreManagementSetEditReassignAndDeleteHeirlooms() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tower-manage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TowerProgressStore(url: root.appendingPathComponent("tower-heirlooms-v1.json"))
+        let catalog = try MeadowCampaignSession.catalog()
+
+        // Seed a class record so we can confirm item management preserves records
+        try store.recordSettlement(
+            className: "三二班", reachedFloor: 6, difficulty: .hard,
+            picks: [("小明", "flameAxe", 6)], catalog: catalog
+        )
+
+        // Create unclassed heirloom manually (floor 0) & classed heirloom for another student
+        let unclassed = try store.setHeirloom(
+            className: nil, studentName: "  Lia  ", itemID: "mithrilPlate", sourceFloor: 0, catalog: catalog
+        )
+        XCTAssertNil(unclassed.className)
+        XCTAssertEqual(unclassed.studentName, "Lia")
+        XCTAssertEqual(try store.pendingHeirloom(className: nil, studentName: "Lia", catalog: catalog)?.itemID, "mithrilPlate")
+
+        // Validation rejects non-equipment and empty names without corrupting existing data
+        XCTAssertThrowsError(try store.setHeirloom(className: "三二班", studentName: "小红", itemID: "smallPotion", catalog: catalog))
+        XCTAssertThrowsError(try store.setHeirloom(className: "三二班", studentName: "   ", itemID: "flameAxe", catalog: catalog))
+
+        // Reassign unclassed Lia -> classed 三二班 with new equipment & floor via replacingOldEntry
+        let moved = try store.setHeirloom(
+            className: "三二班", studentName: "Lia", itemID: "sunbreakerBlade", sourceFloor: 8,
+            catalog: catalog, replacingOldEntry: unclassed
+        )
+        XCTAssertEqual(moved.className, "三二班")
+        XCTAssertEqual(try store.pendingHeirloom(className: "三二班", studentName: "Lia", catalog: catalog)?.itemID, "sunbreakerBlade")
+        // Verify old unclassed entry is completely removed (only 2 entries total: 小明 + Lia)
+        XCTAssertEqual(try store.load().pendingHeirlooms.count, 2)
+
+        // Rename/reassign into existing student (小明) cleanly replaces collision without leaving duplicate
+        _ = try store.setHeirloom(
+            className: "三二班", studentName: "小明", itemID: "astralGreatbow", sourceFloor: 9,
+            catalog: catalog, replacingOldEntry: moved
+        )
+        let afterMove = try store.load().pendingHeirlooms
+        XCTAssertEqual(afterMove.count, 1)
+        XCTAssertEqual(afterMove.first?.studentName, "小明")
+        XCTAssertEqual(afterMove.first?.itemID, "astralGreatbow")
+        XCTAssertEqual(try store.bestRecord(className: "三二班")?.bestFloor, 6)
+
+        // Remove single heirloom leaves class record intact
+        XCTAssertTrue(try store.removeHeirloom(className: "三二班", studentName: "小明"))
+        XCTAssertFalse(try store.removeHeirloom(className: "三二班", studentName: "小明"))
+        XCTAssertTrue(try store.load().pendingHeirlooms.isEmpty)
+        XCTAssertEqual(try store.bestRecord(className: "三二班")?.bestFloor, 6)
+
+        // Remove class record clears only the record
+        XCTAssertTrue(try store.removeClassRecord(className: "三二班"))
+        XCTAssertFalse(try store.removeClassRecord(className: "三二班"))
+        XCTAssertNil(try store.bestRecord(className: "三二班"))
+    }
 }

@@ -72,6 +72,7 @@ struct MeadowTeacherDashboard:View {
                     }
                     Section("工具") {
                         Button{game.openGM()}label:{Label("GM 修改数值",systemImage:"wand.and.stars")}.disabled(!game.ready || game.busy || game.campaign==nil)
+                        Button{game.openHeirloomConsole()}label:{Label("继承装备管理",systemImage:"shield.lefthalf.filled")}.disabled(game.busy)
                         Button{game.openCharacterStudio()}label:{Label("人物形象",systemImage:"person.crop.circle.badge.plus")}.disabled(game.busy)
                         Button{decks=true}label:{Label("课件",systemImage:"rectangle.stack")}
                     }
@@ -137,6 +138,7 @@ struct MeadowTeacherDashboard:View {
                             Button{game.settings()}label:{Label("新地图",systemImage:"map.fill")}.buttonStyle(GlassIconButtonStyle(prominent:true))
                             Button{game.restore()}label:{Label("继续",systemImage:"arrow.clockwise.circle.fill")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openCharacterStudio()}label:{Label("形象",systemImage:"person.crop.circle.badge.plus")}.buttonStyle(GlassIconButtonStyle(tint:.white))
+                            Button{game.openHeirloomConsole()}label:{Label("传承",systemImage:"shield.lefthalf.filled")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openPixelCharacterLab()}label:{Label("像素人物",systemImage:"square.grid.3x3.square")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                         }.scaleEffect(1.3)
                     }

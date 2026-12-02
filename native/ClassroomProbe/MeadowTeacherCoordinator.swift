@@ -1065,6 +1065,13 @@ final class MeadowTeacherCoordinator:ObservableObject {
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1000,height:760)
         presenter.present(screen,animated:true)
     }
+    /// Standalone Trial Tower heirloom equipment manager (teacher window): view, assign, edit, and clear pending heirlooms.
+    func openHeirloomConsole(initialClass:String?=nil){
+        guard !busy,!modalOpen,let presenter=presentationHost else{return}
+        let screen=UIHostingController(rootView:TeacherHeirloomConsole(game:self,initialClassFilter:initialClass,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+        screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:980,height:760)
+        presenter.present(screen,animated:true)
+    }
     /// 像素人物测试（教师窗口）：用游戏内 Swift 烘焙器现场合成人物，换装后实时预览八个方向。
     func openPixelCharacterLab(){
         guard !busy,!modalOpen,let presenter=presentationHost else{return}

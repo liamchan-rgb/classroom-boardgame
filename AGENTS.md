@@ -1,3 +1,11 @@
+## 试炼传承装备独立管理接口与面板（2026-12-02，基于 `344a4cb`，未改版本号、未存档）
+
+响应用户要求「继承装备给我一个单独的管理接口，让我能看到并编辑每个人的继承物品」，在底层持久化与教师端分别落地独立管理入口，无需打开行程即可查看、分配、改名/跨班调整与移除每位学生的待领传承装备：
+- **底层 CRUD 接口**（`TowerProgressStore.swift`）：提取 `validatedEquipment` 共享校验，新增 `setHeirloom(className:studentName:itemID:sourceFloor:catalog:replacingOldEntry:at:)`（严格校验证件与 `kind == .equipment && slot != nil`，支持编辑时通过 `replacingOldEntry` 清理原条目并在目标槽位覆盖防重）、`removeHeirloom(className:studentName:)`（按班+人精确移除且保留班级最高纪录与其他人记录）与 `removeClassRecord(className:)`（清除班级最高层纪录）。
+- **独立管理面板**（`TeacherHeirloomConsole.swift`）：支持按班级筛选（全部 / 已存班级 / 当前行程班级 / 无班级）与搜索；「学生视图」按班级花名册与当前行程成员列出每位学生及其按规则匹配到的待领装备（含「来自无班级」回退提示）或「暂无继承装备」，支持一键「分配装备」「换装备」、完整编辑器（改班级/自定义班级、快速点选花名册姓名、改掉落层数与更换装备）与单人清除；同步展示「全部待领传承条目（原始存储）」与「试炼塔班级最高纪录」（带确认清除）；装备选择器支持按武器/护甲/饰品、全品质/传说/史诗/稀有/普通与套装/装备名搜索。
+- **入口与实时联动**（`MeadowTeacherCoordinator.swift`、`MeadowTeacherDashboard.swift`、`MeadowMapSettingsViewController.swift`）：接入顶栏「更多 → 工具 → 继承装备管理」、欢迎页（无行程时）「传承」快捷按钮、新地图页顶栏「更多 → 管理继承装备…」以及「带入上次试炼战利品」开关旁的「管理」按钮（弹窗关闭或每次保存/删除后即时调用 `refreshHeirloomBadges()` 刷新各行徽章与下方提示）；更新 `generate_xcode_project.py` 与 `ClassroomProbe.xcodeproj`（96 项 Swift 源码）。
+- **实测与未实测边界**：新增 `TrialTowerTests.testTowerProgressStoreManagementSetEditReassignAndDeleteHeirlooms`；`scripts/local-build.sh test` 全量通过（含 `validate_xcode_project.py`、`core-tests` 9/9 与含新单测在内的 `game-core-tests` 零失败），`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译产出 `artifacts/ClassroomProbe.app`。**未在运行中 App / iPad 实测**：`TeacherHeirloomConsole` 弹窗与新地图「管理」按钮的实际界面排版与点击交互尚未打开 App 目视点击验证。
+
 ## iPad 安装、全班题/闪卡停靠栏在 iPad 上可用、地图上复活掉队队友（2026-12-02，基于 `b4155c7`，未改版本号、未存档）
 
 - **装到 iPad**：用本机 Apple Development 证书（团队 `L4HPWD66M7`，自动签名）在命令行临时打开签名构建 Release（工程文件本身仍关闭签名），`xcrun devicectl device install app` 装到已配对的 iPad Air（5 代，`00008103-000338143AB8A01E`）；首次需在 iPad 上信任开发者。免费账号签名约 7 天后需重装。`xcrun devicectl device capture screenshot` 可截 iPad 屏幕。

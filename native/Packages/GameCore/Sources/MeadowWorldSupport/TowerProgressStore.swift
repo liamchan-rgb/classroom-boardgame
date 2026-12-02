@@ -115,9 +115,16 @@ public struct TowerProgressStore {
         return hits.count == 1 ? hits[0].name : nil
     }
 
+    private static func validatedEquipment(_ id: String, _ catalog: GameCatalog) throws -> ItemDefinition {
+        let item = try catalog.item(id)
+        guard item.kind == .equipment, item.slot != nil else {
+            throw GameError("试炼传承仅限纯装备（\(item.name) 不是装备）。")
+        }
+        return item
+    }
+
     private static func isEquipment(_ id: String, _ catalog: GameCatalog) -> Bool {
-        guard let def = try? catalog.item(id) else { return false }
-        return def.kind == .equipment && def.slot != nil
+        (try? validatedEquipment(id, catalog)) != nil
     }
 
     public func pendingHeirloom(className: String?, studentName: String, catalog: GameCatalog) throws -> HeirloomEntry? {
@@ -140,12 +147,7 @@ public struct TowerProgressStore {
         catalog: GameCatalog,
         at: Date = Date()
     ) throws -> Bool {
-        for pick in picks {
-            let item = try catalog.item(pick.itemID)
-            guard item.kind == .equipment, item.slot != nil else {
-                throw GameError("试炼传承仅限纯装备（\(item.name) 不是装备）。")
-            }
-        }
+        for pick in picks { _ = try Self.validatedEquipment(pick.itemID, catalog) }
         var data = try load()
         let cls = Self.normalizedClass(className)
         let classKey = Self.normalizedClassKey(cls)
@@ -215,5 +217,77 @@ public struct TowerProgressStore {
         }
         if changed { try save(data) }
         return redeemed
+    }
+
+    /// Creates or replaces a student's pending heirloom entry for `(className, studentName)` without altering
+    /// class tower records or any other student's entry.
+    /// When `replacingOldEntry` is given (e.g. renaming or reassigning class in an editor), that old slot is removed too.
+    @discardableResult
+    public func setHeirloom(
+        className: String?,
+        studentName: String,
+        itemID: String,
+        sourceFloor: Int = 0,
+        catalog: GameCatalog,
+        replacingOldEntry oldEntry: HeirloomEntry? = nil,
+        at: Date = Date()
+    ) throws -> HeirloomEntry {
+        let student = Self.normalizedStudent(studentName)
+        guard !student.isEmpty else {
+            throw GameError("请填写学生姓名。")
+        }
+        _ = try Self.validatedEquipment(itemID, catalog)
+        let cls = Self.normalizedClass(className)
+        let floor = max(0, sourceFloor)
+        var data = try load()
+        if let oldEntry {
+            let oldClass = Self.normalizedClass(oldEntry.className)
+            let oldStudent = Self.normalizedStudent(oldEntry.studentName)
+            data.pendingHeirlooms.removeAll {
+                Self.normalizedClass($0.className) == oldClass
+                    && Self.normalizedStudent($0.studentName) == oldStudent
+            }
+        }
+        data.pendingHeirlooms.removeAll {
+            Self.normalizedClass($0.className) == cls
+                && Self.normalizedStudent($0.studentName) == student
+        }
+        let entry = HeirloomEntry(
+            className: cls,
+            studentName: student,
+            itemID: itemID,
+            sourceFloor: floor,
+            earnedAt: at
+        )
+        data.pendingHeirlooms.append(entry)
+        try save(data)
+        return entry
+    }
+
+    /// Removes the pending heirloom entry matching `(className, studentName)`.
+    @discardableResult
+    public func removeHeirloom(className: String?, studentName: String) throws -> Bool {
+        let student = Self.normalizedStudent(studentName)
+        guard !student.isEmpty else { return false }
+        let cls = Self.normalizedClass(className)
+        var data = try load()
+        let before = data.pendingHeirlooms.count
+        data.pendingHeirlooms.removeAll {
+            Self.normalizedClass($0.className) == cls
+                && Self.normalizedStudent($0.studentName) == student
+        }
+        guard data.pendingHeirlooms.count != before else { return false }
+        try save(data)
+        return true
+    }
+
+    /// Removes the saved Trial Tower best floor record for `className` (or the unclassed record when `nil`/empty).
+    @discardableResult
+    public func removeClassRecord(className: String?) throws -> Bool {
+        var data = try load()
+        let key = Self.normalizedClassKey(className)
+        guard data.recordsByClass.removeValue(forKey: key) != nil else { return false }
+        try save(data)
+        return true
     }
 }

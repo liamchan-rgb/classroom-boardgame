@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import UniformTypeIdentifiers
 import MeadowBattleSupport
 import MeadowWorldSupport
@@ -73,6 +74,7 @@ final class MeadowMapSettingsViewController: UIViewController {
             var items:[UIMenuElement]=[
                 UIAction(title:"继续已保存行程",image:UIImage(systemName:"arrow.clockwise.circle")){[weak self] _ in self?.continueCampaign()},
                 UIAction(title:"历史结算",image:UIImage(systemName:"flag.checkered")){[weak self] _ in self?.showCompletedCampaigns()},
+                UIAction(title:"管理继承装备…",image:UIImage(systemName:"shield.lefthalf.filled")){[weak self] _ in self?.openHeirloomManager()},
                 UIAction(title:"职业说明",image:UIImage(systemName:"info.circle")){[weak self] _ in self?.showClassGuide()},
                 UIAction(title:"怪物动作检视",image:UIImage(systemName:"eye")){[weak self] _ in self?.showMonsterGallery()}]
             if self.classroomCampaignReady == nil {items.append(UIAction(title:"进入林地预览",image:UIImage(systemName:"tree"),attributes:self.result==nil ? .disabled:[]){[weak self] _ in self?.enter()})}
@@ -262,8 +264,20 @@ final class MeadowMapSettingsViewController: UIViewController {
         bringHeirloomsLabel.font = .systemFont(ofSize:13.5,weight:.semibold)
         bringHeirloomsLabel.textColor=MeadowPreviewPalette.ink
         bringHeirloomsLabel.numberOfLines=0
-        let heirloomRow=UIStackView(arrangedSubviews:[bringHeirloomsLabel,UIView(),bringHeirloomsSwitch])
-        heirloomRow.alignment = .center;heirloomRow.spacing=10
+        let manageHeirloomsButton=UIButton(type:.system)
+        var manageConfig=UIButton.Configuration.tinted()
+        manageConfig.title="管理"
+        manageConfig.image=UIImage(systemName:"slider.horizontal.3")
+        manageConfig.imagePadding=4
+        manageConfig.buttonSize = .mini
+        manageConfig.cornerStyle = .capsule
+        manageConfig.baseForegroundColor=MeadowPreviewPalette.primary
+        manageConfig.baseBackgroundColor=MeadowPreviewPalette.primary
+        manageHeirloomsButton.configuration=manageConfig
+        manageHeirloomsButton.setContentCompressionResistancePriority(.required,for:.horizontal)
+        manageHeirloomsButton.addTarget(self,action:#selector(openHeirloomManager),for:.touchUpInside)
+        let heirloomRow=UIStackView(arrangedSubviews:[bringHeirloomsLabel,UIView(),manageHeirloomsButton,bringHeirloomsSwitch])
+        heirloomRow.alignment = .center;heirloomRow.spacing=8
         partyCard.addArrangedSubview(heirloomRow)
         refreshPartySummary()
         // The question bank lives in the top bar ("题库"); a new trip starts with it (roadside finds become quizzes).
@@ -812,6 +826,18 @@ final class MeadowMapSettingsViewController: UIViewController {
             }
             menu.addAction(UIAlertAction(title:"取消",style:.cancel));menu.popoverPresentationController?.sourceView=preview;menu.popoverPresentationController?.sourceRect=preview.bounds;present(menu,animated:true)
         }catch{status.text="历史结算读取失败，原文件已保留："+error.localizedDescription}
+    }
+    @objc private func openHeirloomManager() {
+        view.endEditing(true)
+        let screen = UIHostingController(rootView: TeacherHeirloomConsole(
+            initialClassFilter: rosterName,
+            store: Self.towerStore,
+            onChanged: { [weak self] in self?.refreshHeirloomBadges() },
+            onClose: { [weak self] in self?.dismiss(animated: true) }
+        ))
+        screen.modalPresentationStyle = .formSheet
+        screen.preferredContentSize = CGSize(width: 980, height: 760)
+        present(screen, animated: true)
     }
     private func presentCampaign(_ session:MeadowCampaignSession) {
         if let classroomCampaignReady {classroomCampaignReady(session);dismiss(animated:true);return}
