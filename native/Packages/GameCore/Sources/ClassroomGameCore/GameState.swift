@@ -48,6 +48,8 @@ public struct GameUnit: Codable, Equatable, Identifiable {
     public var active: Bool
     public var appearance: PlayerAppearance? = nil
     public var defeatRewarded: Bool
+    /// GM: what this monster drops instead of its catalog drops (nil: the catalog's).
+    public var dropOverride: [DropDefinition]? = nil
     public var isAlive: Bool { health > 0 }
 }
 

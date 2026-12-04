@@ -49,4 +49,23 @@ extension Evaluation {
             events.append(GameEvent("teacherPlayerGrant",target:id,amount:coins,detail:"行动点+\(ap)，按个人上限封顶"))
         }
     }
+    mutating func setMonsterDrops(_ id:String,drops:[DropDefinition]?)throws {
+        var monster=try unit(id)
+        guard monster.kind == .monster else{throw GameError("只能调整怪物的掉落。")}
+        guard !monster.defeatRewarded else{throw GameError("这只怪物已经结算过掉落。")}
+        if let drops {
+            guard drops.count<=12 else{throw GameError("掉落最多12条。")}
+            for d in drops {
+                guard (0...100).contains(d.percent) else{throw GameError("掉落概率须为0—100%。")}
+                if let item=d.itemID {
+                    _=try catalog.item(item)
+                    guard (1...99).contains(d.count),d.coins==0 else{throw GameError("物品数量须为1—99。")}
+                } else {
+                    guard (1...9999).contains(d.coins) else{throw GameError("金币掉落须为1—9999。")}
+                }
+            }
+        }
+        monster.dropOverride=drops;state.units[id]=monster
+        events.append(GameEvent("teacherMonsterDrops",target:id,detail:drops == nil ? "恢复默认掉落":"\(drops!.count)条掉落"))
+    }
 }

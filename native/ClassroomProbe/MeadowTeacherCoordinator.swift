@@ -1031,6 +1031,12 @@ final class MeadowTeacherCoordinator:ObservableObject {
             let controller=GameViewController(campaign:session,classroomMode:true)
             controller.classroomPrivatePresenter=privatePresenter
             controller.classroomQuizRequest={[weak self] actor,node,index in self?.startQuiz(player:actor,index:index,node:node)}
+            controller.classroomMiniGameRequest={[weak self] kind in
+                guard let self else{return false}
+                let before=self.miniGame
+                self.startMiniGame(kind)
+                return self.miniGame != nil && self.miniGame !== before
+            }
             // Every trip (a new map each lesson) deals from the teacher's current course.
             try? session.useQuizCourse(QuizLibrary.shared.active,questions:QuizLibrary.shared.activeQuestions)
             controller.classroomMirrorEnabled=false

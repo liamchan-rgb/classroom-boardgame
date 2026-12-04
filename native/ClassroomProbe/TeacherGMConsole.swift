@@ -29,6 +29,11 @@ struct TeacherGMConsole:View {
                     ClassroomTextField(placeholder:"姓名",text:$name)
                     Text(notice).font(.callout).foregroundStyle(.secondary)
                 }.glassRow()
+                Section {
+                    NavigationLink { TeacherDropConsole(game:game) } label: {
+                        Label(game.campaign?.engine.state.battle != nil ? "调整当前战斗怪物的掉落":"调整怪物掉落",systemImage:"shippingbox.fill")
+                    }
+                }.glassRow()
                 resources
                 attributes
                 buffsAndSkills

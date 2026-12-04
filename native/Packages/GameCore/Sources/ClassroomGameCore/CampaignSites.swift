@@ -1,11 +1,14 @@
 import Foundation
 
 /// Fixed by map seed and node ID; independent of the battle RNG cursor.
-public enum CampaignSiteKind:String,Codable {case shop,satchel,spring}
+/// `arcade`: a mini-game spot (the app runs the game; the site only records that it was played).
+public enum CampaignSiteKind:String,Codable {case shop,satchel,spring,arcade}
 public struct CampaignSiteConfiguration:Codable,Equatable {
     public var kind:CampaignSiteKind
     public var buyPercent:Int,sellPercent:Int,gold:Int,healing:Int
-    public init(kind:CampaignSiteKind,buyPercent:Int=100,sellPercent:Int=100,gold:Int=5,healing:Int=4){self.kind=kind;self.buyPercent=buyPercent;self.sellPercent=sellPercent;self.gold=gold;self.healing=healing}
+    /// Mini-game spot: which game (the app's id), nil = the teacher picks on arrival.
+    public var game:String? = nil
+    public init(kind:CampaignSiteKind,buyPercent:Int=100,sellPercent:Int=100,gold:Int=5,healing:Int=4,game:String?=nil){self.kind=kind;self.buyPercent=buyPercent;self.sellPercent=sellPercent;self.gold=gold;self.healing=healing;self.game=game}
     public func validate()throws {
         guard (10...500).contains(buyPercent),(10...500).contains(sellPercent),(1...1000).contains(gold),(1...100).contains(healing) else{throw GameError("买卖比例范围10—500%，金币1—1000，恢复1—100。")}
     }
@@ -90,6 +93,7 @@ extension Evaluation {
         var amount=0
         if accept {
             if kind == .satchel {amount=config.gold;actor.coins=try checkedAdd(actor.coins,amount)}
+            else if kind == .arcade {}
             else {
                 // The spring restores every living teammate standing here to full health.
                 let team=actor.teamID

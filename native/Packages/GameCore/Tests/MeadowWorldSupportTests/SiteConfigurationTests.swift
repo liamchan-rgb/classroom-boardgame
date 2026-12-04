@@ -63,7 +63,9 @@ final class SiteConfigurationTests:XCTestCase {
     }
     func testOldDefaultOmittedConfigurationAndTravelEditGuard()throws {
         let s=try session(),before=s.snapshot
-        let bytes=try before.encoded();XCTAssertFalse(String(decoding:bytes,as:UTF8.self).contains("siteConfiguration"))
+        let bytes=try before.encoded()
+        // Only the mini-game spots a new trip sets up are stored; every other place still comes from the seed.
+        XCTAssertTrue(s.engine.state.map.nodes.allSatisfy{$0.siteConfiguration==nil || $0.siteConfiguration?.kind == .arcade})
         XCTAssertEqual(try MeadowCampaignSession(save:.decoded(bytes)).snapshot,before)
         let start=s.engine.state.units["p1"]!.nodeID,target=s.engine.state.map.neighbors(start)[0]
         // Editing waits only while the team is actually walking; stopped on the road it goes through.

@@ -66,7 +66,7 @@ public extension ClassroomGameBackend {
     }
     var canUndoTeacherAction:Bool {
         guard let command=campaign?.engine.history.last?.command else{return false}
-        switch command {case .editPlayer,.grantPlayerResources,.grantPlayerSupplies,.grantPlayerRewards:return true;default:return false}
+        switch command {case .editPlayer,.grantPlayerResources,.grantPlayerSupplies,.grantPlayerRewards,.setMonsterDrops:return true;default:return false}
     }
     func undoTeacherAction(role:ClassroomRole)throws {
         try Self.requireTeacher(role)

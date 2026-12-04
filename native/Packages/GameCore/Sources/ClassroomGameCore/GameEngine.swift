@@ -254,6 +254,7 @@ struct Evaluation {
         case .configureNodeReward(let id, let reward): try configureNodeReward(id, reward: reward)
         case .resetNodeReward(let id): try resetNodeReward(id)
         case .setDifficulty(let level): try setDifficulty(level)
+        case .setMonsterDrops(let id, let drops): try setMonsterDrops(id, drops: drops)
         case .campaignLottery(let actor, let tier): try campaignLottery(actor: actor, tier: tier)
         case .rewardLottery(let actor, let tier): try campaignLottery(actor: actor, tier: tier, free: true)
         case .customWheel(let actor, let wheel): try customWheel(actor: actor, wheel: wheel)
@@ -730,7 +731,7 @@ struct Evaluation {
                 for looter in looters {
                     try addScore(looter, amount: definition.score, source: definition.boss ? "bossKill" : "monsterKill", target: id)
                 }
-                for drop in definition.drops {
+                for drop in defeated.dropOverride ?? definition.drops {
                     if drop.itemID == nil {
                         let roll: Int? = drop.percent == 0 || drop.percent == 100 ? nil : try state.random.next(upperBound: 100)
                         let won = drop.percent == 100 || roll.map({ $0 <= drop.percent }) == true

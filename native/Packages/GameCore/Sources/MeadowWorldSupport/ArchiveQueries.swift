@@ -38,7 +38,7 @@ public enum MeadowHistoryCategory:String,CaseIterable {case all,combat,travel,re
         switch command {
         case .startCampaignDuel,.resetDuelLimits,.startBattle,.attack,.cast,.monsterStep,.endTurn,.joinMonster,.reorderQueue,.finishBattle,.rescue,.retreatAfterDefeat:return .combat
         case .campaignMove,.move,.interactCampaignNode,.resolveCampaignSite,.answerCampaignQuiz,.recordCampaignQuiz,.editQuizRecord,.removeQuizRecord,.refillCampaignMovement:return .travel
-        case .tradeCampaignSite,.campaignLottery,.rewardLottery,.customWheel,.editPlayer,.grantPlayerResources,.grantPlayerSupplies,.grantPlayerRewards,.givePlayerResource,.editResources,.useItem,.reward,.setHealth,.revive,.equip,.refillExploration:return .resources
+        case .tradeCampaignSite,.campaignLottery,.rewardLottery,.customWheel,.editPlayer,.grantPlayerResources,.grantPlayerSupplies,.grantPlayerRewards,.givePlayerResource,.editResources,.useItem,.reward,.setHealth,.revive,.equip,.refillExploration,.setMonsterDrops:return .resources
         case .configureTeams,.mergeTeams,.transferTeamResource,.teacherTransferTeamResource,.addHost,.playerEnter,.playerLeave,.changeTeam,.movePlayerToTeam,.removePlayer:return .team
         case .applyPlayerProfile:return .appearance
         case .configureCampaignSite,.configureNodeEncounter,.configureNodeReward,.resetNodeReward,.setDifficulty:return .configuration
@@ -60,7 +60,7 @@ public struct MeadowHistoryIndex:Identifiable,Equatable {
         case .endTurn(let actor,_):ids.insert(actor)
         case .recordCampaignQuiz(let r):ids.insert(r.attempt.player)
         case .campaignMove(let actors,_),.move(let actors,_),.interactCampaignNode(let actors),.refillCampaignMovement(let actors,_,_),.grantPlayerResources(let actors,_,_),.grantPlayerSupplies(let actors,_,_),.grantPlayerRewards(let actors,_,_,_),.reward(let actors,_):ids.formUnion(actors)
-        case .applyPlayerProfile(let id,_,_),.editPlayer(let id,_),.editResources(let id,_),.equip(let id,_,_),.setHealth(let id,_,_),.revive(let id),.changeTeam(let id,_),.movePlayerToTeam(let id,_),.removePlayer(let id):ids.insert(id)
+        case .applyPlayerProfile(let id,_,_),.editPlayer(let id,_),.editResources(let id,_),.equip(let id,_,_),.setHealth(let id,_,_),.revive(let id),.changeTeam(let id,_),.movePlayerToTeam(let id,_),.removePlayer(let id),.setMonsterDrops(let id,_):ids.insert(id)
         case .startBattle,.finishBattle:ids.formUnion(entry.before.battle?.queue ?? []);ids.formUnion(entry.after.battle?.queue ?? [])
         default:break
         }
@@ -111,6 +111,7 @@ public struct MeadowHistoryIndex:Identifiable,Equatable {
         case .reorderQueue:return "调整战斗队列"
         case .refillExploration:return "补充探索资源"
         case .setDifficulty(let level):return "难度改为"+level.title
+        case .setMonsterDrops(let id,let drops):return (drops == nil ? "恢复掉落 · ":"GM修改掉落 · ")+id
         case .retreatAfterDefeat:return "全队倒地，撤回地图"
         case .answerCampaignQuiz(_,let correct,_):return correct ? "答题正确":"答题未答对"
         case .recordCampaignQuiz(let r):return "答题 · \(r.attempt.playerName) · \(r.attempt.rightCount)/\(r.attempt.correct.count)"

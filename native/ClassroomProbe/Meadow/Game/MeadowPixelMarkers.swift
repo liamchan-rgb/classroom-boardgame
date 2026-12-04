@@ -4,13 +4,13 @@ import UIKit
 /// Pixel-art badges that float and turn above map nodes (in place of the old Chinese-character markers).
 /// Each icon is a 12×12 pixel grid drawn at an integer scale with nearest filtering, so it stays crisp.
 enum MeadowPixelMarker: String {
-    case combat, boss, reward, empty, shop, spring, event, quiz, done, camp, unknown
+    case combat, boss, reward, empty, shop, spring, event, quiz, arcade, done, camp, unknown
 
     /// From the marker text the map already computes ("战" "首" "奖" "空" "商" "泉" "事" "题" "✓").
     init(symbol: String) {
         switch symbol {
         case "战": self = .combat; case "首": self = .boss; case "奖": self = .reward; case "空": self = .empty
-        case "商": self = .shop; case "泉": self = .spring; case "事": self = .event; case "题": self = .quiz; case "✓": self = .done
+        case "商": self = .shop; case "泉": self = .spring; case "事": self = .event; case "题": self = .quiz; case "戏": self = .arcade; case "✓": self = .done
         default: self = .unknown
         }
     }
@@ -57,6 +57,9 @@ enum MeadowPixelMarker: String {
         case .quiz: return [     // question bubble
             "..kkkkkkkk..", ".kppppppppk.", "kpppwwwwpppk", "kppwkppkwppk", "kpppppkwwppk", "kppppkwwpppk",
             "kppppkwkpppk", "kpppppppPppk", ".kPppkwkPPk.", "..kkk.kkkk..", "...kk.......", "............"]
+        case .arcade: return [   // game pad
+            "............", "............", "..kkkkkkkk..", ".kppppppppk.", "kpwppppprppk", "kwwwppprprpk",
+            "kpwppppprppk", "kppppppppppk", "kpPPkkkkPPpk", ".kkk....kkk.", "............", "............"]
         case .done: return [     // check mark
             "............", "..........kk", ".........kgk", "........kggk", "kk.....kggk.", "kgk...kggk..",
             "kggk.kggk...", ".kggkggk....", "..kgggGk....", "...kGGk.....", "....kk......", "............"]

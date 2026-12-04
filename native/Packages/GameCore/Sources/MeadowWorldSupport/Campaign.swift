@@ -454,6 +454,10 @@ public final class MeadowCampaignSession {
         for (id,coins) in provisions.startingCoins{units[id]?.coins=coins}
         var map=layout.map
         for i in map.nodes.indices {if let reward=provisions.rewards[map.nodes[i].id]{map.nodes[i].reward=reward}}
+        // New trips: some empty places become mini-game spots (older trips keep their seeded sites).
+        for id in CampaignSiteRules.arcadeNodes(map:map) {
+            if let i=map.nodes.firstIndex(where:{$0.id==id}) {map.nodes[i].siteConfiguration=CampaignSiteConfiguration(kind:.arcade)}
+        }
         var state=GameState(units:units,teams:zip(teamIDs,teamNames).map{GameTeam(id:$0.0,name:$0.1)},map:map,random:RandomState(seed:layout.configuration.seed ^ 0x43414d504149474e))
         state.pauseReasons=[];state.difficulty=difficulty == .normal ? nil:difficulty
         var save=MeadowCampaignSave(layout:layout,archive:GameArchive(catalog:catalog,state:state,history:[]),appearanceID:appearanceID)

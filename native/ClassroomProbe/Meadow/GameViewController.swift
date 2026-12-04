@@ -102,6 +102,8 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
     private var profileLooksBaked=Set<String>()
     /// Classroom: quiz spots hand the question to the teacher console (shown over everything, like the timer).
     var classroomQuizRequest:((String,Int,Int)->Void)?
+    /// Classroom: a mini-game spot was entered; the coordinator starts that game (false: it could not).
+    var classroomMiniGameRequest:((MiniGameModel.Kind)->Bool)?
     /// "更多 › 地图 60 帧" changed.
     func classroomApplyFrameRate(){if !battlePreviewActive {groundView?.preferredFramesPerSecond=MeadowFrameRate.map}}
     func classroomShowGains(title:String,subtitle:String?,since before:GameState){showGains(title:title,subtitle:subtitle,since:before)}
@@ -1188,6 +1190,8 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
             }
             let waiting=campaign.quizWaiting(node:node.id,team:unit.teamID).map(\.shortName)
             showCampaignMessage(waiting.isEmpty ? "这里的题都答完了。":"\(unit.shortName) 已经答过，请选择 \(waiting.joined(separator:"、")) 答题。")
+        }else if kind == .arcade {
+            showArcade(actor:actor,node:node)
         }else {
             let title=kind == .satchel ? "路边失物":"林间清泉"
             let config=CampaignSiteRules.configuration(node:node,seed:campaign.engine.state.map.seed)!
@@ -1278,6 +1282,26 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         case .start,.empty:chooseSiteConfiguration(node:node)
         }
     }
+    /// A mini-game spot: the configured game, or the teacher picks one; starting it marks the spot as played.
+    private func showArcade(actor:String,node:MapNode) {
+        guard let campaign else{return}
+        let config=CampaignSiteRules.configuration(node:node,seed:campaign.engine.state.map.seed)
+        let fixed=config?.game.flatMap(MiniGameModel.Kind.init(rawValue:))
+        let alert=UIAlertController(title:"🎮 小游戏点 · "+node.name,message:fixed.map{"进入「\($0.title)」？"} ?? "选一个小游戏开始（玩过后这里就算完成）。",preferredStyle:.alert)
+        let start={[weak self] (kind:MiniGameModel.Kind) in
+            guard let self,let campaign=self.campaign else{return}
+            guard self.classroomMiniGameRequest?(kind) ?? false else{return}
+            do{try campaign.resolveSite(actor:actor,accept:true);self.scene.refreshCampaign();self.refreshCampaignStatus()}
+            catch{self.showCampaignMessage(error.localizedDescription)}
+        }
+        for kind in fixed.map({[$0]}) ?? MiniGameModel.Kind.allCases {
+            alert.addAction(UIAlertAction(title:fixed == nil ? kind.title:"开始",style:.default){_ in start(kind)})
+        }
+        if fixed != nil {alert.addAction(UIAlertAction(title:"随机一个",style:.default){_ in start(MiniGameModel.Kind.allCases.randomElement()!)})}
+        else {alert.addAction(UIAlertAction(title:"🎲 随机",style:.default){_ in start(MiniGameModel.Kind.allCases.randomElement()!)})}
+        alert.addAction(UIAlertAction(title:"稍后",style:.cancel))
+        presentSiteScreen(alert)
+    }
     private func chooseSiteConfiguration(node:MapNode) {
         guard let campaign else{return}
         guard node.siteResolved != true else {
@@ -1286,6 +1310,9 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
             alert.addAction(UIAlertAction(title:"关闭",style:.cancel));presentSiteScreen(alert);return
         }
         let menu=UIAlertController(title:"编辑地点服务 · #\(node.id)",message:"只改本地点；不移动建筑，不改变金币、生命或库存。已处理事件不能编辑。营地保留商店。",preferredStyle:.actionSheet)
+        if node.kind != .start {
+            menu.addAction(UIAlertAction(title:"小游戏点",style:.default){[weak self] _ in self?.chooseArcadeGame(node:node.id)})
+        }
         for (kind,name) in [(CampaignSiteKind.shop,"商店"),(.satchel,"失物"),(.spring,"清泉")] where node.kind != .start || kind == .shop {
             menu.addAction(UIAlertAction(title:name,style:.default){[weak self] _ in
                 var c=CampaignSiteRules.configuration(node:node,seed:campaign.engine.state.map.seed) ?? .init(kind:kind);c.kind=kind
@@ -1294,8 +1321,16 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         }
         menu.addAction(UIAlertAction(title:"取消",style:.cancel));menu.popoverPresentationController?.sourceView=campaignEdit;menu.popoverPresentationController?.sourceRect=campaignEdit.bounds;presentSiteScreen(menu)
     }
+    private func chooseArcadeGame(node:Int) {
+        let menu=UIAlertController(title:"小游戏点 · #\(node)",message:"到这里时开哪个小游戏？",preferredStyle:.actionSheet)
+        menu.addAction(UIAlertAction(title:"到时再选",style:.default){[weak self] _ in self?.saveSiteConfiguration(node:node,draft:.init(kind:.arcade))})
+        for kind in MiniGameModel.Kind.allCases {
+            menu.addAction(UIAlertAction(title:kind.title,style:.default){[weak self] _ in self?.saveSiteConfiguration(node:node,draft:.init(kind:.arcade,game:kind.rawValue))})
+        }
+        menu.addAction(UIAlertAction(title:"取消",style:.cancel));menu.popoverPresentationController?.sourceView=campaignEdit;menu.popoverPresentationController?.sourceRect=campaignEdit.bounds;presentSiteScreen(menu)
+    }
     private func editSiteConfiguration(node:Int,draft:CampaignSiteConfiguration) {
-        let title:[CampaignSiteKind:String]=[.shop:"商店",.satchel:"失物",.spring:"清泉"]
+        let title:[CampaignSiteKind:String]=[.shop:"商店",.satchel:"失物",.spring:"清泉",.arcade:"小游戏点"]
         let alert=UIAlertController(title:"\(title[draft.kind]!)参数 · #\(node)",message:"依次为买价%、卖价%、失物金币、清泉恢复。100%=原目录价格。比例10—500%，金币1—1000、恢复1—100。未启用类型的参数暂存；卖价不得高于买价。保存不重置事件、不发奖。",preferredStyle:.alert)
         for (name,value) in zip(["买价比例 %","卖价比例 %","失物金币","清泉恢复"],[draft.buyPercent,draft.sellPercent,draft.gold,draft.healing]) {
             alert.addTextField{f in f.placeholder=name;f.accessibilityLabel=name;f.text=String(value);f.keyboardType = .numberPad;f.borderStyle = .roundedRect
@@ -1425,7 +1460,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         campaignItems.isEnabled = !busy;campaignEdit.isEnabled = !busy
         let actor=scene.selectedCampaignPlayerID,node=state.map.nodes.first{$0.id==state.units[actor]?.nodeID}
         let eventAvailable=campaign.siteAvailable(actor:actor) || (node.map{n in n.kind == .reward ? !n.rewardCompleted:((n.kind == .combat || n.kind == .boss) && state.units.values.contains{$0.kind == .monster && $0.nodeID==n.id && $0.isAlive})} ?? false)
-        campaignBattle.configuration?.title=state.battle != nil ? "继续战斗":(eventAvailable ? (campaign.siteAvailable(actor:actor) ? (campaign.siteKind(node:node!.id) == .shop ? "进入商店":"处理事件"):"交互地点"):"暂无事件")
+        campaignBattle.configuration?.title=state.battle != nil ? "继续战斗":(eventAvailable ? (campaign.siteAvailable(actor:actor) ? (campaign.siteKind(node:node!.id) == .shop ? "进入商店":campaign.siteKind(node:node!.id) == .arcade ? "开始小游戏":"处理事件"):"交互地点"):"暂无事件")
         campaignBattle.isHidden=battlePreviewActive;campaignBattle.isEnabled = !campaign.isCompleted && (state.battle != nil || (!busy && eventAvailable))
         campaignMovement.show("移动",value:MeadowMovementRules.steps(campaign.movementRemaining),maximum:max(1,MeadowMovementRules.steps(campaign.movementCapacity)),color:.systemYellow)
         campaignHUD.isHidden=classroomMode || battlePreviewActive

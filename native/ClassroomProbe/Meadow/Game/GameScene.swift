@@ -20,7 +20,7 @@ final class GameScene: SKScene {
         guard let id,let campaign,let kind=campaign.siteKind(node:id) else{return nil}
         if campaign.engine.state.map.nodes.first(where:{$0.id==id})?.siteResolved==true{return "✓"}
         if kind == .satchel,campaign.quizQuestion(node:id) != nil {return "题"}
-        return kind == .shop ? "商":kind == .spring ? "泉":"事"
+        return kind == .shop ? "商":kind == .spring ? "泉":kind == .arcade ? "戏":"事"
     }
     /// The person's own name when the teacher gave one, else the seat (P1, P2 ...).
     private func mapName(_ index:Int)->String {

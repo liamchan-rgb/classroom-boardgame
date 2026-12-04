@@ -172,6 +172,9 @@ public struct DropDefinition: Codable, Equatable {
     public var coins: Int
     public var count: Int
     public var percent: Int
+    public init(itemID: String?, coins: Int = 0, count: Int = 1, percent: Int) {
+        self.itemID = itemID; self.coins = coins; self.count = count; self.percent = percent
+    }
 }
 
 public enum EnemyStrategy: String, Codable { case nearest, lowestHealthRatio, random }
