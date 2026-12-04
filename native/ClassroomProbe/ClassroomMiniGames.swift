@@ -16,7 +16,7 @@ import MeadowBattleSupport
 
 @MainActor final class MiniGameModel: ObservableObject {
     enum Kind: String, CaseIterable, Identifiable {
-        case boss, camp, race, memory, arena, tower
+        case boss, camp, race, memory, arena, tower, brawl
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -26,6 +26,7 @@ import MeadowBattleSupport
             case .memory: "翻牌寻宝"
             case .arena: "擂台王"
             case .tower: "无尽试炼塔"
+            case .brawl: "怪物大乱斗"
             }
         }
         var icon: String {
@@ -36,6 +37,7 @@ import MeadowBattleSupport
             case .memory: "square.grid.3x3.fill"
             case .arena: "crown.fill"
             case .tower: "flame.circle.fill"
+            case .brawl: "burst.fill"
             }
         }
         var rule: String {
@@ -46,6 +48,7 @@ import MeadowBattleSupport
             case .memory: "轮流翻两张牌，英文和中文配对后大声读出来，读对拿走宝箱（金币和行动）并再翻一次，获胜转转盘！"
             case .arena: "擂主与挑战者同答一题：挑战者独对或答对★★★即登台；每赢一场得金币和行动，连胜3场转转盘！"
             case .tower: "限时冲层！全班答对直接按真装备/职业技能/套装大招齐射（基础AP≥4可连击，错题雪耻×2！），答对不到一半怪反击，第1/3/5/7/9+层掉纯装备带去下局！"
+            case .brawl: "给每人填 0–500 的数值，数值越大匹配越强的怪物；全员同场混战，击退出界、道具、陨石都可能翻盘，按存活名次掉落对应档次的奖品！"
             }
         }
     }
@@ -102,6 +105,8 @@ import MeadowBattleSupport
     @Published var hoveredMemoryCard: Int?
     @Published var memoryFX: MemoryFXEvent?
     @Published var arena: ArenaKing?
+    /// 怪物大乱斗: the values, matched monsters and the fight being played back.
+    @Published var brawl: BrawlRun?
     /// Bumped each time a round is applied (the TV animates on it).
     @Published var beat = 0
     /// The line under the board: what just happened.
@@ -111,7 +116,7 @@ import MeadowBattleSupport
     @Published var prizeSpins: [String] = []
     /// Game rewards (besides the questions' own): a success pays its difficulty (coins + a movement step), a win
     /// opens the prize wheel, a fallen boss leaves epic gear. Handled by the coordinator.
-    enum Payout { case pay(ids: [String], level: Int, why: String), wheel(ids: [String], why: String), bossLoot }
+    enum Payout { case pay(ids: [String], level: Int, why: String), wheel(ids: [String], why: String), bossLoot, brawlPrizes }
     var onPayout: ((Payout) -> Void)?
     /// Difficulty of each memory pair, by its English side (lowercased).
     private var memoryLevels: [String: Int] = [:]
@@ -235,6 +240,14 @@ import MeadowBattleSupport
             self.tower = built
             self.towerDisplayFloor = built?.floor ?? 1
             startTowerTimer()
+        case .brawl:
+            let run = BrawlRun(students: ordered.map { ($0.id, $0.shortName, MonsterBrawl.clampPower($0.score)) }, catalog: self.catalog, seed: seed)
+            run.onDone = { [weak self] in
+                guard let self else { return }
+                self.payout(.brawlPrizes)
+                self.objectWillChange.send()
+            }
+            brawl = run
         }
     }
 
@@ -394,6 +407,7 @@ import MeadowBattleSupport
         case .memory: memory?.finished == true
         case .arena: false
         case .tower: tower?.finished == true
+        case .brawl: brawl?.done == true
         }
     }
     /// The students who get the winners' bonus.
@@ -412,6 +426,9 @@ import MeadowBattleSupport
             return top > 0 ? students.map(\.id).filter { a.wins[$0] == top } : []
         case .tower:
             return towerLocked ? students.map(\.id) : []
+        case .brawl:
+            guard let b = brawl, b.done, let first = b.rankingIDs.first else { return [] }
+            return [first]
         }
     }
     /// Who answers the next question (turn games), for the teacher's bar.
@@ -429,7 +446,7 @@ import MeadowBattleSupport
 
     /// A question was answered: applied once the answer card is gone (or straight away when none shows).
     func queue(_ round: MiniGameRound, quiz token: Int?, revenges: Set<String> = [], fallback: Double = 3.2) {
-        guard !finished, kind != .memory else { return }
+        guard !finished, kind != .memory, kind != .brawl else { return }
         if let p = pending { pending = nil; hasPendingRound = false; apply(p.round, revenges: p.revenges) }
         if token == nil { apply(round, revenges: revenges); return }
         pendingID += 1
@@ -526,7 +543,7 @@ import MeadowBattleSupport
                     if t.lastCounterTriggered { parts.append("答对不到一半，怪物反击！") }
                 }
                 banner = parts.isEmpty ? "守住阵线，继续下一题！" : parts.joined(separator: " · ")
-            case .memory: return
+            case .memory, .brawl: return
             }
             beat += 1
         }
@@ -636,10 +653,11 @@ extension MeadowTeacherCoordinator {
         guard let c = campaign else { message = "先打开一个行程（学生名单）再玩小游戏。"; revision += 1; return }
         let students = c.engine.state.players.filter { !$0.host }
         if kind == .arena, students.count < 2 { message = "擂台王至少要两名学生。"; revision += 1; return }
+        if kind == .brawl, students.count < 2 { message = "怪物大乱斗至少要两名学生。"; revision += 1; return }
         if kind == .memory, MemoryMatch.candidates(c.quizBank, among: c.courseIndices).count < 2 {
             message = "翻牌寻宝需要当前课程至少 2 张★/★★单词闪卡。"; revision += 1; return
         }
-        if kind != .memory, c.courseIndices.isEmpty { message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return }
+        if kind != .memory, kind != .brawl, c.courseIndices.isEmpty { message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return }
         settleTowerIfNeeded()
         if quizActive { abortQuiz() }
         miniGame?.stopTowerTimer()
@@ -674,12 +692,13 @@ extension MeadowTeacherCoordinator {
             self.handleMiniGamePayout(p, model: model)
         }
         withAnimation(.easeOut(duration: 0.3)) { miniGame = model }
-        message = "\(kind.title)开始：" + (kind == .memory ? "直接点击舞台上的卡牌即可翻开，顶部可自定义卡牌张数" : "点“出题”或按 ⇧Q 出全班题")
+        message = "\(kind.title)开始：" + (kind == .memory ? "直接点击舞台上的卡牌即可翻开，顶部可自定义卡牌张数" : kind == .brawl ? "在下方填每人 0–500 的数值，再点“开战”" : "点“出题”或按 ⇧Q 出全班题")
         revision += 1
     }
     func endMiniGame() {
         let settled = settleTowerIfNeeded()
         miniGame?.stopTowerTimer()
+        miniGame?.brawl?.stop()
         if var p = skippedPrompt, p.pendingMiniGame != nil {
             p.pendingMiniGame = nil
             skippedPrompt = p
@@ -739,7 +758,7 @@ extension MeadowTeacherCoordinator {
     }
     /// The answers just sent to a question (class or one student) go to the game on screen.
     func feedMiniGame(question index: Int, answers: [MiniGameAnswer], singleStudent: Bool = false) {
-        guard let g = miniGame, g.kind != .memory, !g.finished, let c = campaign, c.quizBank.indices.contains(index) else { return }
+        guard let g = miniGame, g.kind != .memory, g.kind != .brawl, !g.finished, let c = campaign, c.quizBank.indices.contains(index) else { return }
         if singleStudent, let only = answers.first {
             if g.kind == .race, let side = g.race?.current, !side.members.contains(only.player) {
                 message = "答题赛跑当前轮到 \(g.answering ?? side.name)，\(g.name(only.player)) 的个人作答不计入本轮。"
@@ -757,7 +776,7 @@ extension MeadowTeacherCoordinator {
     }
     /// The question for the next turn: the class question (its panel picks who answered).
     func miniGameAsk() {
-        guard let g = miniGame, g.kind != .memory, !g.finished else { return }
+        guard let g = miniGame, g.kind != .memory, g.kind != .brawl, !g.finished else { return }
         if quiz?.mode == .classwide, quiz?.attempt != nil { quiz = nil }
         openClassQuiz()
     }
@@ -788,7 +807,29 @@ extension MeadowTeacherCoordinator {
             openMiniGameWheel(ids, model: model, delay: model.finished ? 2.6 : 1.6)
         case .bossLoot:
             grantBossLoot(model)
+        case .brawlPrizes:
+            grantBrawlPrizes(model)
         }
+    }
+    /// The brawl is over: each student gets their placing's prize (a piece of equipment in the pack) and coins, as one
+    /// GM step each (undoable).
+    func grantBrawlPrizes(_ model: MiniGameModel) {
+        guard !model.rewarded, let run = model.brawl, run.done, let c = campaign else { return }
+        var lines: [String] = []
+        for (i, id) in run.rankingIDs.enumerated() {
+            guard let unit = c.engine.state.units[id] else { continue }
+            var edit = TeacherPlayerEdit(unit: unit)
+            if let item = run.prizes[id] { edit.inventory[item, default: 0] += 1 }
+            edit.coins += MonsterBrawl.prizeCoins(rank: i + 1)
+            do {
+                try backend.editPlayer(id, value: edit, role: .teacher)
+                lines.append("第\(i + 1) \(model.name(id)) \(run.prizes[id].flatMap { try? c.engine.catalog.item($0).name } ?? "")")
+            } catch { message = "奖品没发出：" + error.localizedDescription }
+        }
+        model.rewarded = true
+        renderer?.classroomRefresh()
+        message = "大乱斗奖品已放进行囊：" + lines.joined(separator: "、")
+        revision += 1
     }
     /// The winners' prize: the shop's prize wheel, opened on the first winner who still has a free spin. The teacher
     /// picks the tier (铜 / 银 / 金 / 星穹); each owed spin is free, the member bar switches to the other winners.
@@ -900,6 +941,8 @@ private struct MiniGameBarContent: View {
                             Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
                                 .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
                         }
+                    } else if model.kind == .brawl {
+                        Label("奖品已放进行囊", systemImage: "gift.fill").font(.subheadline.bold()).foregroundStyle(.orange)
                     } else {
                         Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
@@ -912,7 +955,10 @@ private struct MiniGameBarContent: View {
                 if model.kind == .tower && !model.finished {
                     TrialTowerBarControls(game: game, model: model)
                 }
-                if model.kind != .memory && !model.finished {
+                if let run = model.brawl, !model.finished {
+                    BrawlBarControls(game: game, model: model, run: run)
+                }
+                if model.kind != .memory && model.kind != .brawl && !model.finished {
                     if game.skippedPrompt?.pendingMiniGame != nil {
                         Label("请先在右侧确认未选学生", systemImage: "exclamationmark.circle.fill")
                             .font(.caption.bold())
@@ -928,6 +974,7 @@ private struct MiniGameBarContent: View {
                 }
                 Button { game.endMiniGame() } label: { Label("结束", systemImage: "xmark.circle") }.buttonStyle(GlassIconButtonStyle(tint: .red))
             }
+            if let run = model.brawl, !run.started { BrawlPowerRow(model: model, run: run) }
         }
         .padding(.horizontal, 12).padding(.vertical, 8).glassPanel(radius: 18, padding: 0)
     }
@@ -986,6 +1033,8 @@ private struct MiniGameBarContent: View {
                     Text("第 \(t.floor) 层 · 剩 \(String(format: "%d:%02d", t.remainingSeconds / 60, t.remainingSeconds % 60)) · 怪血 \(t.currentMonsterHPPercent)% / 攻 \(t.currentMonsterDamageBonus >= 0 ? "+" : "")\(t.currentMonsterDamageBonus)")
                 }
             }
+        case .brawl:
+            if let b = model.brawl { BrawlStatus(run: b) }
         case .memory:
             if let m = model.memory {
                 Text(m.finished ? "全部找到" : "轮到 \(m.current.map { model.name($0.id) } ?? "") · " + (m.phase == .judging ? "读对了吗？" : m.phase == .mismatch ? "没配上" : "直接点击舞台卡牌翻开"))
@@ -1244,7 +1293,7 @@ private enum HD2DSceneCache {
             case .camp: return "MiniGameSceneCamp"
             case .race: return "MiniGameSceneRace"
             case .memory: return "MiniGameSceneMemory"
-            case .arena: return "MiniGameSceneArena"
+            case .arena, .brawl: return "MiniGameSceneArena"
             }
         }()
         let biomeTag = (kind == .tower ? towerBiome?.rawValue : nil) ?? "default"
@@ -1600,7 +1649,7 @@ private struct HD2DAtmosphereOverlay: View {
                                 let a = 0.055 + 0.03 * sin(t * 1.1 + Double(i) * 1.9)
                                 g.fill(Path(ellipseIn: CGRect(x: sx - sr, y: sy - sr * 0.6, width: sr * 2, height: sr * 1.2)), with: .color(Color(red: 1.0, green: 0.92, blue: 0.62).opacity(a)))
                             }
-                        case .camp, .race, .arena:
+                        case .camp, .race, .arena, .brawl:
                             drawDriftingPetals(g: &g, t: t, unit: unit, count: kind == .race ? 24 : 18, festive: kind == .race, warmDusk: false)
                         }
                     }
@@ -2418,6 +2467,7 @@ private struct MiniGameWorldLayer: View {
         case .memory: MemoryStage(model: model, unit: unit)
         case .arena: ArenaStage(model: model, unit: unit)
         case .tower: TrialTowerStage(model: model, unit: unit)
+        case .brawl: if let run = model.brawl { BrawlStage(model: model, run: run, unit: unit) }
         }
     }
 }
@@ -2437,7 +2487,7 @@ private struct MiniGameChromeLayer: View {
                 }
                 Spacer()
             }
-            if model.finished && model.kind != .tower { MiniGameFinale(model: model, unit: unit) }
+            if model.finished && model.kind != .tower && model.kind != .brawl { MiniGameFinale(model: model, unit: unit) }
         }
     }
 
