@@ -596,6 +596,8 @@ public final class MeadowCampaignSession {
         next.movement?.remaining=amount
         try writer.write(next)
     }
+    /// How far (map units; the map is 1280 wide) from a place a tap or road point still means "go to that place".
+    public static let nodeSnapRadius=60.0
     func plannedTravel(node:Int?,point:MeadowWorldPoint?,actor:String,requireMovement:Bool=true)throws->(MeadowCampaignTravel,Double) {
         try requireOpenCampaign()
         guard engine.state.battle==nil,engine.state.phase == .exploration,let unit=engine.state.units[actor],unit.isAlive else{throw GameError("请先结束战斗并选择存活成员。")}
@@ -603,7 +605,12 @@ public final class MeadowCampaignSession {
         let actors=travel?.actors ?? engine.state.players.filter{$0.isAlive && $0.nodeID==unit.nodeID && $0.teamID==unit.teamID}.map(\.id)
         guard actors.contains(actor) else{throw GameError("请选择当前同行成员。")}
         var goals=[(Int,Int?,Double)]()
-        if let node {goals=[(node,nil,0)]}
+        // A point close to a place counts as that place (so its event is offered on arrival), not a spot on the road beside it.
+        // Not the place the team stands on or just left: a tap there means stopping on the road a little way out.
+        let here=travel.map{$0.path[$0.leg]} ?? unit.nodeID
+        let snapped=point.flatMap{p in snapshot.layout.map.nodes.filter{$0.id != here}.map{($0.id,hypot($0.x*1280-p.x,$0.y*snapshot.layout.coordinateHeight-p.y))}
+            .filter{$0.1<=Self.nodeSnapRadius}.min{$0.1<$1.1}?.0}
+        if let node=node ?? snapped {goals=[(node,nil,0)]}
         else if let point {
             var best:(Int,Int,Double,Double)?,error=Double.infinity
             for road in snapshot.layout.roads {
