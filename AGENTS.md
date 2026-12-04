@@ -1,3 +1,17 @@
+## 怪物大乱斗场景、专属美术资源与战斗/崩塌动效全面升级（2026-12-04，基于 `85f1a86`，未改版本号、未存档）
+
+响应用户要求「优化怪物大乱斗的场景和动效，添加必要的美术资源」，在不改动模拟规则的前提下为大乱斗补齐专属 HD-2D 美术资源并重做舞台渲染与战斗动效：
+- **新增 10 组专属 HD-2D 像素美术资源**（`Assets.xcassets/MiniGameSceneBrawl.imageset`、`MiniGameBrawlPlatform.imageset`、`MiniGameBrawlItem{Power,Shield,Heal,Giant,Haste,Bomb}.imageset`、`MiniGameBrawlMeteor.imageset`、`MiniGameBrawlCrater.imageset`，零触碰 837 项锁定原文件）：
+  - **专属天空浮岛古斗技场背景**（`MiniGameSceneBrawl` + `ClassroomMiniGames.swift`）：替换原复用的草地木栅栏擂台，改为暮光丁达尔光束、远景悬崖古斗兽场战旗、左右石柱双火盆（接入 `HD2DAtmosphereOverlay` 实时跳动火苗与上升火山余烬）与中央大面积熔岩云海深渊。
+  - **悬浮古石鎏金擂台**（`MiniGameBrawlPlatform`）：替代原先的纯色渐变椭圆，与模拟椭圆 `(640, 470, rx:450, ry:196)` 像素级对齐，自带微微悬浮呼吸与底部悬崖石壁；场地缩圈崩塌时用按实时 `ring` 缩放的真像素石崖托底 + 未缩放石板裁切，配灼热熔岩裂口边缘、深渊上升余烬与不断剥落坠落的翻滚石块。
+  - **6 种道具 + 火陨石 + 持久焦裂陨石坑**：用 6 张独立像素道具精灵（力量蘑菇、奥术晶盾、回复药草瓶、泰坦紫金冠、疾风羽翼、黑铁引信炸弹）替代 SF Symbols 色球，配弹性弹出、地面光环信标与环绕星点；陨石改用 48° 斜坠炽焰陨石精灵 + 同角度火尾余烬 + 旋转红金准星与地面渐暗阴影，陨石与炸弹落地后在石台上留下冷却渐淡的熔岩焦痕坑（`MiniGameBrawlCrater`）。
+- **战斗与出界动效及 HUD 统一升级**（`MonsterBrawlViews.swift`）：
+  - 加入确定性事件驱动镜头震屏（暴击/炸弹/陨石/出界/开始崩塌）；攻击前扑+受击弹性挤压闪白；按实时位移速度生成冲刺/击退扬尘与疾风青色残影光带；护盾改用真实 `MeadowPixelFX` `shieldIdle` 前后双层像素护盾，力量/巨大化/疾风各配专属火焰余烬、紫金泰坦光环与旋风弧；拾取道具/闪避/暴击/格挡/炸弹/陨石分别接入对应像素特效（`fire_ring_nova`、`shieldForm`、`nature_healing_bloom_24`、`impacts_ground_slam_57`、`wind_dash_step`、`impacts_shield_block`、`bomb_firework_blast`+`bomb_star_smoke`、`explosions_plasma_blast`）；击退出界新增大乱斗风格斜向金白光束爆发与抛物线翻滚星尾。
+  - 统一 `BrawlHUD` 视觉：暗木鎏金框体存活名单（带实时小血条）、战斗倒计时光晕弹跳，以及配 `MiniGameCrown` 王冠与羊皮纸鎏金边框的「怪物大乱斗 · 战果榜」。
+- **实测与未实测边界**：
+  - `scripts/local-build.sh test` 全量通过（工程配置与 837 项锁定原文件校验、工具单测、`ProbeCore` 9/9、`GameCore` 73/73 零失败）；`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译产出 `artifacts/ClassroomProbe.app`，`xcrun assetutil --info` 确认 10/10 组新资源完整编入 `Assets.car`。
+  - 通过隔离 Mac Catalyst 渲染宿主（纯内存 `persist: nil` 会话，零改动本机课堂数据）完成两轮 6 人混战实景目视复核（赛前 6 怪站位、中盘 48° 火陨石与出界、缩圈像素石崖崩塌+焦痕坑+道具+斜向出界光束、战果榜）。尚未在真机 iPad / 外接 TV 上连续人工目视实测 30fps 完整 30 秒混战流畅度与教师端底栏数值输入联动。
+
 ## 大地图桥接到对岸道路：河道避开两路并行处（2026-12-04，基于 `85f1a86`，未改版本号、未存档）
 
 用户反馈上一轮在城堡旁补的桥“角度奇怪，接到另一座桥上而不是对岸的路”。原因：地点 12→20 与 4→20 两条路在河弯处各自过河后立即并到一起，12→20 的桥对岸几乎没有路，桥尾落在另一座桥上。

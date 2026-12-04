@@ -1293,7 +1293,8 @@ private enum HD2DSceneCache {
             case .camp: return "MiniGameSceneCamp"
             case .race: return "MiniGameSceneRace"
             case .memory: return "MiniGameSceneMemory"
-            case .arena, .brawl: return "MiniGameSceneArena"
+            case .arena: return "MiniGameSceneArena"
+            case .brawl: return "MiniGameSceneBrawl"
             }
         }()
         let biomeTag = (kind == .tower ? towerBiome?.rawValue : nil) ?? "default"
@@ -1608,7 +1609,9 @@ private struct HD2DAtmosphereOverlay: View {
                             case .sunlitMeadow, .woodlandTrail, .sunlitArena: return Color(red: 1.0, green: 0.91, blue: 0.68)
                             }
                         }
-                        return kind == .boss ? Color(red: 0.72, green: 0.78, blue: 1.0) : Color(red: 1.0, green: 0.91, blue: 0.68)
+                        return kind == .boss ? Color(red: 0.72, green: 0.78, blue: 1.0)
+                            : kind == .brawl ? Color(red: 1.0, green: 0.78, blue: 0.44)
+                            : Color(red: 1.0, green: 0.91, blue: 0.68)
                     }()
                     let rayAlpha: Double = darkRealm ? 0.06 : (kind == .memory ? 0.045 : 0.085)
                     for i in 0..<4 {
@@ -1649,14 +1652,28 @@ private struct HD2DAtmosphereOverlay: View {
                                 let a = 0.055 + 0.03 * sin(t * 1.1 + Double(i) * 1.9)
                                 g.fill(Path(ellipseIn: CGRect(x: sx - sr, y: sy - sr * 0.6, width: sr * 2, height: sr * 1.2)), with: .color(Color(red: 1.0, green: 0.92, blue: 0.62).opacity(a)))
                             }
-                        case .camp, .race, .arena, .brawl:
+                        case .brawl:
+                            // Live animated flames & glow on MiniGameSceneBrawl's twin flanking stone braziers + dusk chasm mist
+                            drawSanctumAtmosphere(
+                                g: &g, t: t, unit: unit,
+                                flame: (
+                                    core: Color(red: 1.0, green: 0.96, blue: 0.74),
+                                    mid: Color(red: 1.0, green: 0.56, blue: 0.14),
+                                    outer: Color(red: 0.92, green: 0.24, blue: 0.08),
+                                    halo: Color(red: 1.0, green: 0.68, blue: 0.22)
+                                ),
+                                mistColor: Color(red: 0.96, green: 0.46, blue: 0.18),
+                                crystalColor: .clear,
+                                braziers: [CGPoint(x: 211 * unit, y: 262 * unit), CGPoint(x: 1069 * unit, y: 262 * unit)]
+                            )
+                        case .camp, .race, .arena:
                             drawDriftingPetals(g: &g, t: t, unit: unit, count: kind == .race ? 24 : 18, festive: kind == .race, warmDusk: false)
                         }
                     }
 
                     // 3. Floating motes / embers / cosmic stars
                     let isFrost = kind == .tower && towerBiome == .frostSanctum
-                    let isEmber = kind == .boss || (kind == .tower && (towerBiome == .emberSanctum || towerBiome == .duskArena))
+                    let isEmber = kind == .boss || kind == .brawl || (kind == .tower && (towerBiome == .emberSanctum || towerBiome == .duskArena))
                     let isAstral = kind == .tower && towerBiome == .astralSanctum
                     let isEmerald = kind == .tower && (towerBiome == .emeraldAbyss || towerBiome == .deepWoods)
                     if !isFrost {
