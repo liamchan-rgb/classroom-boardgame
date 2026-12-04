@@ -436,9 +436,39 @@ enum MeadowRoadMask {
                 let sway = sin(t * .pi * waves) * 62 * swayDir * sin(t * .pi)
                 river.append(CGPoint(x: bx + perpX / plen * sway, y: by + perpY / plen * sway))
             }
+            // Where two roads run close together (out of a junction, before they part), a river crossing there would put
+            // one bridge's far end on the other bridge: keep the river clear of that stretch as well.
+            var sharedTrack: [CGPoint] = []
+            for (ei, edge) in network.edges.enumerated() {
+                var dAt: CGFloat = 0
+                while dAt <= edge.trail.length {
+                    let sp = edge.trail.point(at: dAt)
+                    dAt += 10
+                    guard nodePoints.allSatisfy({ hypot($0.x - sp.x, $0.y - sp.y) > 36 }),
+                          sharedTrack.allSatisfy({ hypot($0.x - sp.x, $0.y - sp.y) > 14 }) else { continue }
+                    // Another road within 30: the two run together or are about to part.
+                    let alongOther = network.edges.enumerated().contains { oi, other in
+                        guard oi != ei else { return false }
+                        let q = other.trail.point(at: other.trail.distance(nearestTo: sp))
+                        return hypot(q.x - sp.x, q.y - sp.y) < 30
+                    }
+                    if alongOther { sharedTrack.append(sp) }
+                }
+            }
             for _ in 0..<28 {
                 for i in 1..<(river.count - 1) {
                     var p = river[i]
+                    for t in sharedTrack {
+                        let dx = p.x - t.x, dy = p.y - t.y
+                        let d = hypot(dx, dy)
+                        // Gentler than the clearance around places, which must win when the two disagree.
+                        let minClear: CGFloat = 96
+                        if d < minClear && d > 0.1 {
+                            let push = (minClear - d) * 0.40
+                            p.x += dx / d * push
+                            p.y += dy / d * push
+                        }
+                    }
                     for n in nodePoints {
                         // Push river at least 124px away from every node/building apron so bridges NEVER crowd a building or road junction!
                         let bCenter = CGPoint(x: n.x, y: n.y - 12)
@@ -610,6 +640,18 @@ enum MeadowRoadMask {
                         bridges[j] = slid(b, from: a.center)
                     }
                 }
+            }
+            // A bridge end next to a place lands on the building: compact size, slid along the road away from it.
+            for i in bridges.indices {
+                let b = bridges[i]
+                let ends = [CGPoint(x: b.center.x - b.roadDir.dx * b.halfSpan, y: b.center.y - b.roadDir.dy * b.halfSpan),
+                            CGPoint(x: b.center.x + b.roadDir.dx * b.halfSpan, y: b.center.y + b.roadDir.dy * b.halfSpan)]
+                guard let (end, place) = ends.flatMap({ e in nodePoints.map { (e, $0) } })
+                    .min(by: { hypot($0.0.x - $0.1.x, $0.0.y - $0.1.y) < hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y) }),
+                      hypot(end.x - place.x, end.y - place.y) < 34 else { continue }
+                let side: CGFloat = ((b.center.x - place.x) * b.roadDir.dx + (b.center.y - place.y) * b.roadDir.dy) >= 0 ? 1 : -1
+                bridges[i] = makeBridge(at: CGPoint(x: b.center.x + b.roadDir.dx * 12 * side, y: b.center.y + b.roadDir.dy * 12 * side),
+                                        roadDir: b.roadDir, compact: true)
             }
         }
 
