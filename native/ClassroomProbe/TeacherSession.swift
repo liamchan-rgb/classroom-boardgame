@@ -189,6 +189,8 @@ final class TeacherSession: ObservableObject {
                 let parsed = try PPTXReader.read(data) { done, total in
                     report("解析第 \(done)/\(total) 页", 0.08 + 0.72 * Double(done) / Double(max(1, total)))
                 }
+                report("准备字体", 0.82)
+                DeckFonts.prepare(parsed, wait: 8)
                 report("生成第一页", 0.85)
                 let at = parsed.slides.indices.contains(page) ? page : 0
                 let first = try parsed.slides.indices.contains(at) ? DeckRenderer.render(parsed.slides[at]) : nil
@@ -256,6 +258,7 @@ final class TeacherSession: ObservableObject {
     private func restore(_ bytes: Data, saveAfterValidation: Bool) throws {
         let candidate = try ProbeBackup.decoded(bytes)
         let parsed = try candidate.pptxData.map { try PPTXReader.read($0) }
+        if let parsed { DeckFonts.prepare(parsed) }
         guard (parsed?.slides.count ?? 0) == candidate.state.pageCount else { throw ProbeError("备份页数与PPTX不一致。") }
         let rendered = try render(deck: parsed, index: candidate.state.pageIndex)
         if saveAfterValidation { try write(candidate) }

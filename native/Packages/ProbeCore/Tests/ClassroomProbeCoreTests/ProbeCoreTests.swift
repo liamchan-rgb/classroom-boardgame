@@ -1,5 +1,6 @@
 import XCTest
 @testable import ClassroomProbeCore
+import ZIPFoundation
 
 final class ProbeCoreTests: XCTestCase {
     func testPauseReasonsRemainIndependentAndTimeFreezes() {
@@ -213,5 +214,121 @@ final class ProbeCoreTests: XCTestCase {
         let encoded = NotesMarkupCodec.encode(compoundSpans)
         XCTAssertEqual(encoded, "**ice__ cream**__")
         XCTAssertEqual(NotesMarkupCodec.parse(encoded), compoundSpans)
+    }
+
+    /// A small deck built in memory: a table, an animated group, custom geometry, a see-through colour and bullets.
+    private func makeDeck(_ slide: String, rels: String = "") throws -> Data {
+        let archive = try XCTUnwrap(Archive(accessMode: .create))
+        func add(_ name: String, _ text: String) throws {
+            let data = Data(text.utf8)
+            try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count), compressionMethod: .deflate) { position, size in
+                data.subdata(in: Int(position)..<Int(position) + size)
+            }
+        }
+        try add("ppt/presentation.xml", """
+        <p:presentation xmlns:p="urn:p" xmlns:r="urn:r"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>
+        """)
+        try add("ppt/_rels/presentation.xml.rels", """
+        <Relationships><Relationship Id="rId1" Type="http://x/slide" Target="slides/slide1.xml"/></Relationships>
+        """)
+        try add("ppt/slides/slide1.xml", slide)
+        if !rels.isEmpty { try add("ppt/slides/_rels/slide1.xml.rels", rels) }
+        return try XCTUnwrap(archive.data)
+    }
+
+    func testTablesGroupsCustomGeometryAlphaAndBullets() throws {
+        let slide = """
+        <p:sld xmlns:p="urn:p" xmlns:a="urn:a"><p:cSld><p:spTree>
+        <p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="Table"/></p:nvGraphicFramePr>
+          <p:xfrm><a:off x="0" y="0"/><a:ext cx="2000" cy="1000"/></p:xfrm>
+          <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>
+            <a:tblPr firstRow="1" bandRow="1"/>
+            <a:tblGrid><a:gridCol w="1000"/><a:gridCol w="1000"/></a:tblGrid>
+            <a:tr h="500"><a:tc gridSpan="2"><a:txBody><a:p><a:r><a:t>Head</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc hMerge="1"><a:txBody><a:p/></a:txBody></a:tc></a:tr>
+            <a:tr h="500"><a:tc><a:txBody><a:p><a:r><a:t>A</a:t></a:r></a:p></a:txBody><a:tcPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:tcPr></a:tc>
+              <a:tc><a:txBody><a:p><a:r><a:t>B</a:t></a:r></a:p></a:txBody><a:tcPr><a:lnB w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB></a:tcPr></a:tc></a:tr>
+          </a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+        <p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="Group"/></p:nvGrpSpPr>
+          <p:grpSpPr><a:xfrm rot="5400000"><a:off x="1000" y="1000"/><a:ext cx="1000" cy="1000"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="2000"/></a:xfrm></p:grpSpPr>
+          <p:sp><p:nvSpPr><p:cNvPr id="21" name="Free"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000" cy="1000"/></a:xfrm>
+            <a:custGeom><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="0"/></a:lnTo><a:lnTo><a:pt x="50" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>
+            <a:solidFill><a:srgbClr val="00FF00"><a:alpha val="50000"/></a:srgbClr></a:solidFill></p:spPr></p:sp>
+          <p:sp><p:nvSpPr><p:cNvPr id="22" name="List"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="1000"/><a:ext cx="2000" cy="1000"/></a:xfrm></p:spPr>
+            <p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"><a:buFont typeface="Wingdings"/><a:buChar char="&#xF0D8;"/></a:pPr><a:r><a:t>Point</a:t></a:r></a:p>
+            <a:p><a:pPr><a:buAutoNum type="alphaLcParenR"/></a:pPr><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr><a:buAutoNum type="alphaLcParenR"/></a:pPr><a:r><a:t>two</a:t></a:r></a:p></p:txBody></p:sp>
+        </p:grpSp>
+        </p:spTree></p:cSld>
+        <p:timing><p:tnLst><p:par><p:cTn id="1" nodeType="tmRoot"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst>
+          <p:par><p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4"><p:childTnLst>
+            <p:par><p:cTn id="5" presetID="6" presetClass="entr" presetSubtype="32"><p:childTnLst><p:animEffect filter="circle(out)"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="20"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par>
+            <p:par><p:cTn id="7" presetID="42" presetClass="path"><p:childTnLst><p:animMotion path="M 0 0 L 0.25 0 L 0.25 0.5 E"><p:cBhvr><p:cTn id="8" dur="2000"/><p:tgtEl><p:spTgt spid="10"/></p:tgtEl></p:cBhvr></p:animMotion></p:childTnLst></p:cTn></p:par>
+            <p:par><p:cTn id="9" presetID="6" presetClass="emph"><p:childTnLst><p:animScale><p:cBhvr><p:cTn id="10" dur="500" autoRev="1"/><p:tgtEl><p:spTgt spid="10"/></p:tgtEl></p:cBhvr><p:by x="150000" y="150000"/></p:animScale></p:childTnLst></p:cTn></p:par>
+          </p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>
+        </p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>
+        <p:transition><p:fade thruBlk="1"/></p:transition></p:sld>
+        """
+        let deck = try PPTXReader.read(makeDeck(slide))
+        let page = try XCTUnwrap(deck.slides.first)
+        // Table: the header spans both columns, three cells with text, a red cell and a bottom line under B.
+        let texts = page.elements.compactMap { e -> (SlideRect, String)? in
+            if case .text(let r, let list, _) = e { return (r, list.flatMap(\.runs).map(\.text).joined()) } else { return nil }
+        }
+        let head = try XCTUnwrap(texts.first { $0.1 == "Head" })
+        XCTAssertEqual(head.0.width, 2000, accuracy: 0.5)
+        let red = try XCTUnwrap(page.elements.indices.first { if case .text(_, let l, _) = page.elements[$0] { return l.first?.runs.first?.text == "A" } else { return false } })
+        XCTAssertEqual(page.styles[red]?.fill, "FF0000")
+        XCTAssertTrue(page.styles.values.contains { $0.kind == "line" && $0.line == "000000" })
+        XCTAssertTrue(page.owners[red].contains(10))
+        // Group: children carry the group's id; its 90° turn reaches them; custom geometry and see-through fill.
+        let free = try XCTUnwrap(page.elementIDs.firstIndex(of: 21))
+        XCTAssertEqual(page.owners[free], [20])
+        XCTAssertEqual(page.styles[free]?.kind, "custom")
+        XCTAssertEqual(page.styles[free]?.paths.first?.commands.count, 4)
+        XCTAssertEqual(page.styles[free]?.fill, "00FF0080")
+        XCTAssertEqual(page.styles[free]?.rotation ?? 0, 90, accuracy: 1e-9)
+        // Bullets: a Wingdings arrow becomes a Unicode arrow; auto-numbering counts on.
+        let list = try XCTUnwrap(page.elementIDs.firstIndex(of: 22))
+        guard case .text(_, let paragraphs, _) = page.elements[list] else { return XCTFail("list is text") }
+        XCTAssertEqual(paragraphs.map { $0.bullet?.text }, ["➢", "a)", "b)"])
+        XCTAssertEqual(paragraphs[0].indent, -342900)
+        // Animations: the group's effect and the table's path and grow survive (they target groups / frames).
+        XCTAssertEqual(page.build.clicks.count, 1)
+        XCTAssertEqual(page.build.clicks[0].map(\.style), ["iris", "path", "grow"])
+        XCTAssertEqual(page.build.clicks[0][0].direction, "out")
+        XCTAssertEqual(page.build.clicks[0][1].motion.last?.y ?? 0, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(page.build.clicks[0][2].scaleX, 1.5, accuracy: 1e-9)
+        XCTAssertTrue(page.build.clicks[0][2].autoReverse)
+        XCTAssertEqual(page.transition?.style, "fadeBlack")
+        XCTAssertTrue(page.warnings.isEmpty, page.warnings.joined())
+    }
+
+    func testHelpersNumberingSymbolsFontsAndMotion() {
+        XCTAssertEqual(PPTXReader.numberLabel(4, scheme: "romanUcPeriod"), "IV.")
+        XCTAssertEqual(PPTXReader.numberLabel(28, scheme: "alphaLcParenBoth"), "(ab)")
+        XCTAssertEqual(PPTXReader.numberLabel(3, scheme: "circleNumDbPlain"), "③")
+        XCTAssertEqual(PPTXReader.numberLabel(12, scheme: "ea1ChsPeriod"), "十二、")
+        XCTAssertEqual(PPTXReader.bulletCharacter("\u{F0FC}", font: "Wingdings"), "✔")
+        XCTAssertEqual(PPTXReader.bulletCharacter("\u{F0B7}", font: "Symbol"), "•")
+        // An embedded font: an EOT header with "LP" magic around plain TrueType data comes out unwrapped.
+        var eot = [UInt8](repeating: 0, count: 82)
+        let font: [UInt8] = [0, 1, 0, 0] + [UInt8](repeating: 7, count: 12)
+        let total = UInt32(eot.count + font.count), size = UInt32(font.count)
+        for i in 0..<4 { eot[i] = UInt8((total >> (8 * UInt32(i))) & 255); eot[4 + i] = UInt8((size >> (8 * UInt32(i))) & 255) }
+        eot[34] = 0x4C; eot[35] = 0x50
+        XCTAssertEqual(PPTXReader.unwrapEOT(Data(eot + font)), Data(font))
+        eot[12] = 4 // MicroType compressed: not supported, skipped
+        XCTAssertNil(PPTXReader.unwrapEOT(Data(eot + font)))
+        let path = PPTXAnimations.motionPath("M 0.1 0.1 L 0.2 0.1 C 0.3 0.1 0.3 0.3 0.2 0.3 Z E")
+        XCTAssertEqual(path.first, SlidePoint(x: 0, y: 0))
+        XCTAssertEqual(path.last, SlidePoint(x: 0, y: 0))
+        XCTAssertEqual(path.count, 15)
+        // Nested group placement: a child of a group rotated 90° about its centre moves with it.
+        var place = PPTXReader.GroupPlacement()
+        let transform = try! XMLTree.read(Data(#"<a:xfrm xmlns:a="urn:a" rot="5400000"><a:off x="0" y="0"/><a:ext cx="200" cy="100"/></a:xfrm>"#.utf8), part: "x")
+        place = place.entering(transform)
+        let placed = place.place(SlideRect(x: 0, y: 0, width: 100, height: 100))
+        XCTAssertEqual(placed.rotation, 90, accuracy: 1e-9)
+        XCTAssertEqual(placed.rect.x + placed.rect.width / 2, 100, accuracy: 1e-6)
+        XCTAssertEqual(placed.rect.y + placed.rect.height / 2, 0, accuracy: 1e-6)
     }
 }
