@@ -316,6 +316,35 @@ enum MeadowRoadMask {
         return CGPoint(x: a.x + tc * r.x, y: a.y + tc * r.y)
     }
 
+    /// A bridge across the river at `hit`, laid along the road (horizontal or vertical sprite, slightly tilted).
+    private static func makeBridge(at hit: CGPoint, roadDir: CGVector, compact: Bool) -> MeadowWaterSystem.Bridge {
+        var dx = roadDir.dx
+        var dy = roadDir.dy
+        let orientation: MeadowWaterSystem.Bridge.Orientation
+        let skAngle: CGFloat
+        let spriteW: CGFloat
+        let halfSpan: CGFloat
+        let halfWidth: CGFloat
+        if abs(dx) >= abs(dy) * 0.92 {
+            orientation = .horizontal
+            if dx < 0 { dx = -dx; dy = -dy }
+            skAngle = max(-0.46, min(0.46, atan2(-dy, dx)))
+            spriteW = compact ? 76 : 90
+            halfSpan = spriteW * 0.50; halfWidth = 22
+        } else {
+            orientation = .vertical
+            if dy < 0 { dx = -dx; dy = -dy }
+            let raw = atan2(-dy, dx)
+            skAngle = max(-0.46, min(0.46, raw + .pi / 2))
+            spriteW = compact ? 44 : 50
+            halfSpan = spriteW * 0.94; halfWidth = 22
+        }
+        return MeadowWaterSystem.Bridge(
+            center: hit, roadDir: CGVector(dx: dx, dy: dy), angle: skAngle, orientation: orientation,
+            mirror: false, spriteWidth: spriteW, halfSpan: halfSpan, halfWidth: halfWidth
+        )
+    }
+
     static func planWaterSystem(
         network: TrailNetwork,
         nodePoints: [CGPoint],
@@ -504,7 +533,9 @@ enum MeadowRoadMask {
                         }
                     }
                     let placed = edge.trail.point(at: bestD)
-                    guard candidates.allSatisfy({ hypot($0.hit.x - placed.x, $0.hit.y - placed.y) > 64 }) else { continue }
+                    // Only the same spot counts as a duplicate (two roads sharing their first stretch out of a junction);
+                    // a second road crossing the river nearby still needs its own bridge.
+                    guard candidates.allSatisfy({ hypot($0.hit.x - placed.x, $0.hit.y - placed.y) > 28 }) else { continue }
                     let pBack = edge.trail.point(at: max(0, bestD - 22))
                     let pFwd  = edge.trail.point(at: min(edge.trail.length, bestD + 22))
                     let rdx = pFwd.x - pBack.x, rdy = pFwd.y - pBack.y
@@ -538,38 +569,47 @@ enum MeadowRoadMask {
                     )
                 }
 
-                var dx = cand.roadDir.dx
-                var dy = cand.roadDir.dy
-                let orientation: MeadowWaterSystem.Bridge.Orientation
-                let skAngle: CGFloat
-                let spriteW: CGFloat
-                let halfSpan: CGFloat
-                let halfWidth: CGFloat
-                let compact = cand.minNodeDist < 84
-                if abs(dx) >= abs(dy) * 0.92 {
-                    orientation = .horizontal
-                    if dx < 0 { dx = -dx; dy = -dy }
-                    skAngle = max(-0.46, min(0.46, atan2(-dy, dx)))
-                    spriteW = compact ? 76 : 90
-                    halfSpan = spriteW * 0.50; halfWidth = 22
-                } else {
-                    orientation = .vertical
-                    if dy < 0 { dx = -dx; dy = -dy }
-                    let raw = atan2(-dy, dx)
-                    skAngle = max(-0.46, min(0.46, raw + .pi / 2))
-                    spriteW = compact ? 44 : 50
-                    halfSpan = spriteW * 0.94; halfWidth = 22
+                bridges.append(makeBridge(at: cand.hit, roadDir: cand.roadDir, compact: cand.minNodeDist < 84))
+            }
+
+            // Bending the river under one bridge can move where it meets another road, and the river is drawn as a
+            // smooth spline: check the final drawn river against every road and bridge any crossing still left open.
+            let drawn = catmullRomSpline(river, subdivisions: 5)
+            for edge in network.edges where edge.trail.length >= 44 {
+                for (ra, rb) in zip(edge.trail.points, edge.trail.points.dropFirst()) {
+                    for (ca, cb) in zip(drawn, drawn.dropFirst()) {
+                        guard let hit = segmentIntersection(ra, rb, ca, cb) else { continue }
+                        guard !bridges.contains(where: { $0.contains(hit, padAlong: 8, padAcross: 6) }),
+                              bridges.allSatisfy({ hypot($0.center.x - hit.x, $0.center.y - hit.y) > 30 }) else { continue }
+                        let dAt = edge.trail.distance(nearestTo: hit)
+                        let pB = edge.trail.point(at: max(0, dAt - 22)), pF = edge.trail.point(at: min(edge.trail.length, dAt + 22))
+                        let len = max(0.001, hypot(pF.x - pB.x, pF.y - pB.y))
+                        let dir = CGVector(dx: (pF.x - pB.x) / len, dy: (pF.y - pB.y) / len)
+                        let nodeDist = nodePoints.map { hypot($0.x - hit.x, ($0.y - 16) - hit.y) }.min() ?? 300
+                        let crowded = bridges.contains { hypot($0.center.x - hit.x, $0.center.y - hit.y) < 96 }
+                        bridges.append(makeBridge(at: hit, roadDir: dir, compact: nodeDist < 84 || crowded))
+                    }
                 }
-                bridges.append(MeadowWaterSystem.Bridge(
-                    center: cand.hit,
-                    roadDir: CGVector(dx: dx, dy: dy),
-                    angle: skAngle,
-                    orientation: orientation,
-                    mirror: false,
-                    spriteWidth: spriteW,
-                    halfSpan: halfSpan,
-                    halfWidth: halfWidth
-                ))
+            }
+
+            // Two roads leaving one place can cross the river close together: give both bridges the compact size and
+            // slide each along its own road away from the other (at most 16, so the deck still spans the narrowed river).
+            for _ in 0..<2 {
+                for i in bridges.indices {
+                    for j in bridges.indices where j > i {
+                        let a = bridges[i], b = bridges[j]
+                        let gap = hypot(a.center.x - b.center.x, a.center.y - b.center.y)
+                        guard gap < 88 else { continue }
+                        func slid(_ me: MeadowWaterSystem.Bridge, from other: CGPoint) -> MeadowWaterSystem.Bridge {
+                            let side: CGFloat = ((me.center.x - other.x) * me.roadDir.dx + (me.center.y - other.y) * me.roadDir.dy) >= 0 ? 1 : -1
+                            let step = min(8, max(0, (88 - gap) * 0.5))
+                            return makeBridge(at: CGPoint(x: me.center.x + me.roadDir.dx * step * side, y: me.center.y + me.roadDir.dy * step * side),
+                                              roadDir: me.roadDir, compact: true)
+                        }
+                        bridges[i] = slid(a, from: b.center)
+                        bridges[j] = slid(b, from: a.center)
+                    }
+                }
             }
         }
 
