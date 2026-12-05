@@ -254,8 +254,7 @@ struct Evaluation {
         case .configureNodeReward(let id, let reward): try configureNodeReward(id, reward: reward)
         case .resetNodeReward(let id): try resetNodeReward(id)
         case .setDifficulty(let level): try setDifficulty(level)
-        case .setMonsterDrops(let id, let student, let drops): try setMonsterDrops(id, student: student, drops: drops)
-        case .refreshNodes(let list, _): try refreshNodes(list)
+        case .setMonsterDrops(let id, let drops): try setMonsterDrops(id, drops: drops)
         case .campaignLottery(let actor, let tier): try campaignLottery(actor: actor, tier: tier)
         case .rewardLottery(let actor, let tier): try campaignLottery(actor: actor, tier: tier, free: true)
         case .customWheel(let actor, let wheel): try customWheel(actor: actor, wheel: wheel)
@@ -732,25 +731,7 @@ struct Evaluation {
                 for looter in looters {
                     try addScore(looter, amount: definition.score, source: definition.boss ? "bossKill" : "monsterKill", target: id)
                 }
-                // GM per-student drops: that student rolls their own list (its coins are theirs alone).
-                for (looter, own) in (defeated.dropOverrides ?? [:]).sorted(by: { $0.key < $1.key }) where looters.contains(looter) {
-                    for drop in own {
-                        let roll: Int? = drop.percent == 0 || drop.percent == 100 ? nil : try state.random.next(upperBound: 100)
-                        let won = drop.percent == 100 || roll.map({ $0 <= drop.percent }) == true
-                        events.append(GameEvent("dropCheck", actor: looter, target: id, amount: roll ?? drop.percent, detail: "\(drop.itemID ?? "coins"): \(won ? "获得" : "未获得")"))
-                        guard won else { continue }
-                        var receiver = try unit(looter)
-                        if let item = drop.itemID {
-                            receiver.inventory[item] = try checkedAdd(receiver.inventory[item] ?? 0, drop.count)
-                            events.append(GameEvent("drop", actor: looter, target: id, amount: drop.count, detail: item))
-                        } else {
-                            receiver.coins = try checkedAdd(receiver.coins, drop.coins)
-                            events.append(GameEvent("drop", actor: looter, target: id, amount: drop.coins, detail: "coins"))
-                        }
-                        state.units[looter] = receiver
-                    }
-                }
-                for drop in definition.drops {
+                for drop in defeated.dropOverride ?? definition.drops {
                     if drop.itemID == nil {
                         let roll: Int? = drop.percent == 0 || drop.percent == 100 ? nil : try state.random.next(upperBound: 100)
                         let won = drop.percent == 100 || roll.map({ $0 <= drop.percent }) == true
@@ -764,7 +745,7 @@ struct Evaluation {
                         }
                         continue
                     }
-                    for looter in looters where defeated.dropOverrides?[looter] == nil {
+                    for looter in looters {
                         let roll: Int? = drop.percent == 0 || drop.percent == 100 ? nil : try state.random.next(upperBound: 100)
                         let won = drop.percent == 100 || roll.map({ $0 <= drop.percent }) == true
                         events.append(GameEvent("dropCheck", actor: looter, target: id, amount: roll ?? drop.percent,

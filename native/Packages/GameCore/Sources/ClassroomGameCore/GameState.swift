@@ -48,9 +48,8 @@ public struct GameUnit: Codable, Equatable, Identifiable {
     public var active: Bool
     public var appearance: PlayerAppearance? = nil
     public var defeatRewarded: Bool
-    /// GM: what this monster drops for one student (student id → their own drops), instead of the catalog's item
-    /// drops; teammates keep the catalog drops. Coin lines in it go to that student alone.
-    public var dropOverrides: [String: [DropDefinition]]? = nil
+    /// GM: what this monster drops instead of its catalog drops (nil: the catalog's).
+    public var dropOverride: [DropDefinition]? = nil
     public var isAlive: Bool { health > 0 }
 }
 
@@ -70,17 +69,6 @@ public struct NodeReward: Codable, Equatable {
     public var score: Int
     public var items: [String: Int]
     public init(coins: Int = 10, score: Int = 2, items: [String: Int] = [:]) { self.coins = coins; self.score = score; self.items = items }
-}
-/// A cleared place coming back with new contents (the building stays): new monsters on a fight spot, a refilled
-/// supply cache, a new service on an empty place.
-public struct NodeRefresh: Codable, Equatable {
-    public var node: Int
-    public var monsters: [String]?
-    public var reward: NodeReward?
-    public var site: CampaignSiteConfiguration?
-    public init(node: Int, monsters: [String]? = nil, reward: NodeReward? = nil, site: CampaignSiteConfiguration? = nil) {
-        self.node = node; self.monsters = monsters; self.reward = reward; self.site = site
-    }
 }
 public struct MapNode: Codable, Equatable, Identifiable {
     public var id: Int

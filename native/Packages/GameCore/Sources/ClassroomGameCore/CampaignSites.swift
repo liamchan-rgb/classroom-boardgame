@@ -21,9 +21,7 @@ public enum CampaignSiteRules {
         var value=seed ^ (UInt64(truncatingIfNeeded:node.id) &* 0x9e3779b97f4a7c15) ^ 0x534954455331
         value=(value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
         value=(value ^ (value >> 27)) &* 0x94d049bb133111eb
-        // Empty places: a shop or a mini-game spot (the lost satchel and the spring are no longer placed; a place
-        // explicitly configured as one still works). Shops stay where the seed always put them.
-        return [.shop,.arcade,.arcade][Int((value ^ (value >> 31)) % 3)]
+        return [.shop,.satchel,.spring][Int((value ^ (value >> 31)) % 3)]
     }
     public static func configuration(node:MapNode,seed:UInt64)->CampaignSiteConfiguration? {
         node.siteConfiguration ?? kind(node:node,seed:seed).map{CampaignSiteConfiguration(kind:$0)}

@@ -10,130 +10,95 @@ final class MonsterDropAndArcadeTests: XCTestCase {
         try XCTUnwrap(s.engine.state.units.values.filter { $0.kind == .monster }.sorted { $0.id < $1.id }.first)
     }
 
-    func testGMDropsAreForOneStudentOnlyAndCanBeUndone() throws {
+    func testGMDropOverrideReplacesCatalogDropsInBattleAndCanBeUndone() throws {
         let s = try session()
         let monster = try firstMonster(s)
         try s.engine.apply(.startBattle(kind: .pve, monsters: [monster.id]))
-        let catalogItems = try s.engine.catalog.monster(monster.templateID).drops.filter { $0.itemID != nil }
-        XCTAssertEqual(s.monsterDrops(monster.id, student: "p1"), catalogItems)
-        let own = [DropDefinition(itemID: "dragonFangSword", count: 1, percent: 100), DropDefinition(itemID: nil, coins: 77, percent: 100)]
-        try s.setMonsterDrops(monster.id, student: "p1", drops: own)
-        XCTAssertEqual(s.monsterDrops(monster.id, student: "p1"), own)
-        XCTAssertEqual(s.monsterDrops(monster.id, student: "p2"), catalogItems, "the teammate keeps the catalog drops")
-        XCTAssertEqual(s.engine.history.last?.command, .setMonsterDrops(unit: monster.id, student: "p1", drops: own))
+        let catalogDrops = try s.engine.catalog.monster(monster.templateID).drops
+        XCTAssertEqual(s.monsterDrops(monster.id), catalogDrops)
+        let override = [DropDefinition(itemID: "dragonFangSword", count: 1, percent: 100), DropDefinition(itemID: nil, coins: 77, percent: 100)]
+        try s.setMonsterDrops(monster.id, drops: override)
+        XCTAssertEqual(s.monsterDrops(monster.id), override)
+        XCTAssertEqual(s.engine.history.last?.command, .setMonsterDrops(unit: monster.id, drops: override))
+        // Undo puts the catalog drops back.
         try s.engine.undo()
-        XCTAssertEqual(s.monsterDrops(monster.id, student: "p1"), catalogItems)
-        try s.setMonsterDrops(monster.id, student: "p1", drops: own)
-        let p1 = s.engine.state.units["p1"]!, p2 = s.engine.state.units["p2"]!
+        XCTAssertEqual(s.monsterDrops(monster.id), catalogDrops)
+        try s.setMonsterDrops(monster.id, drops: override)
+        let before = s.engine.state.players.map { ($0.id, $0.coins, $0.inventory["dragonFangSword"] ?? 0) }
         try s.engine.apply(.setHealth(unit: monster.id, value: 0, killer: "p1"))
-        let a = s.engine.state.units["p1"]!, b = s.engine.state.units["p2"]!
-        XCTAssertEqual((a.inventory["dragonFangSword"] ?? 0) - (p1.inventory["dragonFangSword"] ?? 0), 1)
-        XCTAssertEqual((b.inventory["dragonFangSword"] ?? 0) - (p2.inventory["dragonFangSword"] ?? 0), 0, "the teammate gets no sword")
-        XCTAssertGreaterThanOrEqual(a.coins - p1.coins, 77, "p1's own coins are theirs alone (plus a share of the catalog coins)")
-        XCTAssertLessThan(b.coins - p2.coins, 77)
+        var coins = 0
+        for (id, c, swords) in before {
+            let u = s.engine.state.units[id]!
+            XCTAssertEqual((u.inventory["dragonFangSword"] ?? 0) - swords, 1, "\(id) rolls the sword at 100%")
+            coins += u.coins - c
+        }
+        XCTAssertEqual(coins, 77, "the coins are shared out")
+        // Saves and reloads with the override.
         let restored = try MeadowCampaignSession(save: s.snapshot)
         XCTAssertEqual(restored.engine.state, s.engine.state)
     }
 
-    func testGMDropsRejectBadValuesAndFallenMonsters() throws {
+    func testGMDropOverrideRejectsBadValuesAndFallenMonsters() throws {
         let s = try session()
         let monster = try firstMonster(s)
-        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, student: "p1", drops: [DropDefinition(itemID: "noSuchItem", percent: 50)]))
-        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, student: "p1", drops: [DropDefinition(itemID: "smallPotion", percent: 101)]))
-        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, student: "p1", drops: [DropDefinition(itemID: nil, coins: 0, percent: 50)]))
-        XCTAssertThrowsError(try s.setMonsterDrops("p1", student: "p1", drops: []), "players have no drops")
-        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, student: monster.id, drops: []), "only for a student")
-        try s.setMonsterDrops(monster.id, student: "p2", drops: [])
-        XCTAssertEqual(s.monsterDrops(monster.id, student: "p2"), [])
-        try s.setMonsterDrops(monster.id, student: "p2", drops: nil)
-        XCTAssertNil(s.engine.state.units[monster.id]?.dropOverrides)
+        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, drops: [DropDefinition(itemID: "noSuchItem", percent: 50)]))
+        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, drops: [DropDefinition(itemID: "smallPotion", percent: 101)]))
+        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, drops: [DropDefinition(itemID: nil, coins: 0, percent: 50)]))
+        XCTAssertThrowsError(try s.setMonsterDrops("p1", drops: []), "players have no drops")
+        // An empty list means: drops nothing.
+        try s.setMonsterDrops(monster.id, drops: [])
+        XCTAssertEqual(s.monsterDrops(monster.id), [])
+        try s.setMonsterDrops(monster.id, drops: nil)
+        XCTAssertEqual(s.monsterDrops(monster.id), try s.engine.catalog.monster(monster.templateID).drops)
         try s.engine.apply(.startBattle(kind: .pve, monsters: [monster.id]))
         try s.engine.apply(.setHealth(unit: monster.id, value: 0, killer: "p1"))
-        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, student: "p1", drops: []), "already paid out")
+        XCTAssertThrowsError(try s.setMonsterDrops(monster.id, drops: []), "already paid out")
     }
 
-    func testEmptyPlacesAreShopsOrMiniGameSpotsAndShowInThePreviewSeed() throws {
+    func testNewTripsGetMiniGameSpotsAndKeepEveryOtherService() throws {
         for (total, seed) in [(10, UInt64(31827)), (16, 5), (22, 99), (30, 1234), (30, 7)] {
-            let layout = try MeadowMapGenerator.generate(.suggested(total: total, seed: seed))
-            let s = try MeadowCampaignSession.new(layout: layout, studentClasses: ["spellblade"])
-            for node in s.engine.state.map.nodes where node.kind == .empty {
-                let kind = s.siteKind(node: node.id)
-                XCTAssertTrue(kind == .shop || kind == .arcade, "\(total)/\(seed)")
-                // The map preview reads the same seeded kind (no stored configuration needed).
-                XCTAssertNil(node.siteConfiguration)
-                XCTAssertEqual(CampaignSiteRules.kind(node: node, seed: layout.map.seed), kind)
+            let s = try session(total: total, seed: seed)
+            let empties = s.engine.state.map.nodes.filter { $0.kind == .empty }
+            let arcades = empties.filter { s.siteKind(node: $0.id) == .arcade }
+            if empties.count >= 2 {
+                XCTAssertEqual(arcades.count, max(1, empties.count / 3), "\(total)/\(seed)")
+            } else {
+                XCTAssertTrue(arcades.isEmpty)
             }
+            // The kinds the seed gave keep at least one place each when there were several of them.
+            let seeded = Set(empties.compactMap { CampaignSiteRules.kind(node: MapNode(id: $0.id, name: "", kind: .empty), seed: s.engine.state.map.seed) })
+            let left = Set(empties.compactMap { s.siteKind(node: $0.id) }).subtracting([.arcade])
+            if empties.count - arcades.count >= seeded.count { XCTAssertEqual(left, seeded, "\(total)/\(seed)") }
         }
     }
 
     func testMiniGameSpotIsPlayedOnceAndCanBeConfigured() throws {
         let s = try session(total: 30, seed: 1234)
         let spot = try XCTUnwrap(s.engine.state.map.nodes.first { s.siteKind(node: $0.id) == .arcade })
+        XCTAssertNil(CampaignSiteRules.configuration(node: spot, seed: s.engine.state.map.seed)?.game)
+        // The teacher can name the game, or turn an empty place into a mini-game spot.
         try s.configureSite(node: spot.id, configuration: .init(kind: .arcade, game: "brawl"))
         XCTAssertEqual(CampaignSiteRules.configuration(node: s.engine.state.map.nodes.first { $0.id == spot.id }!, seed: s.engine.state.map.seed)?.game, "brawl")
+        let other = try XCTUnwrap(s.engine.state.map.nodes.first { $0.kind == .empty && s.siteKind(node: $0.id) != .arcade })
+        try s.configureSite(node: other.id, configuration: .init(kind: .arcade))
+        XCTAssertEqual(s.siteKind(node: other.id), .arcade)
+        // Standing there: it is available until played, then done (no coins, no healing).
         try s.walkAll(to: spot.id)
         XCTAssertTrue(s.siteAvailable(actor: "p1"))
         let coins = s.engine.state.units["p1"]!.coins
         try s.resolveSite(actor: "p1", accept: true)
         XCTAssertEqual(s.engine.state.units["p1"]!.coins, coins)
         XCTAssertFalse(s.siteAvailable(actor: "p1"))
+        XCTAssertThrowsError(try s.resolveSite(actor: "p1", accept: true))
         let restored = try MeadowCampaignSession(save: s.snapshot)
         XCTAssertEqual(restored.siteKind(node: spot.id), .arcade)
     }
 
-    func testSeedNeverPlacesSatchelOrSpring() {
-        for id in 0..<200 {
+    func testOlderTripsKeepTheirSeededSites() {
+        // Empty places without a stored configuration still come from the seed, never as mini-game spots.
+        for id in 0..<60 {
             let kind = CampaignSiteRules.kind(node: MapNode(id: id, name: "", kind: .empty), seed: 31827)
-            XCTAssertTrue(kind == .shop || kind == .arcade)
+            XCTAssertNotEqual(kind, .arcade)
         }
-    }
-
-    /// Clears a fight spot by beating its monsters at once.
-    private func clearFight(_ s: MeadowCampaignSession, node: Int) throws {
-        for m in s.engine.state.units.values where m.kind == .monster && m.nodeID == node && m.isAlive {
-            try s.engine.apply(.setHealth(unit: m.id, value: 0, killer: "p1"))
-        }
-    }
-
-    func testFarClearedPlaceRefreshesAndCanBeUndone() throws {
-        let s = try session(total: 30, seed: 1234)
-        let fights = s.engine.state.map.nodes.filter { $0.kind == .combat }
-        for f in fights { try clearFight(s, node: f.id) }
-        XCTAssertNil(try s.refreshDistantClearedPlace(minSteps: 1000), "nothing that far")
-        let distance = s.roadDistances(from: Set(s.engine.state.players.map(\.nodeID)))
-        let farthest = try XCTUnwrap(s.clearedPlaces().max { (distance[$0.id] ?? 0, -$0.id) < (distance[$1.id] ?? 0, -$1.id) })
-        let receipt = try XCTUnwrap(try s.refreshDistantClearedPlace(minSteps: 1))
-        guard case .refreshNodes(let list, let reason) = receipt.command else { return XCTFail() }
-        XCTAssertEqual(list.map(\.node), [farthest.id]); XCTAssertEqual(reason, "远离")
-        if farthest.kind == .combat {
-            XCTAssertTrue(s.engine.state.units.values.contains { $0.kind == .monster && $0.nodeID == farthest.id && $0.isAlive })
-        }
-        XCTAssertFalse(s.clearedPlaces().contains { $0.id == farthest.id })
-        let restored = try MeadowCampaignSession(save: s.snapshot)
-        XCTAssertEqual(restored.engine.state, s.engine.state)
-        try s.engine.undo()
-        XCTAssertTrue(s.clearedPlaces().contains { $0.id == farthest.id })
-    }
-
-    func testNewLessonRefreshesAFewClearedPlacesNeverCampsBossesOrOccupied() throws {
-        let s = try session(total: 30, seed: 7)
-        for f in s.engine.state.map.nodes where f.kind == .combat { try clearFight(s, node: f.id) }
-        XCTAssertNil(try s.refreshForNewLesson(day: "2026-12-05"), "first lesson only records the day")
-        XCTAssertEqual(s.snapshot.lessonDay, "2026-12-05")
-        XCTAssertNil(try s.refreshForNewLesson(day: "2026-12-05"), "same day: nothing")
-        let receipt = try XCTUnwrap(try s.refreshForNewLesson(day: "2026-12-08"))
-        guard case .refreshNodes(let list, _) = receipt.command else { return XCTFail() }
-        XCTAssertEqual(list.count, MeadowCampaignSession.lessonRefreshCount)
-        let occupied = Set(s.engine.state.players.map(\.nodeID))
-        for r in list {
-            let node = s.engine.state.map.nodes.first { $0.id == r.node }!
-            XCTAssertFalse(node.kind == .start || node.kind == .boss)
-            XCTAssertFalse(occupied.contains(r.node))
-            for t in r.monsters ?? [] { XCTAssertFalse(try s.engine.catalog.monster(t).boss) }
-        }
-        XCTAssertEqual(s.snapshot.lessonDay, "2026-12-08")
-        // A place someone stands on is rejected outright.
-        let here = s.engine.state.units["p1"]!.nodeID
-        XCTAssertThrowsError(try s.engine.apply(.refreshNodes([NodeRefresh(node: here, site: .init(kind: .shop))], reason: "x")))
     }
 }

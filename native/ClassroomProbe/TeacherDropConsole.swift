@@ -2,12 +2,11 @@ import SwiftUI
 import ClassroomGameCore
 import MeadowWorldSupport
 
-/// GM: what a monster in the current fight drops for ONE student. Teammates keep the catalog drops. 保存 applies it as
-/// one undoable step.
+/// GM: what the monsters in the current fight drop. Edits a draft per monster; 保存 applies it as one undoable step
+/// (the catalog drops stay as they are for every other monster).
 struct TeacherDropConsole: View {
     @ObservedObject var game: MeadowTeacherCoordinator
     @State private var selected: String?
-    @State private var student: String?
     @State private var draft: [DropDefinition] = []
     @State private var dirty = false
     @State private var search = ""
@@ -27,13 +26,6 @@ struct TeacherDropConsole: View {
         return s.units.values.filter { $0.kind == .monster && $0.isAlive && $0.nodeID == node }.sorted { $0.id < $1.id }
     }
     private var current: GameUnit? { selected.flatMap { campaign?.engine.state.units[$0] } }
-    /// Students in this fight (outside a fight: everyone).
-    private var students: [GameUnit] {
-        guard let s = campaign?.engine.state else { return [] }
-        let inFight = s.battle.map { Set($0.queue) }
-        return s.players.filter { inFight?.contains($0.id) ?? true }.sorted { $0.id < $1.id }
-    }
-    private var studentName: String { student.flatMap { campaign?.engine.state.units[$0]?.shortName } ?? "" }
 
     var body: some View {
         NavigationStack {
@@ -43,12 +35,8 @@ struct TeacherDropConsole: View {
                         Text("现在没有可以调整掉落的怪物。开战后（或站在有怪物的地点）再来。").foregroundStyle(.secondary)
                     } else {
                         Picker("怪物", selection: $selected) {
-                            ForEach(monsters) { m in Text("\(m.name) · \(m.isAlive ? "\(m.health) 生命" : "已倒下")\(m.dropOverrides?.isEmpty == false ? " · 已改" : "")").tag(Optional(m.id)) }
+                            ForEach(monsters) { m in Text("\(m.name) · \(m.isAlive ? "\(m.health) 生命" : "已倒下")\(m.dropOverride != nil ? " · 已改" : "")").tag(Optional(m.id)) }
                         }
-                        Picker("给谁调", selection: $student) {
-                            ForEach(students) { p in Text(p.shortName + (current?.dropOverrides?[p.id] != nil ? " · 已改" : "")).tag(Optional(p.id)) }
-                        }
-                        Text("只改这位学生自己掷的掉落，队友不受影响。").font(.caption).foregroundStyle(.secondary)
                     }
                     Text(notice).font(.callout).foregroundStyle(.secondary)
                 }.glassRow()
@@ -60,16 +48,11 @@ struct TeacherDropConsole: View {
             }
             .glassSheet().navigationTitle("GM · 怪物掉落")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("恢复默认") { apply(nil) }.disabled(student.flatMap { current?.dropOverrides?[$0] } == nil) }
-                ToolbarItem(placement: .confirmationAction) { Button("保存掉落") { apply(draft) }.disabled(!dirty || current == nil || student == nil || game.busy) }
+                ToolbarItem(placement: .cancellationAction) { Button("恢复默认") { apply(nil) }.disabled(current?.dropOverride == nil) }
+                ToolbarItem(placement: .confirmationAction) { Button("保存掉落") { apply(draft) }.disabled(!dirty || current == nil || game.busy) }
             }
-            .onAppear {
-                if selected == nil { selected = monsters.first?.id }
-                if student == nil { student = campaign.flatMap { c in c.engine.state.units[c.selectedPlayerID]?.kind == .player ? c.selectedPlayerID : nil } ?? students.first?.id }
-                reload()
-            }
+            .onAppear { if selected == nil { selected = monsters.first?.id }; reload() }
             .onChange(of: selected) { _, _ in reload() }
-            .onChange(of: student) { _, _ in reload() }
         }
     }
 
@@ -104,9 +87,9 @@ struct TeacherDropConsole: View {
                 }
             }
         } header: {
-            Text(current.map { c in "\(c.name) 给 \(studentName) 的掉落" + (student.flatMap { c.dropOverrides?[$0] } == nil ? "（目录默认）" : "（已由 GM 修改）") } ?? "")
+            Text(current.map { "\($0.name) 的掉落" + ($0.dropOverride == nil ? "（目录默认）" : "（已由 GM 修改）") } ?? "")
         } footer: {
-            Text("只对 \(studentName) 生效：每条按概率掷一次，物品和金币都只给 \(studentName)；目录里的金币仍照常平分。概率 100% 为必掉。")
+            Text("物品对每位参战学生各掷一次概率；金币按概率掉一次，平分给参战学生。概率 100% 为必掉。")
         }.glassRow()
     }
 
@@ -165,16 +148,16 @@ struct TeacherDropConsole: View {
         })
     }
     private func reload() {
-        guard let c = campaign, let id = selected ?? monsters.first?.id, let who = student else { draft = []; dirty = false; return }
+        guard let c = campaign, let id = selected ?? monsters.first?.id else { draft = []; dirty = false; return }
         if selected == nil { selected = id }
-        draft = c.monsterDrops(id, student: who); dirty = false
+        draft = c.monsterDrops(id); dirty = false
     }
     private func apply(_ drops: [DropDefinition]?) {
-        guard let c = campaign, let id = selected, let who = student else { return }
+        guard let c = campaign, let id = selected else { return }
         do {
-            try c.setMonsterDrops(id, student: who, drops: drops)
+            try c.setMonsterDrops(id, drops: drops)
             game.revision += 1
-            notice = drops == nil ? "\(studentName) 已恢复目录默认掉落。" : "已保存 \(studentName) 的掉落（\(drops!.count) 条），队友不变。"
+            notice = drops == nil ? "已恢复目录默认掉落。" : "掉落已保存（\(drops!.count) 条）。"
             reload()
         } catch { notice = error.localizedDescription }
     }

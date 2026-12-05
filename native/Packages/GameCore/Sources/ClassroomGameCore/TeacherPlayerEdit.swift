@@ -49,10 +49,9 @@ extension Evaluation {
             events.append(GameEvent("teacherPlayerGrant",target:id,amount:coins,detail:"行动点+\(ap)，按个人上限封顶"))
         }
     }
-    mutating func setMonsterDrops(_ id:String,student:String,drops:[DropDefinition]?)throws {
+    mutating func setMonsterDrops(_ id:String,drops:[DropDefinition]?)throws {
         var monster=try unit(id)
         guard monster.kind == .monster else{throw GameError("只能调整怪物的掉落。")}
-        guard try unit(student).kind == .player else{throw GameError("请选择一位学生。")}
         guard !monster.defeatRewarded else{throw GameError("这只怪物已经结算过掉落。")}
         if let drops {
             guard drops.count<=12 else{throw GameError("掉落最多12条。")}
@@ -66,48 +65,7 @@ extension Evaluation {
                 }
             }
         }
-        var all=monster.dropOverrides ?? [:]
-        all[student]=drops
-        monster.dropOverrides=all.isEmpty ? nil:all;state.units[id]=monster
-        events.append(GameEvent("teacherMonsterDrops",actor:student,target:id,detail:drops == nil ? "恢复默认掉落":"\(drops!.count)条掉落"))
-    }
-    /// Cleared places come back: only places nobody stands on, never a camp or a boss, each one cleared.
-    mutating func refreshNodes(_ list:[NodeRefresh])throws {
-        guard state.battle==nil else{throw GameError("请在战斗外刷新地点。")}
-        guard !list.isEmpty,Set(list.map(\.node)).count==list.count else{throw GameError("没有要刷新的地点。")}
-        for r in list {
-            guard let i=state.map.nodes.firstIndex(where:{$0.id==r.node}) else{throw GameError("地点不存在。")}
-            let node=state.map.nodes[i]
-            guard !state.players.contains(where:{$0.nodeID==r.node}) else{throw GameError("有人站在 \(node.name)，不能刷新。")}
-            switch node.kind {
-            case .combat:
-                guard !state.units.values.contains(where:{$0.kind == .monster && $0.nodeID==r.node && $0.isAlive}) else{throw GameError("\(node.name) 还有怪物。")}
-                guard let templates=r.monsters,(1...3).contains(templates.count) else{throw GameError("请给战斗点选 1—3 只怪物。")}
-                // The fallen monsters leave; the new ones take their numbers (m-<node>-1…3).
-                for (k,u) in state.units where u.kind == .monster && u.nodeID==r.node {state.units[k]=nil}
-                let used=0
-                let level=state.effectiveDifficulty
-                for (k,template) in templates.enumerated() {
-                    let def=try catalog.monster(template)
-                    guard !def.boss else{throw GameError("刷新不出首领。")}
-                    let uid="m-\(r.node)-\(used+k+1)"
-                    guard state.units[uid]==nil else{throw GameError("怪物编号重复。")}
-                    var m=try GameFactory.monster(id:uid,templateID:template,nodeID:r.node,catalog:catalog)
-                    m.baseAttributes=level.monsterAttributes(def.attributes);m.health=m.baseAttributes.maximumHealth
-                    m.shield=level.scaledShield(def.shield)
-                    state.units[uid]=m
-                }
-            case .reward:
-                guard node.rewardCompleted,let reward=r.reward,reward.coins>=0,reward.score>=0 else{throw GameError("\(node.name) 的补给还没领，或没有新补给。")}
-                state.map.nodes[i].reward=reward;state.map.nodes[i].rewardCompleted=false
-            case .empty:
-                guard node.siteResolved==true,let site=r.site else{throw GameError("\(node.name) 的事件还没完成。")}
-                try site.validate()
-                state.map.nodes[i].siteConfiguration=site;state.map.nodes[i].siteResolved=nil
-            case .start,.boss:
-                throw GameError("营地和首领不会刷新。")
-            }
-            events.append(GameEvent("nodeRefreshed",detail:String(r.node)))
-        }
+        monster.dropOverride=drops;state.units[id]=monster
+        events.append(GameEvent("teacherMonsterDrops",target:id,detail:drops == nil ? "恢复默认掉落":"\(drops!.count)条掉落"))
     }
 }

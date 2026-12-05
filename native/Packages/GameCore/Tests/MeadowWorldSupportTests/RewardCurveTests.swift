@@ -43,10 +43,7 @@ final class RewardCurveTests:XCTestCase {
         var c=MeadowMapConfiguration.suggested(total:10,seed:31827)
         c.combat=0;c.boss=0;c.reward=0;c.empty=9;c.extraRoads=0
         let s=try MeadowCampaignSession.new(layout:MeadowMapGenerator.generate(c))
-        // Springs are no longer seeded; one set up by the teacher still works.
-        let here=Set(s.engine.state.players.map(\.nodeID))
-        let target=try XCTUnwrap(s.engine.state.map.nodes.first{$0.kind == .empty && !here.contains($0.id)})
-        try s.configureSite(node:target.id,configuration:.init(kind:.spring))
+        let target=try XCTUnwrap(s.engine.state.map.nodes.first{$0.kind == .empty && s.siteKind(node:$0.id) == .spring})
         try s.walkAll(to:target.id)
         for id in ["p1","p2"] {try s.engine.apply(.setHealth(unit:id,value:1,killer:nil))}
         try s.resolveSite(actor:"p1",accept:true)

@@ -68,8 +68,6 @@ public struct MeadowCampaignSave:Codable,Equatable {
     public var quizPortions:[String:String]?=nil
     /// Optional class roster name associated with this campaign (used for per-class Endless Trial Tower records & heirlooms).
     public var className:String?=nil
-    /// The day (yyyy-MM-dd) the trip was last opened for a lesson; a new day refreshes some cleared places.
-    public var lessonDay:String?=nil
     public var formatVersion=1
     public let layout:GeneratedMeadowMap
     public var archive:GameArchive
@@ -283,8 +281,6 @@ public final class MeadowCampaignSession {
     /// The teacher corrected a question (a flash card's meaning, its difficulty…): it is changed in place, so every
     /// answer already recorded for it stays with it (and the report shows the corrected text). Same kind and the
     /// same number of graded parts only. Copies of it in the trip's bank and the current course change too.
-    /// Records the lesson day (no history entry).
-    public func setLessonDay(_ day:String)throws {var next=snapshot;next.lessonDay=day;try writer.write(next)}
     public func replaceQuizQuestion(at index:Int,with question:QuizQuestion)throws {
         var next=snapshot
         guard var bank=next.quizBank,bank.indices.contains(index) else{throw GameError("没有这道题。")}
@@ -458,6 +454,10 @@ public final class MeadowCampaignSession {
         for (id,coins) in provisions.startingCoins{units[id]?.coins=coins}
         var map=layout.map
         for i in map.nodes.indices {if let reward=provisions.rewards[map.nodes[i].id]{map.nodes[i].reward=reward}}
+        // New trips: some empty places become mini-game spots (older trips keep their seeded sites).
+        for id in CampaignSiteRules.arcadeNodes(map:map) {
+            if let i=map.nodes.firstIndex(where:{$0.id==id}) {map.nodes[i].siteConfiguration=CampaignSiteConfiguration(kind:.arcade)}
+        }
         var state=GameState(units:units,teams:zip(teamIDs,teamNames).map{GameTeam(id:$0.0,name:$0.1)},map:map,random:RandomState(seed:layout.configuration.seed ^ 0x43414d504149474e))
         state.pauseReasons=[];state.difficulty=difficulty == .normal ? nil:difficulty
         var save=MeadowCampaignSave(layout:layout,archive:GameArchive(catalog:catalog,state:state,history:[]),appearanceID:appearanceID)

@@ -1126,20 +1126,10 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         present(menu,animated:true)
     }
     /// Arrived (and stopped) on a node with something to do: ask right away instead of waiting for a tap.
-    /// Tells the class which places came back (after a refresh) and redraws their markers.
-    func announceRefresh(_ receipt:OperationReceipt) {
-        guard let campaign,case .refreshNodes(let list,let reason)=receipt.command else{return}
-        let names=list.compactMap{r in campaign.engine.state.map.nodes.first{$0.id==r.node}.map{n in
-            n.name+(r.monsters != nil ? "（出现新怪物）":r.reward != nil ? "（补给补满）":r.site?.kind == .shop ? "（变成商店）":"（变成小游戏点）")}}
-        scene.refreshCampaign();refreshCampaignStatus()
-        showCampaignMessage("🔄 地点刷新（\(reason)）："+names.joined(separator:"、"))
-    }
     private func promptArrival(_ nodeID:Int) {
         guard let campaign,!battlePreviewActive,campaign.engine.state.battle==nil,campaign.travel==nil,!campaign.isCompleted else{return}
         let actor=scene.selectedCampaignPlayerID
         guard let unit=campaign.engine.state.units[actor],unit.nodeID==nodeID,let node=campaign.engine.state.map.nodes.first(where:{$0.id==nodeID}) else{return}
-        // A cleared place far behind the class (10+ steps of road) comes back with something new.
-        if let receipt=try? campaign.refreshDistantClearedPlace() {announceRefresh(receipt)}
         // Two teams on one node: offer their one duel first.
         if let rival=campaign.duelOpponent(actor:actor),let mine=unit.teamID {
             let alert=UIAlertController(title:"⚔️ 遭遇"+campaign.teamName(rival),message:campaign.teamName(mine)+" 与 "+campaign.teamName(rival)+" 相遇，开启PVP？\n胜方拿走对方三成金币与积分和背包里的一件物品；两队之间只能对战一次。",preferredStyle:.alert)
@@ -1323,7 +1313,7 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         if node.kind != .start {
             menu.addAction(UIAlertAction(title:"小游戏点",style:.default){[weak self] _ in self?.chooseArcadeGame(node:node.id)})
         }
-        for (kind,name) in [(CampaignSiteKind.shop,"商店")] {
+        for (kind,name) in [(CampaignSiteKind.shop,"商店"),(.satchel,"失物"),(.spring,"清泉")] where node.kind != .start || kind == .shop {
             menu.addAction(UIAlertAction(title:name,style:.default){[weak self] _ in
                 var c=CampaignSiteRules.configuration(node:node,seed:campaign.engine.state.map.seed) ?? .init(kind:kind);c.kind=kind
                 self?.editSiteConfiguration(node:node.id,draft:c)

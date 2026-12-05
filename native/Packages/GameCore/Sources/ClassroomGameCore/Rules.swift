@@ -237,11 +237,8 @@ public enum GameCommand: Codable, Equatable {
     case configureNodeReward(node: Int, reward: NodeReward)
     case resetNodeReward(node: Int)
     case setDifficulty(GameDifficulty)
-    /// GM: what one monster drops for one student when it falls (nil: back to the catalog drops). Teammates keep
-    /// the catalog drops. Allowed in and out of battle.
-    case setMonsterDrops(unit: String, student: String, drops: [DropDefinition]?)
-    /// Cleared places come back with new contents (`reason`: why, for the history list).
-    case refreshNodes([NodeRefresh], reason: String)
+    /// GM: what one monster drops when it falls (nil: back to its catalog drops). Allowed in and out of battle.
+    case setMonsterDrops(unit: String, drops: [DropDefinition]?)
     /// The whole party fell in a PVE fight: the fight ends and everyone gets back up on the map with 1 health.
     case retreatAfterDefeat
     /// One spin of the shop prize wheel (tier 0…2).

@@ -1039,9 +1039,6 @@ final class MeadowTeacherCoordinator:ObservableObject {
             }
             // Every trip (a new map each lesson) deals from the teacher's current course.
             try? session.useQuizCourse(QuizLibrary.shared.active,questions:QuizLibrary.shared.activeQuestions)
-            // A new lesson (first time the trip is opened today): a few cleared places come back.
-            let day={let f=DateFormatter();f.locale=Locale(identifier:"en_US_POSIX");f.dateFormat="yyyy-MM-dd";return f.string(from:Date())}()
-            let lessonRefresh=try? session.refreshForNewLesson(day:day)
             controller.classroomMirrorEnabled=false
             controller.classroomFrameAvailable={ [weak self] in self?.publishMirrorFrame() }
             frameMirror.frame=nil
@@ -1057,12 +1054,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
             // The teacher's hero and everyone's current look bake in the background now, so joining later is instant.
             TeacherHeroPreset.current.prewarm()
             grantRecipientsCustomized=false;grantDraft.recipients=[session.selectedPlayerID]
-            message="地图已由后台准备，投放端只显示游戏。"
-            if let r=lessonRefresh,case .refreshNodes(let list,_)=r.command {
-                let names=list.compactMap{x in session.engine.state.map.nodes.first{$0.id==x.node}?.name}
-                message="🔄 新的一课：\(names.joined(separator:"、")) 刷新了（打过的地点出现新内容，可在历史里撤销）。"
-            }
-            updateMirrorDemand();revision += 1
+            message="地图已由后台准备，投放端只显示游戏。";updateMirrorDemand();revision += 1
         }catch{message=error.localizedDescription}
     }
     static var slotStore:MeadowSlotStore {MeadowSlotStore(directory:MeadowMapSettingsViewController.campaignStore().url.deletingLastPathComponent().appendingPathComponent("Slots",isDirectory:true))}
