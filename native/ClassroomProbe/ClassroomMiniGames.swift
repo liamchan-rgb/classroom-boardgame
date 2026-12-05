@@ -94,6 +94,8 @@ import MeadowBattleSupport
     /// Heirloom each student already has waiting from an earlier tower (a new pick replaces it).
     @Published var towerExisting: [String: HeirloomEntry] = [:]
     @Published var towerLocked = false
+    /// Where the teacher has scrolled the settlement's reward list; the public screen shows the same place.
+    let towerScroll = TowerScrollMirror()
     @Published var towerNewRecord = false
     @Published var towerBestFloor = 0
     var onTowerTimeExpired: (() -> Void)?
@@ -360,6 +362,7 @@ import MeadowBattleSupport
             }
         }
         towerPicks = defaultPicks
+        towerScroll.y = 0; towerScroll.x = [:]
         if byTimeout { onTowerTimeExpired?() }
         banner = "试炼结束！到达第 \(t.highestFloorReached) 层 · 每位同学选 1 件装备带去下局"
         beat += 1

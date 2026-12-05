@@ -948,6 +948,82 @@ struct TrialTowerStage: View {
     }
 }
 
+// MARK: - Settlement scroll mirror (teacher scrolls, the public screen follows)
+
+/// Scroll offsets of the settlement's reward list, in 1280×720 canvas points: `y` for the student list,
+/// `x[heroID]` for each student's row of items. Only the scroll views below observe it, so scrolling does not redraw the stage.
+final class TowerScrollMirror: ObservableObject {
+    @Published var y: CGFloat = 0
+    @Published var x: [String: CGFloat] = [:]
+}
+
+private struct TowerScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// The teacher's copy is a normal scroll view that writes its offset; the public copy draws the same content
+/// at that offset (not scrollable), so a long reward list shows the same students and items on both screens.
+struct TowerMirroredScroll<Content: View>: View {
+    let mirror: TowerScrollMirror
+    /// nil = the vertical student list; a hero id = that student's horizontal row.
+    let key: String?
+    let interactive: Bool
+    let unit: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if interactive {
+            TowerScrollWriter(mirror: mirror, key: key, unit: unit, content: content)
+        } else {
+            TowerScrollReader(mirror: mirror, key: key, unit: unit, content: content)
+        }
+    }
+}
+
+private struct TowerScrollWriter<Content: View>: View {
+    let mirror: TowerScrollMirror
+    let key: String?
+    let unit: CGFloat
+    let content: () -> Content
+    private var space: String { "towerScroll-" + (key ?? "list") }
+
+    var body: some View {
+        ScrollView(key == nil ? .vertical : .horizontal, showsIndicators: key == nil) {
+            content()
+                .background(GeometryReader { g in
+                    let frame = g.frame(in: .named(space))
+                    Color.clear.preference(key: TowerScrollOffsetKey.self, value: key == nil ? -frame.minY : -frame.minX)
+                })
+        }
+        .coordinateSpace(name: space)
+        .onPreferenceChange(TowerScrollOffsetKey.self) { offset in
+            let value = offset / max(unit, 0.0001)
+            if let key {
+                if abs((mirror.x[key] ?? 0) - value) > 0.5 { mirror.x[key] = value }
+            } else if abs(mirror.y - value) > 0.5 {
+                mirror.y = value
+            }
+        }
+    }
+}
+
+private struct TowerScrollReader<Content: View>: View {
+    @ObservedObject var mirror: TowerScrollMirror
+    let key: String?
+    let unit: CGFloat
+    let content: () -> Content
+
+    var body: some View {
+        let offset = (key.map { mirror.x[$0] ?? 0 } ?? mirror.y) * unit
+        ScrollView(key == nil ? .vertical : .horizontal, showsIndicators: false) {
+            content()
+                .offset(x: key == nil ? 0 : -offset, y: key == nil ? -offset : 0)
+        }
+        .scrollDisabled(true)
+    }
+}
+
 // MARK: - Trial Tower Settlement Pick-1 Wall (Shared TV Mirror + Interactive Teacher Screen, Spec §4.2)
 
 struct TrialTowerSettlementWall: View {
@@ -1005,7 +1081,7 @@ struct TrialTowerSettlementWall: View {
                             .font(.system(size: 15.5 * unit, weight: .heavy, design: .rounded))
                             .foregroundStyle(MiniGamePalette.ink)
 
-                        ScrollView(.vertical, showsIndicators: true) {
+                        TowerMirroredScroll(mirror: model.towerScroll, key: nil, interactive: interactive, unit: unit) {
                             VStack(spacing: 8 * unit) {
                                 ForEach(students) { hero in
                                     studentLootRow(hero: hero, interactive: interactive)
@@ -1108,7 +1184,7 @@ struct TrialTowerSettlementWall: View {
                 Spacer(minLength: 0)
             } else {
                 VStack(alignment: .leading, spacing: 3 * unit) {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    TowerMirroredScroll(mirror: model.towerScroll, key: hero.id, interactive: interactive, unit: unit) {
                         HStack(spacing: 8 * unit) {
                             ForEach(hero.drops) { drop in
                                 let def = try? model.catalog.item(drop.itemID)

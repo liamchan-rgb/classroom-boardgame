@@ -19,7 +19,6 @@ final class MeadowMapSettingsViewController: UIViewController {
     private let arcadeField=UITextField()
     private let arcadeSlider=UISlider()
     private let arcadeNote=UILabel()
-    private var arcadeTouched=false
     private let status = UILabel()
     private let encounters = UILabel()
     private let generateButton = UIButton(type:.system)
@@ -115,7 +114,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         // Every count, the roads and the seed are always shown (two per line); the planned fights stay behind a toggle.
         advanced.axis = .vertical;advanced.spacing=4;advanced.isHidden=false
         var gridCells:[UIView]=[]
-        let start=MeadowMapConfiguration.suggested(total:Self.defaultSize)
+        let start=MeadowMapConfiguration.suggested(total:Self.defaultSize).splittingMiniGames()
         let defaults=[start.total,start.combat,start.boss,start.reward,start.empty,1].map(String.init)+[String(UInt64.random(in:0...UInt64.max))]
         for (index,name) in fields.enumerated() {
             let field=UITextField();field.text=defaults[index];field.tag=index
@@ -147,15 +146,15 @@ final class MeadowMapSettingsViewController: UIViewController {
             let line=UIStackView(arrangedSubviews:[gridCells[start],gridCells[start+1]]);line.distribution = .fillEqually;line.spacing=14
             advanced.addArrangedSubview(line)
         }
-        // ── 小游戏点：空地里几个是小游戏，其余是商店 ──
-        arcadeField.text=String(MeadowMapConfiguration.defaultArcade(empty:start.empty))
+        // ── 小游戏点：单独一类，和空地（商店）互不影响 ──
+        arcadeField.text=String(start.miniGames ?? 0)
         arcadeField.font = .monospacedDigitSystemFont(ofSize:15,weight:.semibold);arcadeField.textColor=MeadowPreviewPalette.ink
         arcadeField.backgroundColor=MeadowPreviewPalette.glass(.medium);arcadeField.borderStyle = .roundedRect
         arcadeField.keyboardType = .numberPad;arcadeField.accessibilityLabel="小游戏点"
         arcadeField.widthAnchor.constraint(equalToConstant:50).isActive=true
         arcadeField.addTarget(self,action:#selector(arcadeEdited),for:.editingChanged)
-        arcadeSlider.minimumValue=0;arcadeSlider.maximumValue=Float(max(start.empty,1));arcadeSlider.isEnabled=start.empty>0
-        arcadeSlider.value=Float(MeadowMapConfiguration.defaultArcade(empty:start.empty))
+        arcadeSlider.minimumValue=0;arcadeSlider.maximumValue=Float(start.total-1)
+        arcadeSlider.value=Float(start.miniGames ?? 0)
         arcadeSlider.minimumTrackTintColor = .systemTeal;arcadeSlider.isContinuous=true;arcadeSlider.accessibilityLabel="小游戏点滑块"
         arcadeSlider.addTarget(self,action:#selector(arcadeSlid),for:.valueChanged)
         let arcadePair=UIStackView(arrangedSubviews:[arcadeField,arcadeSlider]);arcadePair.spacing=6;arcadePair.alignment = .center
@@ -163,7 +162,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         arcadeNote.adjustsFontSizeToFitWidth=true;arcadeNote.minimumScaleFactor=0.8
         let arcadeLine=UIStackView(arrangedSubviews:[compactRow("小游戏",arcadePair),arcadeNote]);arcadeLine.distribution = .fillEqually;arcadeLine.spacing=14
         advanced.addArrangedSubview(arcadeLine)
-        refreshArcadeNote(empty:start.empty,arcade:MeadowMapConfiguration.defaultArcade(empty:start.empty))
+        refreshArcadeNote(empty:start.empty,arcade:start.miniGames ?? 0)
         advanced.addArrangedSubview(gridCells[6])
         mapCard.addArrangedSubview(advanced)
         disclosure(encounterToggle,"本图的战斗与补给"){[weak self] in self?.encounters.isHidden.toggle();self?.refreshToggles()}
@@ -357,7 +356,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         let l=UILabel();l.text=text;l.font = .systemFont(ofSize:size,weight:weight);l.textColor=color;l.numberOfLines=0;return l
     }
     private func compactRow(_ title:String,_ control:UIView)->UIStackView {
-        let l=label(title,13,.bold,MeadowPreviewPalette.ink);l.widthAnchor.constraint(equalToConstant:34).isActive=true
+        let l=label(title,13,.bold,MeadowPreviewPalette.ink);l.widthAnchor.constraint(equalToConstant:42).isActive=true
         let r=UIStackView(arrangedSubviews:[l,control]);r.spacing=6;r.alignment = .center
         r.heightAnchor.constraint(equalToConstant:32).isActive=true;return r
     }
@@ -431,40 +430,31 @@ final class MeadowMapSettingsViewController: UIViewController {
     private func configuration() throws -> MeadowMapConfiguration {
         guard let total=Int(inputs[0].text ?? ""),let combat=Int(inputs[1].text ?? ""),let boss=Int(inputs[2].text ?? ""),
               let reward=Int(inputs[3].text ?? ""),let empty=Int(inputs[4].text ?? ""),let roads=Int(inputs[5].text ?? ""),
-              let seed=UInt64(inputs[6].text ?? "") else { throw NSError(domain:"地图",code:1,userInfo:[NSLocalizedDescriptionKey:"请输入完整的非负整数。总数范围4—30。种子为0—18446744073709551615。"]) }
+              let games=Int(arcadeField.text ?? ""),let seed=UInt64(inputs[6].text ?? "") else { throw NSError(domain:"地图",code:1,userInfo:[NSLocalizedDescriptionKey:"请输入完整的非负整数。总数范围4—30。种子为0—18446744073709551615。"]) }
         var c=MeadowMapConfiguration();c.total=total;c.combat=combat;c.boss=boss;c.reward=reward;c.empty=empty;c.extraRoads=roads;c.seed=seed
         c.starts=teamCount.selectedSegmentIndex>0 ? teamCount.selectedSegmentIndex+1:nil
-        c.arcade=min(max(Int(arcadeField.text ?? "") ?? MeadowMapConfiguration.defaultArcade(empty:empty),0),max(empty,0))
+        c.miniGames=games
         try c.validate();return c
     }
     private func applyCounts(_ c: MeadowMapConfiguration) {
         inputs[0].text=String(c.total)
         for (index,value) in [c.combat,c.boss,c.reward,c.empty].enumerated() { inputs[index+1].text=String(value) }
         inputs[5].text=String(c.extraRoads)
+        arcadeField.text=String(c.miniGames ?? 0)
         lastValid=c
-        syncArcade(empty:c.empty)
-    }
-    /// Keeps the mini-game count inside the empty places; it follows the default share until the teacher sets it.
-    private func syncArcade(empty:Int) {
-        let current=Int(arcadeField.text ?? "") ?? 0
-        let value=arcadeTouched ? min(max(current,0),empty):MeadowMapConfiguration.defaultArcade(empty:empty)
-        arcadeField.text=String(value)
-        arcadeSlider.maximumValue=Float(max(empty,1));arcadeSlider.value=Float(value);arcadeSlider.isEnabled=empty>0
-        refreshArcadeNote(empty:empty,arcade:value)
     }
     private func refreshArcadeNote(empty:Int,arcade:Int) {
-        arcadeNote.text=empty==0 ? "没有空地（把“空地”调大才有小游戏点和商店）":"空地 \(empty) 个：小游戏 \(arcade) · 商店 \(empty-arcade)"
+        arcadeNote.text="空地（商店）\(empty) · 小游戏点 \(arcade)，各算各的"
     }
+    /// The mini-game count is its own category: changing it takes from / gives to the other counts like any other field.
     @objc private func arcadeEdited() {
-        arcadeTouched=true
-        if Int(arcadeField.text ?? "") != nil { syncArcade(empty:Int(inputs[4].text ?? "") ?? 0) }
+        if let value=Int(arcadeField.text ?? ""),value>=0,let c=try? lastValid.changingCount(field:4,to:value) { applyCounts(c) }
         changed()
     }
     @objc private func arcadeSlid() {
         let value=Int(arcadeSlider.value.rounded());arcadeSlider.value=Float(value)
-        arcadeTouched=true;arcadeField.text=String(value)
-        syncArcade(empty:Int(inputs[4].text ?? "") ?? 0)
-        changed()
+        arcadeField.text=String(value)
+        arcadeEdited()
     }
     @objc private func inputChanged(_ field: UITextField) {
         if let value=Int(field.text ?? "") {
@@ -480,24 +470,25 @@ final class MeadowMapSettingsViewController: UIViewController {
     }
     private func changed() {
         revision+=1;result=nil;preview.map=nil;encounters.text=nil;enterButton.isEnabled=false;startCampaignButton.isEnabled=false
-        if let empty=Int(inputs[4].text ?? ""),empty>=0 { syncArcade(empty:empty) }
         do {
             let c=try configuration();lastValid=c
             for slider in sliders {
                 slider.maximumValue=slider.tag==0 ? 30:slider.tag==5 ? Float(MeadowMapGenerator.maximumExtraRoads(total:c.total)):Float(c.total-1)
                 slider.value=Float(inputs[slider.tag].text ?? "") ?? 0
             }
+            arcadeSlider.maximumValue=Float(c.total-1);arcadeSlider.value=Float(c.miniGames ?? 0)
+            refreshArcadeNote(empty:c.empty,arcade:c.miniGames ?? 0)
             status.text="正在生成…"
             generateButton.isEnabled=true
-            sizePicker.selectedSegmentIndex=sizes.firstIndex(of:c.total).flatMap{i in (try? MeadowMapConfiguration.suggested(total:c.total).changingTotal(to:c.total)).map{s in s.combat==c.combat && s.boss==c.boss && s.reward==c.reward && s.empty==c.empty ? i:self.sizes.count}} ?? sizes.count
+            sizePicker.selectedSegmentIndex=sizes.firstIndex(of:c.total).flatMap{i in (try? MeadowMapConfiguration.suggested(total:c.total).changingTotal(to:c.total)).map{s in let s=s.splittingMiniGames();return s.combat==c.combat && s.boss==c.boss && s.reward==c.reward && s.empty==c.empty && s.miniGames==c.miniGames ? i:self.sizes.count}} ?? sizes.count
             // The preview follows every change by itself (a moment after the last one).
             autoGenerate?.cancel()
             let work=DispatchWorkItem{[weak self] in self?.generate()}
             autoGenerate=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.35,execute:work)
         } catch {
             var detail=error.localizedDescription
-            let numbers=inputs.prefix(5).compactMap{Int($0.text ?? "")}
-            if numbers.count==5,numbers.allSatisfy({(0...30).contains($0)}) {
+            let numbers=(inputs.prefix(5)+[arcadeField]).compactMap{Int($0.text ?? "")}
+            if numbers.count==6,numbers.allSatisfy({(0...30).contains($0)}) {
                 let allocated=1+numbers.dropFirst().reduce(0,+),difference=numbers[0]-allocated
                 if difference != 0 { detail="已分配 \(allocated) / 总数 \(numbers[0])，"+(difference>0 ? "还差 \(difference) 个。" : "超出 \(-difference) 个。")+"\n"+detail }
             }
@@ -528,7 +519,7 @@ final class MeadowMapSettingsViewController: UIViewController {
                     self.result=map;self.preview.map=map;self.enterButton.isEnabled=true;self.startCampaignButton.isEnabled=true
                     self.encounters.text=summary
                     let camps=map.map.nodes.filter{$0.kind == .start}.count
-                    self.status.text="\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地 \(config.empty)（小游戏 \(config.arcade ?? 0) · 商店 \(config.empty-(config.arcade ?? 0))）"+(camps>1 ? " · \(camps) 个营地":"")
+                    self.status.text="\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地（商店）\(config.empty) · 小游戏 \(config.miniGames ?? 0)"+(camps>1 ? " · \(camps) 个营地":"")
                 case .failure(let error): self.status.text=error.localizedDescription
                 }
             }
@@ -582,7 +573,9 @@ final class MeadowMapSettingsViewController: UIViewController {
         rewriteRows(rows)
         if !quiet {status.text="已把\(rows[to].name.isEmpty ? "这名学生":rows[to].name)移到第 \(to+1) 位。"}
     }
-    /// Drag state: the row under the finger now, where it started, and the finger's start.
+    /// Drag state: where the dragged row would land now, where it started, and the finger's start.
+    /// While dragging only the rows' positions move (the others slide aside); names, looks and jobs are rewritten once, on release,
+    /// so nothing in the rows changes text under the finger.
     private var drag:(index:Int,start:Int,startY:CGFloat)?
     @objc private func dragRow(_ pan:UIPanGestureRecognizer) {
         let count=Int(studentCount.value)
@@ -596,6 +589,12 @@ final class MeadowMapSettingsViewController: UIViewController {
             row.layer.cornerRadius=10;row.layer.shadowColor=UIColor.black.cgColor
             row.layer.shadowOpacity=on ? 0.22:0;row.layer.shadowRadius=8;row.layer.shadowOffset=CGSize(width:0,height:3)
         }
+        /// How far row j slides aside while the dragged row (from `start`) hovers over `target`.
+        func aside(_ j:Int,start:Int,target:Int)->CGFloat {
+            if start<target,(start+1...target).contains(j) {return -pitch}
+            if target<start,(target..<start).contains(j) {return pitch}
+            return 0
+        }
         switch pan.state {
         case .began:
             guard let i=pan.view?.tag,i<count else{return}
@@ -605,25 +604,36 @@ final class MeadowMapSettingsViewController: UIViewController {
         case .changed:
             guard var d=drag else{return}
             let offset=y-d.startY
-            // Past half a row: swap with the neighbour (data moves, the lifted look moves to the new row).
-            var target=d.index
-            while offset-CGFloat(target-d.start)*pitch > pitch*0.5, target<count-1 {target += 1}
-            while offset-CGFloat(target-d.start)*pitch < -pitch*0.5, target>0 {target -= 1}
+            let target=min(count-1,max(0,d.start+Int((offset/pitch).rounded())))
             if target != d.index {
-                classRows[d.index].transform = .identity;lift(d.index,false)
-                moveStudent(d.index,to:target,quiet:true)
-                d.index=target;lift(target,true);drag=d
+                d.index=target;drag=d
+                UIView.animate(withDuration:0.15,delay:0,options:[.beginFromCurrentState,.allowUserInteraction]){
+                    for j in 0..<count where j != d.start {self.classRows[j].transform=CGAffineTransform(translationX:0,y:aside(j,start:d.start,target:target))}
+                }
             }
-            let shift=offset-CGFloat(d.index-d.start)*pitch
-            classRows[d.index].transform=CGAffineTransform(translationX:0,y:shift).scaledBy(x:1.02,y:1.02)
+            // Keep the lifted row inside the list.
+            let lowest=CGFloat(-d.start)*pitch,highest=CGFloat(count-1-d.start)*pitch
+            classRows[d.start].transform=CGAffineTransform(translationX:0,y:min(highest,max(lowest,offset))).scaledBy(x:1.02,y:1.02)
         default:
             guard let d=drag else{return}
             drag=nil
-            UIView.animate(withDuration:0.2,animations:{self.classRows[d.index].transform = .identity},completion:{_ in lift(d.index,false)})
-            if d.index != d.start {
-                let name=studentNames[d.index].text ?? ""
-                status.text="已把\(name.isEmpty ? "这名学生":name)从第 \(d.start+1) 位移到第 \(d.index+1) 位。"
-            }
+            UIView.animate(withDuration:0.18,delay:0,options:[.beginFromCurrentState],animations:{
+                self.classRows[d.start].transform=CGAffineTransform(translationX:0,y:CGFloat(d.index-d.start)*pitch)
+            },completion:{_ in
+                // Rows back in place and the data moved in the same frame: every row then shows exactly what was on screen.
+                CATransaction.begin();CATransaction.setDisableActions(true)
+                UIView.performWithoutAnimation {
+                    for j in 0..<count {self.classRows[j].transform = .identity}
+                    lift(d.start,false)
+                    if d.index != d.start {self.moveStudent(d.start,to:d.index,quiet:true)}
+                    self.view.layoutIfNeeded()
+                }
+                CATransaction.commit()
+                if d.index != d.start {
+                    let name=self.studentNames[d.index].text ?? ""
+                    self.status.text="已把\(name.isEmpty ? "这名学生":name)从第 \(d.start+1) 位移到第 \(d.index+1) 位。"
+                }
+            })
         }
     }
     private func removeStudent(_ i:Int) {

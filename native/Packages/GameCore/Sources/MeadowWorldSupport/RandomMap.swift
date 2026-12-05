@@ -13,11 +13,20 @@ public struct MeadowMapConfiguration: Codable, Equatable {
     public var decorationCount = 100
     /// Team camps (1–3). Each team starts at its own camp; extra camps take the place of the last empty/supply/combat nodes.
     public var starts: Int? = nil
-    /// How many empty places become mini-game spots (the rest become shops). nil = decided per place by the seed.
+    /// Old (3df39f9) setting: how many of the empty places became mini-game spots. Kept so maps made with it still load;
+    /// new maps use `miniGames` instead.
     public var arcade: Int? = nil
+    /// Mini-game spots as their own category, next to combat/boss/reward/empty. With it set, every empty place is a shop.
+    /// nil = no separate category (empty places are shops or mini-game spots by the seed, as before).
+    public var miniGames: Int? = nil
     public init() {}
     /// The default share of mini-game spots for a number of empty places (about two thirds, like the seed rule).
     public static func defaultArcade(empty: Int) -> Int { empty - empty/3 }
+    /// The same counts with the mini-game spots taken out of the empty places as their own category.
+    public func splittingMiniGames() -> Self {
+        guard miniGames == nil else { return self }
+        var c=self;let m=Self.defaultArcade(empty:empty);c.miniGames=m;c.empty-=m;c.arcade=nil;return c
+    }
     public static func suggested(total: Int, seed: UInt64 = 31827) -> Self {
         var c = Self(); c.seed = seed; c.total = total
         guard (4...30).contains(total) else { return c }
@@ -30,36 +39,43 @@ public struct MeadowMapConfiguration: Codable, Equatable {
         var c=Self.suggested(total:value,seed:seed)
         c.extraRoads=min(extraRoads,MeadowMapGenerator.maximumExtraRoads(total:value))
         c.minimumBossHops=min(minimumBossHops,value-1);c.decorationCount=decorationCount
+        if miniGames != nil { c=c.splittingMiniGames() }
         try c.validate();return c
     }
-    /// Field order: combat, boss, reward, empty. Preserve the edited value;
+    /// Field order: combat, boss, reward, empty, mini-games (4 only with the mini-game category). Preserve the edited value;
     /// consume empty slots first, then other categories in stable order.
     public func changingCount(field: Int, to value: Int) throws -> Self {
         try validate()
-        guard (0...3).contains(field) else { throw GameError("节点分类无效。") }
-        var values=[combat,boss,reward,empty]
+        let base = field == 4 ? splittingMiniGames() : self
+        let split = base.miniGames != nil
+        guard (0...(split ? 4:3)).contains(field) else { throw GameError("节点分类无效。") }
+        var values=[base.combat,base.boss,base.reward,base.empty]+(split ? [base.miniGames ?? 0]:[])
         values[field]=min(total-1,max(0,value))
         let difference=total-1-values.reduce(0,+)
-        if difference>=0 { values[field==3 ? 0:3]+=difference }
+        // Empty places (shops) and mini-game spots never trade with each other: changing either one takes from / gives to combat.
+        let placeField = field==3 || field==4
+        if difference>=0 { values[placeField ? 0:3]+=difference }
         else {
             var remaining = -difference
-            for index in [3,0,2,1] where index != field {
+            let order = placeField ? [0,2,1]+[7-field].filter{_ in split} : (split ? [3,0,2,4,1]:[3,0,2,1])
+            for index in order where index != field {
                 let take=min(values[index],remaining);values[index]-=take;remaining-=take
             }
         }
-        var c=self;c.combat=values[0];c.boss=values[1];c.reward=values[2];c.empty=values[3]
+        var c=base;c.combat=values[0];c.boss=values[1];c.reward=values[2];c.empty=values[3]
+        if split { c.miniGames=values[4] }
         try c.validate();return c
     }
     public func validate() throws {
         guard (4...30).contains(total) else { throw GameError("总节点数须为4—30。") }
-        guard [combat,boss,reward,empty].allSatisfy({ (0...30).contains($0) }),
-              1 + combat + boss + reward + empty == total else { throw GameError("起点固定1，各类数量须为非负整数，总和须等于总节点数。") }
+        guard [combat,boss,reward,empty,miniGames ?? 0].allSatisfy({ (0...30).contains($0) }),
+              1 + combat + boss + reward + empty + (miniGames ?? 0) == total else { throw GameError("起点固定1，各类数量须为非负整数，总和须等于总节点数。") }
         guard (0...MeadowMapGenerator.maximumExtraRoads(total: total)).contains(extraRoads) else {
             throw GameError("此规模可增加0—\(MeadowMapGenerator.maximumExtraRoads(total: total))条环路道路。")
         }
         guard (0..<total).contains(minimumBossHops), (0...120).contains(decorationCount) else { throw GameError("Boss距离或装饰数量无效。") }
         guard (1...3).contains(starts ?? 1), total-1-boss >= (starts ?? 1)-1 else { throw GameError("队伍起点须为1—3个，且地点数量足够。") }
-        if let arcade { guard (0...empty).contains(arcade) else { throw GameError("小游戏点须为0—\(empty)个（不超过空地数）。") } }
+        if let arcade { guard miniGames == nil, (0...empty).contains(arcade) else { throw GameError("小游戏点须为0—\(empty)个（不超过空地数）。") } }
     }
 }
 
@@ -373,11 +389,12 @@ public enum MeadowMapGenerator {
                 let bosses=Array(remaining.prefix(c.boss));if bosses.contains(where:{distance[$0]<c.minimumBossHops}){continue}
                 for id in bosses{kinds[id] = .boss};remaining.removeAll{bosses.contains($0)};topology.shuffle(&remaining)
             }
-            for (id,kind) in zip(remaining,Array(repeating:NodeKind.combat,count:c.combat)+Array(repeating:NodeKind.reward,count:c.reward)+Array(repeating:NodeKind.empty,count:c.empty)){kinds[id]=kind}
+            for (id,kind) in zip(remaining,Array(repeating:NodeKind.combat,count:c.combat)+Array(repeating:NodeKind.reward,count:c.reward)+Array(repeating:NodeKind.empty,count:c.empty+(c.miniGames ?? 0))){kinds[id]=kind}
             let titles:[NodeKind:String]=[.start:"起点营地",.combat:"林间战斗",.boss:"首领遗迹",.reward:"补给棚",.empty:"林间水井"]
             var nodes=positions.indices.map{MapNode(id:$0,name:"\(titles[kinds[$0]]!) · \($0+1)",kind:kinds[$0],x:positions[$0].x/1280,y:positions[$0].y/height,reward:kinds[$0] == .reward ? NodeReward():nil)}
-            if let arcade=c.arcade {
-                // A set number of mini-game spots: chosen among the empty places by the seed, every other empty place is a shop.
+            if let arcade=c.miniGames ?? c.arcade {
+                // A set number of mini-game spots (own category, or the old share of the empty places):
+                // chosen among the empty-kind places by the seed, every other one is a shop.
                 var empties=nodes.indices.filter{nodes[$0].kind == .empty}
                 var siteRNG=MapRandom(state:c.seed ^ 0x4152434144)
                 siteRNG.shuffle(&empties)

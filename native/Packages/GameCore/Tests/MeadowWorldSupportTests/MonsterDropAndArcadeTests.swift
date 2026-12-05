@@ -89,6 +89,37 @@ final class MonsterDropAndArcadeTests: XCTestCase {
         XCTAssertEqual(MeadowMapConfiguration.defaultArcade(empty: 0), 0)
     }
 
+    func testMiniGameCountIsItsOwnCategoryAndEmptyPlacesStayShops() throws {
+        for (total, seed) in [(10, UInt64(31827)), (16, 5), (30, 1234), (30, 7)] {
+            let base = MeadowMapConfiguration.suggested(total: total, seed: seed)
+            let split = base.splittingMiniGames()
+            XCTAssertEqual(split.empty + (split.miniGames ?? 0), base.empty)
+            for games in [0, 1, 3] {
+                // Changing the mini-game count leaves 空地 alone (takes from combat when there are no spare places).
+                var config = try split.changingCount(field: 4, to: games)
+                XCTAssertEqual(config.miniGames, games)
+                XCTAssertEqual(config.empty, split.empty, "changing 小游戏 never changes 空地")
+                config = try config.changingCount(field: 3, to: 2)
+                XCTAssertEqual(config.empty, 2); XCTAssertEqual(config.miniGames, games)
+                let layout = try MeadowMapGenerator.generate(config)
+                let places = layout.map.nodes.filter { $0.kind == .empty }
+                XCTAssertEqual(places.filter { CampaignSiteRules.kind(node: $0, seed: seed) == .arcade }.count, games, "\(total)/\(seed)")
+                XCTAssertEqual(places.filter { CampaignSiteRules.kind(node: $0, seed: seed) == .shop }.count, 2)
+                XCTAssertEqual(try MeadowMapGenerator.generate(config), layout)
+                let s = try MeadowCampaignSession.new(layout: layout, studentClasses: ["spellblade", "ranger"], persist: { _ in })
+                let restored = try MeadowCampaignSession(save: s.snapshot)
+                for node in places { XCTAssertEqual(restored.siteKind(node: node.id), CampaignSiteRules.kind(node: node, seed: seed)) }
+            }
+            // A new total keeps the separate category; the old empty-share setting cannot be mixed with it.
+            let bigger = try split.changingTotal(to: min(total + 4, 30))
+            XCTAssertNotNil(bigger.miniGames)
+            var mixed = split; mixed.arcade = 0
+            XCTAssertThrowsError(try mixed.validate())
+            var wrong = split; wrong.miniGames = (split.miniGames ?? 0) + 1
+            XCTAssertThrowsError(try MeadowMapGenerator.generate(wrong))
+        }
+    }
+
     func testMiniGameSpotIsPlayedOnceAndCanBeConfigured() throws {
         let s = try session(total: 30, seed: 1234)
         let spot = try XCTUnwrap(s.engine.state.map.nodes.first { s.siteKind(node: $0.id) == .arcade })
