@@ -66,6 +66,29 @@ final class MonsterDropAndArcadeTests: XCTestCase {
         }
     }
 
+    func testNewMapMiniGameCountSetsExactlyThatManySpotsAndTheRestAreShops() throws {
+        for (total, seed) in [(10, UInt64(31827)), (16, 5), (30, 1234), (30, 7)] {
+            var config = MeadowMapConfiguration.suggested(total: total, seed: seed)
+            for arcade in [0, 1, config.empty / 2, config.empty] {
+                config.arcade = arcade
+                let layout = try MeadowMapGenerator.generate(config)
+                let empties = layout.map.nodes.filter { $0.kind == .empty }
+                XCTAssertEqual(empties.filter { CampaignSiteRules.kind(node: $0, seed: seed) == .arcade }.count, arcade, "\(total)/\(seed)")
+                XCTAssertEqual(empties.filter { CampaignSiteRules.kind(node: $0, seed: seed) == .shop }.count, config.empty - arcade)
+                // Same map again → same places; the trip and its save keep exactly what the preview showed.
+                XCTAssertEqual(try MeadowMapGenerator.generate(config), layout)
+                let s = try MeadowCampaignSession.new(layout: layout, studentClasses: ["spellblade", "ranger"], persist: { _ in })
+                for node in empties { XCTAssertEqual(s.siteKind(node: node.id), CampaignSiteRules.kind(node: node, seed: seed)) }
+                let restored = try MeadowCampaignSession(save: s.snapshot)
+                for node in empties { XCTAssertEqual(restored.siteKind(node: node.id), s.siteKind(node: node.id)) }
+            }
+            config.arcade = config.empty + 1
+            XCTAssertThrowsError(try MeadowMapGenerator.generate(config))
+        }
+        XCTAssertEqual(MeadowMapConfiguration.defaultArcade(empty: 7), 5)
+        XCTAssertEqual(MeadowMapConfiguration.defaultArcade(empty: 0), 0)
+    }
+
     func testMiniGameSpotIsPlayedOnceAndCanBeConfigured() throws {
         let s = try session(total: 30, seed: 1234)
         let spot = try XCTUnwrap(s.engine.state.map.nodes.first { s.siteKind(node: $0.id) == .arcade })

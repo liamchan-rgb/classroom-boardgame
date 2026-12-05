@@ -13,7 +13,11 @@ public struct MeadowMapConfiguration: Codable, Equatable {
     public var decorationCount = 100
     /// Team camps (1–3). Each team starts at its own camp; extra camps take the place of the last empty/supply/combat nodes.
     public var starts: Int? = nil
+    /// How many empty places become mini-game spots (the rest become shops). nil = decided per place by the seed.
+    public var arcade: Int? = nil
     public init() {}
+    /// The default share of mini-game spots for a number of empty places (about two thirds, like the seed rule).
+    public static func defaultArcade(empty: Int) -> Int { empty - empty/3 }
     public static func suggested(total: Int, seed: UInt64 = 31827) -> Self {
         var c = Self(); c.seed = seed; c.total = total
         guard (4...30).contains(total) else { return c }
@@ -55,6 +59,7 @@ public struct MeadowMapConfiguration: Codable, Equatable {
         }
         guard (0..<total).contains(minimumBossHops), (0...120).contains(decorationCount) else { throw GameError("Boss距离或装饰数量无效。") }
         guard (1...3).contains(starts ?? 1), total-1-boss >= (starts ?? 1)-1 else { throw GameError("队伍起点须为1—3个，且地点数量足够。") }
+        if let arcade { guard (0...empty).contains(arcade) else { throw GameError("小游戏点须为0—\(empty)个（不超过空地数）。") } }
     }
 }
 
@@ -370,7 +375,16 @@ public enum MeadowMapGenerator {
             }
             for (id,kind) in zip(remaining,Array(repeating:NodeKind.combat,count:c.combat)+Array(repeating:NodeKind.reward,count:c.reward)+Array(repeating:NodeKind.empty,count:c.empty)){kinds[id]=kind}
             let titles:[NodeKind:String]=[.start:"起点营地",.combat:"林间战斗",.boss:"首领遗迹",.reward:"补给棚",.empty:"林间水井"]
-            let nodes=positions.indices.map{MapNode(id:$0,name:"\(titles[kinds[$0]]!) · \($0+1)",kind:kinds[$0],x:positions[$0].x/1280,y:positions[$0].y/height,reward:kinds[$0] == .reward ? NodeReward():nil)}
+            var nodes=positions.indices.map{MapNode(id:$0,name:"\(titles[kinds[$0]]!) · \($0+1)",kind:kinds[$0],x:positions[$0].x/1280,y:positions[$0].y/height,reward:kinds[$0] == .reward ? NodeReward():nil)}
+            if let arcade=c.arcade {
+                // A set number of mini-game spots: chosen among the empty places by the seed, every other empty place is a shop.
+                var empties=nodes.indices.filter{nodes[$0].kind == .empty}
+                var siteRNG=MapRandom(state:c.seed ^ 0x4152434144)
+                siteRNG.shuffle(&empties)
+                for (order,id) in empties.enumerated() {
+                    nodes[id].siteConfiguration=CampaignSiteConfiguration(kind:order<arcade ? .arcade:.shop)
+                }
+            }
             let map=GameMap(nodes:nodes,roads:roads.map{MapRoad($0.from,$0.to)},seed:c.seed,revealed:Set(camps));try map.validate()
             var variantRNG=MapRandom(state:c.seed ^ 0x4c414e44)
             var variantDecks:[NodeKind:[(asset:String,width:Double)]]=[:]

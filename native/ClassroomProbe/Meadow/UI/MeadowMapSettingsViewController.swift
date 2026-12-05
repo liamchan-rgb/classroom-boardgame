@@ -15,6 +15,11 @@ final class MeadowMapSettingsViewController: UIViewController {
     private var inputs: [UITextField] = []
     private var sliders: [UISlider] = []
     private var lastValid = MeadowMapConfiguration()
+    /// Mini-game spots among the empty places (the rest are shops). Follows the empty count until the teacher moves it.
+    private let arcadeField=UITextField()
+    private let arcadeSlider=UISlider()
+    private let arcadeNote=UILabel()
+    private var arcadeTouched=false
     private let status = UILabel()
     private let encounters = UILabel()
     private let generateButton = UIButton(type:.system)
@@ -142,6 +147,23 @@ final class MeadowMapSettingsViewController: UIViewController {
             let line=UIStackView(arrangedSubviews:[gridCells[start],gridCells[start+1]]);line.distribution = .fillEqually;line.spacing=14
             advanced.addArrangedSubview(line)
         }
+        // ── 小游戏点：空地里几个是小游戏，其余是商店 ──
+        arcadeField.text=String(MeadowMapConfiguration.defaultArcade(empty:start.empty))
+        arcadeField.font = .monospacedDigitSystemFont(ofSize:15,weight:.semibold);arcadeField.textColor=MeadowPreviewPalette.ink
+        arcadeField.backgroundColor=MeadowPreviewPalette.glass(.medium);arcadeField.borderStyle = .roundedRect
+        arcadeField.keyboardType = .numberPad;arcadeField.accessibilityLabel="小游戏点"
+        arcadeField.widthAnchor.constraint(equalToConstant:50).isActive=true
+        arcadeField.addTarget(self,action:#selector(arcadeEdited),for:.editingChanged)
+        arcadeSlider.minimumValue=0;arcadeSlider.maximumValue=Float(max(start.empty,1));arcadeSlider.isEnabled=start.empty>0
+        arcadeSlider.value=Float(MeadowMapConfiguration.defaultArcade(empty:start.empty))
+        arcadeSlider.minimumTrackTintColor = .systemTeal;arcadeSlider.isContinuous=true;arcadeSlider.accessibilityLabel="小游戏点滑块"
+        arcadeSlider.addTarget(self,action:#selector(arcadeSlid),for:.valueChanged)
+        let arcadePair=UIStackView(arrangedSubviews:[arcadeField,arcadeSlider]);arcadePair.spacing=6;arcadePair.alignment = .center
+        arcadeNote.font = .systemFont(ofSize:13,weight:.medium);arcadeNote.textColor=MeadowPreviewPalette.muted;arcadeNote.numberOfLines=1
+        arcadeNote.adjustsFontSizeToFitWidth=true;arcadeNote.minimumScaleFactor=0.8
+        let arcadeLine=UIStackView(arrangedSubviews:[compactRow("小游戏",arcadePair),arcadeNote]);arcadeLine.distribution = .fillEqually;arcadeLine.spacing=14
+        advanced.addArrangedSubview(arcadeLine)
+        refreshArcadeNote(empty:start.empty,arcade:MeadowMapConfiguration.defaultArcade(empty:start.empty))
         advanced.addArrangedSubview(gridCells[6])
         mapCard.addArrangedSubview(advanced)
         disclosure(encounterToggle,"本图的战斗与补给"){[weak self] in self?.encounters.isHidden.toggle();self?.refreshToggles()}
@@ -412,6 +434,7 @@ final class MeadowMapSettingsViewController: UIViewController {
               let seed=UInt64(inputs[6].text ?? "") else { throw NSError(domain:"地图",code:1,userInfo:[NSLocalizedDescriptionKey:"请输入完整的非负整数。总数范围4—30。种子为0—18446744073709551615。"]) }
         var c=MeadowMapConfiguration();c.total=total;c.combat=combat;c.boss=boss;c.reward=reward;c.empty=empty;c.extraRoads=roads;c.seed=seed
         c.starts=teamCount.selectedSegmentIndex>0 ? teamCount.selectedSegmentIndex+1:nil
+        c.arcade=min(max(Int(arcadeField.text ?? "") ?? MeadowMapConfiguration.defaultArcade(empty:empty),0),max(empty,0))
         try c.validate();return c
     }
     private func applyCounts(_ c: MeadowMapConfiguration) {
@@ -419,6 +442,29 @@ final class MeadowMapSettingsViewController: UIViewController {
         for (index,value) in [c.combat,c.boss,c.reward,c.empty].enumerated() { inputs[index+1].text=String(value) }
         inputs[5].text=String(c.extraRoads)
         lastValid=c
+        syncArcade(empty:c.empty)
+    }
+    /// Keeps the mini-game count inside the empty places; it follows the default share until the teacher sets it.
+    private func syncArcade(empty:Int) {
+        let current=Int(arcadeField.text ?? "") ?? 0
+        let value=arcadeTouched ? min(max(current,0),empty):MeadowMapConfiguration.defaultArcade(empty:empty)
+        arcadeField.text=String(value)
+        arcadeSlider.maximumValue=Float(max(empty,1));arcadeSlider.value=Float(value);arcadeSlider.isEnabled=empty>0
+        refreshArcadeNote(empty:empty,arcade:value)
+    }
+    private func refreshArcadeNote(empty:Int,arcade:Int) {
+        arcadeNote.text=empty==0 ? "没有空地（把“空地”调大才有小游戏点和商店）":"空地 \(empty) 个：小游戏 \(arcade) · 商店 \(empty-arcade)"
+    }
+    @objc private func arcadeEdited() {
+        arcadeTouched=true
+        if Int(arcadeField.text ?? "") != nil { syncArcade(empty:Int(inputs[4].text ?? "") ?? 0) }
+        changed()
+    }
+    @objc private func arcadeSlid() {
+        let value=Int(arcadeSlider.value.rounded());arcadeSlider.value=Float(value)
+        arcadeTouched=true;arcadeField.text=String(value)
+        syncArcade(empty:Int(inputs[4].text ?? "") ?? 0)
+        changed()
     }
     @objc private func inputChanged(_ field: UITextField) {
         if let value=Int(field.text ?? "") {
@@ -434,6 +480,7 @@ final class MeadowMapSettingsViewController: UIViewController {
     }
     private func changed() {
         revision+=1;result=nil;preview.map=nil;encounters.text=nil;enterButton.isEnabled=false;startCampaignButton.isEnabled=false
+        if let empty=Int(inputs[4].text ?? ""),empty>=0 { syncArcade(empty:empty) }
         do {
             let c=try configuration();lastValid=c
             for slider in sliders {
@@ -481,7 +528,7 @@ final class MeadowMapSettingsViewController: UIViewController {
                     self.result=map;self.preview.map=map;self.enterButton.isEnabled=true;self.startCampaignButton.isEnabled=true
                     self.encounters.text=summary
                     let camps=map.map.nodes.filter{$0.kind == .start}.count
-                    self.status.text="\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地 \(config.empty)"+(camps>1 ? " · \(camps) 个营地":"")
+                    self.status.text="\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地 \(config.empty)（小游戏 \(config.arcade ?? 0) · 商店 \(config.empty-(config.arcade ?? 0))）"+(camps>1 ? " · \(camps) 个营地":"")
                 case .failure(let error): self.status.text=error.localizedDescription
                 }
             }
