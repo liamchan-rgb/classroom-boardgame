@@ -112,8 +112,21 @@ import MeadowBattleSupport
     /// The line under the board: what just happened.
     @Published var banner: String?
     @Published var rewarded = false
-    /// Free shop-wheel spins earned and not spun yet, one entry per spin (a win, a gift tile, every 3 arena wins).
+    /// Free shop-wheel spins earned and not spun yet, one entry per spin (end of a game: every student; a gift tile,
+    /// every 3 arena wins: those players).
     @Published var prizeSpins: [String] = []
+    /// The boss's drop, played like a battle drop: the pieces fly out of the boss to each student, then the
+    /// "you received" card (closed with 收下 or a tap on the preview). The finale waits until it is closed.
+    struct LootDrop: Identifiable { let id: Int; let student: String; let item: String }
+    struct LootCard { let title: String; let subtitle: String; let gains: [MeadowGain]; let catalog: GameCatalog? }
+    @Published var lootDrops: [LootDrop] = []
+    @Published var lootAt: Date?
+    var lootCatalog: GameCatalog?
+    @Published var lootCard: LootCard?
+    @Published var lootShowing = false
+    /// Seconds from `lootAt` until the last piece has reached its student.
+    static func lootShowerLength(_ count: Int) -> Double { 0.12 * Double(max(0, count - 1)) + 0.6 + 0.25 + 2.4 + 0.45 }
+    func closeLootCard() { lootCard = nil; lootShowing = false }
     /// Game rewards (besides the questions' own): a success pays its difficulty (coins + a movement step), a win
     /// opens the prize wheel, a fallen boss leaves epic gear. Handled by the coordinator.
     enum Payout { case pay(ids: [String], level: Int, why: String), wheel(ids: [String], why: String), bossLoot, brawlPrizes }
@@ -471,7 +484,7 @@ import MeadowBattleSupport
             case .boss:
                 let wasOn = boss?.outcome == nil
                 boss?.resolve(q, dice: &dice)
-                if wasOn, boss?.outcome == .won { payout(.bossLoot) }
+                if wasOn, boss?.outcome == .won { lootShowing = true; payout(.bossLoot) }
                 if let b = boss {
                     let total = b.lastHits.reduce(0) { $0 + $1.damage }
                     banner = b.outcome == .won ? "Boss 倒下了！全班胜利！" : b.outcome == .lost ? "心都没了……下次再来！"
@@ -498,7 +511,7 @@ import MeadowBattleSupport
                         default: break
                         }
                     }
-                    if let w = r.winner, let s = r.sides.first(where: { $0.id == w }) { payout(.wheel(ids: s.members, why: "冲过终点")) }
+                    if r.winner != nil { payout(.wheel(ids: students.map(\.id), why: "冲过终点")) }
                 }
             case .arena:
                 guard let before = arena else { return }
@@ -611,7 +624,7 @@ import MeadowBattleSupport
             let who = m.current.map { name($0.id) } ?? ""
             m.judge(right: right); memory = m; beat += 1
             if right { emitMemoryFX(matchedIndices, kind: .claimed, sideID: winnerSideID) }
-            if m.finished { payout(.wheel(ids: winners, why: "翻牌获胜")) }
+            if m.finished { payout(.wheel(ids: students.map(\.id), why: "翻牌结束")) }
             banner = m.finished ? "宝箱全部找到了！" : right ? "\(who) 拿走宝箱，再翻一次！" : "读错了，宝箱合上，轮到 \(m.current.map { name($0.id) } ?? "")"
         }
     }
@@ -784,7 +797,7 @@ extension MeadowTeacherCoordinator {
     func rewardMiniGameWinners() {
         guard let g = miniGame else { return }
         if g.kind == .boss { if !g.rewarded { grantBossLoot(g) }; return }
-        let ids = g.prizeSpins.isEmpty ? g.winners : g.prizeSpins
+        let ids = g.prizeSpins.isEmpty ? (g.finished ? g.students.map(\.id) : g.winners) : g.prizeSpins
         guard !ids.isEmpty else { message = "没有获胜的同学。"; revision += 1; return }
         openMiniGameWheel(ids, model: g, delay: 0)
     }
@@ -853,12 +866,14 @@ extension MeadowTeacherCoordinator {
     }
     /// The boss fell: every student gets one epic or legendary piece of equipment in their pack (each one GM step).
     func grantBossLoot(_ model: MiniGameModel) {
-        guard !model.rewarded, let c = campaign else { return }
+        guard !model.rewarded, let c = campaign else { model.lootShowing = false; return }
+        let before = c.engine.state
         let pool = c.engine.catalog.items.filter { $0.kind == .equipment && MeadowItemRarity.of($0.id, item: $0) >= .epic }.map(\.id)
         var dice = MiniGameDice(seed: UInt64(Date().timeIntervalSince1970 * 1000))
         let loot = MiniGameRewards.bossLoot(students: model.students.map(\.id), pool: pool, dice: &dice)
-        guard !loot.isEmpty else { message = "没有可发的史诗装备。"; revision += 1; return }
+        guard !loot.isEmpty else { model.lootShowing = false; message = "没有可发的史诗装备。"; revision += 1; return }
         var lines: [String] = []
+        var drops: [MiniGameModel.LootDrop] = []
         for s in model.students {
             guard let item = loot[s.id], let unit = c.engine.state.units[s.id] else { continue }
             var edit = TeacherPlayerEdit(unit: unit)
@@ -866,9 +881,22 @@ extension MeadowTeacherCoordinator {
             do {
                 try backend.editPlayer(s.id, value: edit, role: .teacher)
                 lines.append("\(s.name) \((try? c.engine.catalog.item(item).name) ?? item)")
+                drops.append(.init(id: drops.count, student: s.id, item: item))
             } catch { message = "装备没发出：" + error.localizedDescription }
         }
         model.rewarded = true
+        // After the boss has dissolved: the pieces drop out and fly to their students, then the card.
+        let start = Date().addingTimeInterval(0.9)
+        model.lootCatalog = c.engine.catalog; model.lootDrops = drops; model.lootAt = start
+        let gains = MeadowGain.between(before, c.engine.state), catalog = c.engine.catalog
+        if drops.isEmpty { model.lootShowing = false } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9 + MiniGameModel.lootShowerLength(drops.count) + 0.3) { [weak self, weak model] in
+                guard let self, let model, self.miniGame === model else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    model.lootCard = .init(title: "击败 Boss", subtitle: "战利品已放入各自行囊", gains: gains, catalog: catalog)
+                }
+            }
+        }
         model.banner = "Boss 掉落：" + lines.joined(separator: "、")
         model.beat += 1
         renderer?.classroomRefresh()
@@ -929,6 +957,10 @@ private struct MiniGameBarContent: View {
                         }
                     }
                 }
+                if model.lootCard != nil {
+                    Button { model.closeLootCard() } label: { Label("收下", systemImage: "checkmark") }
+                        .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: true))
+                }
                 if model.finished {
                     if model.kind == .boss {
                         Button { game.rewardMiniGameWinners() } label: { Label(model.rewarded ? "史诗装备已发" : "发史诗装备", systemImage: "shield.lefthalf.filled") }
@@ -938,14 +970,16 @@ private struct MiniGameBarContent: View {
                             Button { game.confirmLockTowerHeirlooms() } label: { Label("确认锁定传承", systemImage: "lock.shield.fill") }
                                 .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         } else {
-                            Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
-                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
+                            Button { game.rewardMiniGameWinners() } label: { Label("全员转盘", systemImage: "chart.pie.fill") }
+                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
                     } else if model.kind == .brawl {
                         Label("奖品已放进行囊", systemImage: "gift.fill").font(.subheadline.bold()).foregroundStyle(.orange)
+                    } else if model.kind == .camp && model.camp?.outcome != .won {
+                        Label("营地失守，没有转盘", systemImage: "shield.slash").font(.subheadline.bold()).foregroundStyle(.secondary)
                     } else {
-                        Button { game.rewardMiniGameWinners() } label: { Label("获胜者转盘", systemImage: "chart.pie.fill") }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true)).disabled(model.winners.isEmpty)
+                        Button { game.rewardMiniGameWinners() } label: { Label(model.prizeSpins.isEmpty ? "全员转盘" : "全员转盘（剩 \(model.prizeSpins.count) 次免费）", systemImage: "chart.pie.fill") }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                     }
                     Button { game.startMiniGame(model.kind) } label: { Label("再来一局", systemImage: "arrow.clockwise") }.buttonStyle(GlassIconButtonStyle())
                 } else if model.kind == .arena {
@@ -1173,6 +1207,7 @@ final class MiniGameStageTouchView: UIView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         defer { pressedCard = nil; pressedPoint = nil }
+        if let model, model.lootCard != nil { model.closeLootCard(); return }
         guard let pt = touches.first?.location(in: self), let model, let m = model.memory else { return }
         // Ignore accidental long drags; tolerate small trackpad/finger jitter up to 24pt.
         if let start = pressedPoint, hypot(pt.x - start.x, pt.y - start.y) > 24 { return }
@@ -2463,6 +2498,15 @@ struct MiniGameStage: View {
                     // Layer 4: Crisp minimal UI HUD (no verbose explanatory bottom banners on public screen)
                     MiniGameChromeLayer(model: model, unit: unit)
                         .frame(width: stageSize.width, height: stageSize.height)
+
+                    // Layer 5: the boss's drop card, the same card as after a battle.
+                    if let card = model.lootCard {
+                        MiniGameLootCardView(card: card) { model.closeLootCard() }
+                            .frame(width: 1280, height: 720)
+                            .scaleEffect(unit)
+                            .frame(width: stageSize.width, height: stageSize.height)
+                            .transition(.opacity)
+                    }
                 }
                 .frame(width: stageSize.width, height: stageSize.height)
             }
@@ -2504,7 +2548,7 @@ private struct MiniGameChromeLayer: View {
                 }
                 Spacer()
             }
-            if model.finished && model.kind != .tower && model.kind != .brawl { MiniGameFinale(model: model, unit: unit) }
+            if model.finished && model.kind != .tower && model.kind != .brawl && !model.lootShowing { MiniGameFinale(model: model, unit: unit) }
         }
     }
 
@@ -2577,6 +2621,129 @@ private struct MiniGameFinale: View {
         }
         .onAppear { withAnimation(.spring(response: 0.55, dampingFraction: 0.62).delay(0.25)) { pop = true } }
     }
+}
+
+/// The boss's drop on the mini-game stage, played like `MeadowLootShower` after a battle: each piece pops out of the
+/// boss in an arc, lands and bounces, waits in its rarity's light beam with "品级 · 名字" above it, then flies to the
+/// student and bursts into the pickup light.
+private struct BossLootShower: View {
+    let drops: [MiniGameModel.LootDrop]
+    let startedAt: Date
+    let from: CGPoint
+    let landCenterX: CGFloat
+    let ground: CGFloat
+    let targets: [String: CGPoint]
+    let names: [String: String]
+    let catalog: GameCatalog?
+    let unit: CGFloat
+    private static let fly = 0.6, bounce = 0.25, rest = 2.4, collect = 0.45
+
+    var body: some View {
+        let n = drops.count
+        let spacing = min(250, 660 / CGFloat(max(1, n - 1))) * unit
+        ZStack(alignment: .topLeading) {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let now = ctx.date.timeIntervalSince(startedAt)
+                ZStack(alignment: .topLeading) {
+                    ForEach(drops) { d in
+                        piece(d, n: n, spacing: spacing, time: now - 0.12 * Double(d.id))
+                    }
+                }
+            }
+            // Pickup light on the student when the piece arrives.
+            ForEach(drops) { d in
+                if let target = targets[d.student] {
+                    let r = rarity(d.item)
+                    HD2DPixelFXEffect(clipID: "collect" + (r.clipSuffix ?? "Rare"), playedAt: startedAt, anchor: target,
+                                      pixelScale: 2.2 * unit, delay: 0.12 * Double(d.id) + Self.fly + Self.bounce + Self.rest + Self.collect)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func rarity(_ item: String) -> MeadowItemRarity { MeadowItemRarity.of(item, item: try? catalog?.item(item)) }
+
+    @ViewBuilder private func piece(_ d: MiniGameModel.LootDrop, n: Int, spacing: CGFloat, time t: Double) -> some View {
+        let r = rarity(d.item)
+        let land = CGPoint(x: landCenterX + (CGFloat(d.id) - CGFloat(n - 1) / 2) * spacing, y: ground + CGFloat(d.id % 2) * 22 * unit)
+        let target = targets[d.student] ?? from
+        let collectAt = Self.fly + Self.bounce + Self.rest
+        if t >= 0 && t < collectAt + Self.collect {
+            let (pos, scale): (CGPoint, CGFloat) = {
+                if t < Self.fly {
+                    let k = t / Self.fly
+                    return (CGPoint(x: from.x + (land.x - from.x) * k, y: from.y + (land.y - from.y) * k - CGFloat(sin(k * .pi)) * 120 * unit), 1)
+                } else if t < Self.fly + Self.bounce {
+                    let k = (t - Self.fly) / Self.bounce
+                    return (CGPoint(x: land.x, y: land.y - CGFloat(sin(k * .pi)) * 18 * unit), 1)
+                } else if t < collectAt {
+                    return (CGPoint(x: land.x, y: land.y - CGFloat(1 + sin((t - Self.fly) * 4)) * 3 * unit), 1)
+                } else {
+                    let k = (t - collectAt) / Self.collect, e = k * k
+                    return (CGPoint(x: land.x + (target.x - land.x) * e, y: land.y + (target.y - land.y) * e - CGFloat(sin(k * .pi)) * 50 * unit), 1 - 0.55 * k)
+                }
+            }()
+            let settled = t >= Self.fly && t < collectAt
+            let side = (r >= .rare ? 84 : 66) * unit
+            ZStack(alignment: .topLeading) {
+                if settled, let suffix = r.clipSuffix, let clip = MeadowPixelFX.clips["lootBeam" + suffix] {
+                    let images = MeadowPixelFX.images(clip)
+                    let f = Int((t - Self.fly) * 20) % max(1, clip.n)
+                    let idx = f + (clip.back && clip.front ? clip.n : 0)
+                    let px = 2.0 * unit
+                    if idx < images.count {
+                        Image(uiImage: UIImage(cgImage: images[idx])).resizable().interpolation(.none)
+                            .frame(width: CGFloat(clip.w) * px, height: CGFloat(clip.h) * px)
+                            .position(x: land.x - (CGFloat(clip.ox) - CGFloat(clip.w) / 2) * px, y: land.y - (CGFloat(clip.oy) - CGFloat(clip.h) / 2) * px)
+                            .opacity(min(1, (t - Self.fly) / 0.25))
+                    }
+                }
+                Image(uiImage: icon(d.item)).resizable().interpolation(.none)
+                    .frame(width: side, height: side)
+                    .shadow(color: Color(r.color).opacity(r >= .rare ? 0.8 : 0), radius: 10 * unit)
+                    .scaleEffect(scale)
+                    .position(x: pos.x, y: pos.y - side / 2)
+                if settled {
+                    let k = min(1, (t - Self.fly) / 0.3)
+                    VStack(spacing: 3 * unit) {
+                        Text("\(r.title) · \((try? catalog?.item(d.item).name) ?? d.item)")
+                            .font(.system(size: (r == .legendary ? 26 : 22) * unit, weight: .heavy, design: .rounded))
+                            .foregroundStyle(Color(r.color))
+                            .shadow(color: .black.opacity(0.9), radius: 1.5 * unit)
+                            .shadow(color: Color(r.color).opacity(0.9), radius: 8 * unit)
+                        Text("给 " + (names[d.student] ?? ""))
+                            .font(.system(size: 15 * unit, weight: .heavy, design: .rounded)).foregroundStyle(.white)
+                            .padding(.horizontal, 8 * unit).padding(.vertical, 2 * unit)
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                    }
+                    .fixedSize()
+                    .scaleEffect(0.6 + 0.4 * k + (k < 1 ? sin(k * .pi) * 0.25 : 0))
+                    // Neighbours' labels sit at two heights so they never cover each other.
+                    .position(x: land.x, y: land.y - side - 40 * unit - 10 * k * unit - CGFloat(d.id % 2) * 62 * unit)
+                }
+            }
+        }
+    }
+
+    private func icon(_ item: String) -> UIImage {
+        let image = MeadowItemIcon.image(item, item: try? catalog?.item(item))
+        return image.images?.first ?? image
+    }
+}
+
+/// The battle's "you received" card (`MeadowGainPopup`) on the mini-game stage, at 1280×720.
+private struct MiniGameLootCardView: UIViewRepresentable {
+    let card: MiniGameModel.LootCard
+    let onClose: () -> Void
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1280, height: 720))
+        host.backgroundColor = .clear
+        MeadowGainPopup.present(in: host, title: card.title, subtitle: card.subtitle, gains: card.gains, catalog: card.catalog,
+                                emptyText: "这次没有掉落。", onClose: onClose)
+        return host
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 // MARK: - 1. 全班打Boss (HD-2D Twilight Boss Sanctum Battle — Left Party vs Right Boss!)
@@ -2729,6 +2896,21 @@ private struct BossStage: View {
                     .zIndex(540)
                 HD2DPixelFXEffect(clipID: "collectLegendary", playedAt: victoryFXAt, anchor: bossFoot, pixelScale: 2.1 * unit, delay: 0.14)
                     .zIndex(545)
+
+                // The boss's drop: each student's piece pops out, waits in its rarity beam, then flies to them.
+                if let lootAt = model.lootAt, !model.lootDrops.isEmpty {
+                    let heroH = (model.students.count > 4 ? 174 : 196) * unit
+                    BossLootShower(
+                        drops: model.lootDrops, startedAt: lootAt, from: bossHitPt,
+                        landCenterX: 640 * unit, ground: 604 * unit,
+                        targets: Dictionary(uniqueKeysWithValues: model.students.enumerated().map { i, s in
+                            (s.id, CGPoint(x: spots[i].x, y: spots[i].y - heroH * 0.06))
+                        }),
+                        names: Dictionary(uniqueKeysWithValues: model.students.map { ($0.id, $0.name) }),
+                        catalog: model.lootCatalog, unit: unit
+                    )
+                    .zIndex(900)
+                }
 
                 // Authentic Species Boss Counterattack VFX (direction: -1 facing LEFT toward heroes!)
                 if let proj = cue.projectile {
