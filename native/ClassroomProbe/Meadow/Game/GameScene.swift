@@ -17,7 +17,14 @@ final class GameScene: SKScene {
     var selectedCampaignPlayerID:String {guard let campaign else{return "p1"};return campaign.selectedPlayerID}
     var campaignCamera:MeadowCampaignCamera { .init(x:Double(cameraCenter.x),y:Double(cameraCenter.y),zoom:Double(zoom)) }
     private func campaignSiteSymbol(_ id:Int?)->String? {
-        guard let id,let campaign,let kind=campaign.siteKind(node:id) else{return nil}
+        guard let id else{return nil}
+        guard let campaign else{
+            // Map preview (no trip yet): empty places show the shop / mini-game spot the seed gives them.
+            guard world.definition.discoveries.contains(where:{$0.nodeID==id && $0.kind=="empty"}) else{return nil}
+            let kind=CampaignSiteRules.kind(node:MapNode(id:id,name:"",kind:.empty),seed:world.definition.seed)
+            return kind == .shop ? "商":kind == .arcade ? "戏":nil
+        }
+        guard let kind=campaign.siteKind(node:id) else{return nil}
         if campaign.engine.state.map.nodes.first(where:{$0.id==id})?.siteResolved==true{return "✓"}
         if kind == .satchel,campaign.quizQuestion(node:id) != nil {return "题"}
         return kind == .shop ? "商":kind == .spring ? "泉":kind == .arcade ? "戏":"事"

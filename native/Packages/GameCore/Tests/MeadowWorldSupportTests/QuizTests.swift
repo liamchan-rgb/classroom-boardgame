@@ -42,7 +42,11 @@ final class QuizTests:XCTestCase {
     }
     private func quizSession(_ bank:[QuizQuestion])throws->MeadowCampaignSession {
         var c=MeadowMapConfiguration.suggested(total:10,seed:31827);c.combat=0;c.boss=0;c.reward=0;c.empty=9;c.extraRoads=0
-        return try MeadowCampaignSession.new(layout:MeadowMapGenerator.generate(c),quizBank:bank)
+        let s=try MeadowCampaignSession.new(layout:MeadowMapGenerator.generate(c),quizBank:bank)
+        // Lost satchels are no longer seeded; a place explicitly set to one still turns into a quiz spot.
+        let here=Set(s.engine.state.players.map(\.nodeID))
+        for n in s.engine.state.map.nodes.filter({$0.kind == .empty && !here.contains($0.id)}).prefix(3) {try s.configureSite(node:n.id,configuration:.init(kind:.satchel))}
+        return s
     }
     func testFindEventsBecomeQuizzesAndPayOnlyForRightAnswers()throws {
         let bank=try QuizBankParser.parse(Data(sample.utf8)),s=try quizSession(bank)
@@ -51,8 +55,7 @@ final class QuizTests:XCTestCase {
         for n in nodes {XCTAssertNotNil(s.quizQuestion(node:n.id))}
         XCTAssertNil(s.engine.state.map.nodes.first{s.siteKind(node:$0.id) == .spring}.flatMap{s.quizQuestion(node:$0.id)})
         let target=nodes[0]
-        try s.beginTravel(to:target.id)
-        while s.travel != nil {if !s.isMoving{try s.refillMovement(usingCoins:false);try s.setPaused(false)};try s.advanceTravel(distance:100000)}
+        try s.walkAll(to:target.id)
         let q=try XCTUnwrap(s.quizQuestion(node:target.id)),coins=s.engine.state.units["p1"]!.coins,score=s.engine.state.units["p1"]!.score
         XCTAssertTrue(try s.answerQuiz(actor:"p1",choice:q.answer))
         XCTAssertEqual(s.engine.state.units["p1"]!.coins,coins+q.reward);XCTAssertEqual(s.engine.state.units["p1"]!.score,score+1)
@@ -68,8 +71,7 @@ final class QuizTests:XCTestCase {
     func testWrongAnswerResolvesWithoutRewardAndNoBankKeepsFinds()throws {
         let bank=try QuizBankParser.parse(Data(sample.utf8)),s=try quizSession(bank)
         let target=s.engine.state.map.nodes.first{$0.kind == .empty && s.siteKind(node:$0.id) == .satchel}!
-        try s.beginTravel(to:target.id)
-        while s.travel != nil {if !s.isMoving{try s.refillMovement(usingCoins:false);try s.setPaused(false)};try s.advanceTravel(distance:100000)}
+        try s.walkAll(to:target.id)
         let q=try XCTUnwrap(s.quizQuestion(node:target.id)),coins=s.engine.state.units["p1"]!.coins
         XCTAssertFalse(try s.answerQuiz(actor:"p1",choice:(q.answer+1)%q.options.count))
         XCTAssertEqual(s.engine.state.units["p1"]!.coins,coins);XCTAssertTrue(s.siteAvailable(actor:"p1"))
@@ -134,8 +136,7 @@ final class QuizTests:XCTestCase {
     }
     private func arrive(_ s:MeadowCampaignSession)throws->MapNode {
         let target=s.engine.state.map.nodes.first{$0.kind == .empty && s.siteKind(node:$0.id) == .satchel}!
-        try s.beginTravel(to:target.id)
-        while s.travel != nil {if !s.isMoving{try s.refillMovement(usingCoins:false);try s.setPaused(false)};try s.advanceTravel(distance:100000)}
+        try s.walkAll(to:target.id)
         return target
     }
     func testRightAnswersPayByDifficultyWithAMovementStep()throws {
@@ -632,8 +633,11 @@ final class QuizTests:XCTestCase {
         XCTAssertFalse(s.canUndoQuizRun(mark2,ids:[id]));XCTAssertThrowsError(try s.undoQuizRun(mark2,ids:[id]))
     }
     func testOneMovementStepPerQuestionPerTeam()throws {
-        let s=try quizSession([QuizBankParser.flashcard(front:"cat",back:"猫",distractors:[]),QuizBankParser.flashcard(front:"dog",back:"狗",distractors:[])])
-        _=try arrive(s)  // walking uses up part of the bar
+        let walked=try quizSession([QuizBankParser.flashcard(front:"cat",back:"猫",distractors:[]),QuizBankParser.flashcard(front:"dog",back:"狗",distractors:[])])
+        _=try arrive(walked)
+        // Walking has used up most of the bar.
+        var save=walked.snapshot;save.movement?.remaining=MeadowMovementRules.distancePerStep
+        let s=try MeadowCampaignSession(save:save)
         let team=s.engine.state.units["p1"]!.teamID
         XCTAssertEqual(s.engine.state.units["p2"]!.teamID,team)
         let step=MeadowMovementRules.distancePerStep,cap=s.movement(team:team).capacity

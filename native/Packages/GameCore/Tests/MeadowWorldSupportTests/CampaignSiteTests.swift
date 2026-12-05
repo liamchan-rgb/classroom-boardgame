@@ -11,8 +11,13 @@ final class CampaignSiteTests:XCTestCase {
         return try MeadowCampaignSession(save:save,persist:persist)
     }
     private func move(_ s:MeadowCampaignSession,to kind:CampaignSiteKind)throws {
-        let target=try XCTUnwrap(s.engine.state.map.nodes.first{$0.kind == .empty && s.siteKind(node:$0.id)==kind})
-        try s.walkAll(to:target.id)
+        // Satchels and springs are no longer seeded: set one up on an empty place (a teacher can still).
+        var target=s.engine.state.map.nodes.first{$0.kind == .empty && s.siteKind(node:$0.id)==kind}
+        if target==nil {
+            let spot=try XCTUnwrap(s.engine.state.map.nodes.first{n in n.kind == .empty && !s.engine.state.players.contains(where:{p in p.nodeID==n.id})})
+            try s.configureSite(node:spot.id,configuration:.init(kind:kind));target=spot
+        }
+        try s.walkAll(to:target!.id)
     }
     func testAllCatalogPurchasableItemsChargeOnlyBuyerAndNeverEquip()throws {
         var rich=try session().snapshot
@@ -87,7 +92,7 @@ final class CampaignSiteTests:XCTestCase {
             XCTAssertEqual(s.siteKind(node:node.id),CampaignSiteRules.kind(node:node,seed:s.engine.state.map.seed))
         }}
         XCTAssertEqual(s.snapshot,before)
-        XCTAssertEqual(CampaignSiteRules.kind(node:MapNode(id:3,name:"empty",kind:.empty),seed:31827),.spring)
+        XCTAssertEqual(CampaignSiteRules.kind(node:MapNode(id:3,name:"empty",kind:.empty),seed:31827),.arcade)
         let expected=s.engine.state.map.nodes.map{s.siteKind(node:$0.id)}
         var shifted=before;_ = try shifted.archive.state.random.next(upperBound:20)
         let resumed=try MeadowCampaignSession(save:shifted)
