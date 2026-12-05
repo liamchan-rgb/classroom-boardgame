@@ -1,44 +1,21 @@
 import Foundation
 import ClassroomGameCore
 
-public extension CampaignSiteRules {
-    /// The empty places a new trip turns into mini-game spots: about one in three (none with fewer than two empty
-    /// places), taken from the most common seeded service first so shops, lost satchels and springs all stay.
-    static func arcadeNodes(map:GameMap)->[Int] {
-        let empties=map.nodes.filter{$0.kind == .empty && $0.siteConfiguration == nil}
-        guard empties.count>=2 else{return []}
-        let want=max(1,empties.count/3)
-        func mix(_ id:Int)->UInt64 {
-            var v=map.seed ^ (UInt64(truncatingIfNeeded:id) &* 0xd6e8feb86659fd93) ^ 0x41524341444531
-            v=(v ^ (v >> 31)) &* 0x94d049bb133111eb
-            return v ^ (v >> 29)
-        }
-        var groups=Dictionary(grouping:empties){kind(node:$0,seed:map.seed)!}.mapValues{$0.sorted{mix($0.id)<mix($1.id)}}
-        var picked:[Int]=[]
-        while picked.count<want {
-            // The biggest group gives one up while it has more than one; the order inside a group is seeded.
-            guard let key=groups.filter({$0.value.count>1}).max(by:{a,b in a.value.count==b.value.count ? a.key.rawValue>b.key.rawValue:a.value.count<b.value.count})?.key else{break}
-            picked.append(groups[key]!.removeFirst().id)
-        }
-        if picked.isEmpty,let any=empties.min(by:{mix($0.id)<mix($1.id)}) {picked.append(any.id)}
-        return picked.sorted()
-    }
-}
-
 public extension MeadowCampaignSession {
-    /// GM: what a monster drops (nil: back to its catalog drops).
-    @discardableResult func setMonsterDrops(_ id:String,drops:[DropDefinition]?)throws->OperationReceipt {
-        try engine.apply(.setMonsterDrops(unit:id,drops:drops))
+    /// GM: what a monster drops for one student (nil: back to the catalog drops); teammates are not affected.
+    @discardableResult func setMonsterDrops(_ id:String,student:String,drops:[DropDefinition]?)throws->OperationReceipt {
+        try engine.apply(.setMonsterDrops(unit:id,student:student,drops:drops))
     }
-    /// The drops a monster will roll when it falls.
-    func monsterDrops(_ id:String)->[DropDefinition] {
+    /// The drops `student` rolls when the monster falls: their GM list, or the catalog's item drops.
+    func monsterDrops(_ id:String,student:String)->[DropDefinition] {
         guard let u=engine.state.units[id],u.kind == .monster else{return []}
-        return u.dropOverride ?? ((try? engine.catalog.monster(u.templateID).drops) ?? [])
+        if let own=u.dropOverrides?[student] {return own}
+        return ((try? engine.catalog.monster(u.templateID).drops) ?? []).filter{$0.itemID != nil}
     }
     static func siteSummary(layout:GeneratedMeadowMap)->String {
         let names:[CampaignSiteKind:String]=[.shop:"行商",.satchel:"失物",.spring:"清泉",.arcade:"小游戏"]
         let rows=layout.map.nodes.filter{$0.kind == .empty}.map{node in "#\(node.id) \(names[CampaignSiteRules.kind(node:node,seed:layout.map.seed)!]!)"}
-        return "营地可交易；空地点服务由地图种子固定（不新增节点）："+(rows.isEmpty ? "无空地点，无额外事件。":rows.joined(separator:"、"))
+        return "营地可交易；空地点为行商或小游戏点（由地图种子固定）："+(rows.isEmpty ? "无空地点。":rows.joined(separator:"、"))
     }
     @discardableResult func configureSite(node:Int,configuration:CampaignSiteConfiguration)throws->OperationReceipt {
         guard canManageInventory else{throw GameError("请先停下移动并结束战斗，再编辑地点。")};return try engine.apply(.configureCampaignSite(node:node,configuration:configuration))

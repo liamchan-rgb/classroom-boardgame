@@ -875,7 +875,10 @@ private final class MeadowMapThumbnail: UIView {
             guard let node=map.map.nodes.first(where:{$0.id==prop.nodeID}) else { continue }
             let badge=point(prop.x,prop.y-Double(SceneDefinition.landmarkBadgeRise(asset:prop.asset,width:CGFloat(prop.width)))),r:CGFloat=5
             colors[node.kind.rawValue]?.setFill();UIBezierPath(ovalIn:CGRect(x:badge.x-r,y:badge.y-r,width:r*2,height:r*2)).fill()
-            let text=names[node.kind.rawValue] ?? "?"
+            // Empty places show what they will be on the trip: a shop or a mini-game spot.
+            let site=node.kind == .empty ? CampaignSiteRules.kind(node:node,seed:map.map.seed):nil
+            if let site {(site == .shop ? UIColor.systemOrange:UIColor.systemTeal).setFill();UIBezierPath(ovalIn:CGRect(x:badge.x-r,y:badge.y-r,width:r*2,height:r*2)).fill()}
+            let text=site == .shop ? "商":site == .arcade ? "戏":names[node.kind.rawValue] ?? "?"
             (text as NSString).draw(in:CGRect(x:badge.x-4,y:badge.y-5,width:10,height:11),withAttributes:[.font:UIFont.boldSystemFont(ofSize:8),.foregroundColor:UIColor.black])
         }
     }
