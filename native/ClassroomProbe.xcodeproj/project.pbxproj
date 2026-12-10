@@ -16,6 +16,46 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "B103E9354A9F3DDB1F1F5FFF";
 		};
+		"66E014F6040E8035CA2E04D9" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessCoordinator.swift";
+			"sourceTree" = "<group>";
+		};
+		"9EBA9D45042FE23A3D850E8A" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "66E014F6040E8035CA2E04D9";
+		};
+		"D09523AA718F50875270BFEB" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessSetupSheet.swift";
+			"sourceTree" = "<group>";
+		};
+		"0ACBEA030D2F490D6F08F57F" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D09523AA718F50875270BFEB";
+		};
+		"ECD6B88F85BCB08103B12DC5" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessBookAndWheelViews.swift";
+			"sourceTree" = "<group>";
+		};
+		"EF4F17EEEF9716D446E3FC7A" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "ECD6B88F85BCB08103B12DC5";
+		};
+		"B7F2CAA1F7437DF64A3354AE" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessStageView.swift";
+			"sourceTree" = "<group>";
+		};
+		"F7DBEBD7D1D9CF54747A9F5B" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "B7F2CAA1F7437DF64A3354AE";
+		};
 		"8DAD735FF852A6E22D7C5ABA" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1179,6 +1219,10 @@
 			"isa" = "PBXGroup";
 			"children" = (
 				"B103E9354A9F3DDB1F1F5FFF",
+				"66E014F6040E8035CA2E04D9",
+				"D09523AA718F50875270BFEB",
+				"ECD6B88F85BCB08103B12DC5",
+				"B7F2CAA1F7437DF64A3354AE",
 				"8DAD735FF852A6E22D7C5ABA",
 				"BB1DD23B742D95140DD0D1D5",
 				"FEE4240556D460778CACF252",
@@ -1373,6 +1417,10 @@
 			"buildActionMask" = "2147483647";
 			"files" = (
 				"48CD02DF754AD4A38EF8C21B",
+				"9EBA9D45042FE23A3D850E8A",
+				"0ACBEA030D2F490D6F08F57F",
+				"EF4F17EEEF9716D446E3FC7A",
+				"F7DBEBD7D1D9CF54747A9F5B",
 				"324264E51A3197C213B72CE2",
 				"CB8E34ADA3C5B9FBAE46DF56",
 				"EBFCD21BF96244EFBA4F75E5",

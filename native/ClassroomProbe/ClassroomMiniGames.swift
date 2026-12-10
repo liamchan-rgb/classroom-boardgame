@@ -666,33 +666,64 @@ enum MiniGamePalette {
 
 extension MeadowTeacherCoordinator {
     func startMiniGame(_ kind: MiniGameModel.Kind, memoryPairs: Int? = nil) {
-        guard let c = campaign else { message = "先打开一个行程（学生名单）再玩小游戏。"; revision += 1; return }
-        let students = c.engine.state.players.filter { !$0.host }
+        let bridgeState: GameState
+        let usedCatalog: GameCatalog
+        let usedBank: [QuizQuestion]
+        let usedCourse: [Int]
+        let usedPlayerIDs: [String]
+        let usedClassName: String?
+        if let c = campaign, !autoChess.active {
+            bridgeState = c.engine.state
+            usedCatalog = c.engine.catalog
+            usedBank = c.quizBank
+            usedCourse = c.courseIndices
+            usedPlayerIDs = c.playerIDs
+            usedClassName = towerClassName(c)
+        } else if autoChess.active, let state = autoChess.makeMiniGameBridgeState(), let acState = autoChess.engine?.state {
+            bridgeState = state
+            usedCatalog = autoChess.catalog
+            let libQuestions = QuizLibrary.shared.activeQuestions.isEmpty ? QuizLibrary.shared.questions : QuizLibrary.shared.activeQuestions
+            usedBank = libQuestions
+            usedCourse = Array(libQuestions.indices)
+            usedPlayerIDs = acState.heroes.map(\.id)
+            usedClassName = acState.config.className
+        } else {
+            message = "先打开一个行程或启动自走棋测试版再玩小游戏。"; revision += 1; return
+        }
+
+        let students = bridgeState.players.filter { !$0.host }
         if kind == .arena, students.count < 2 { message = "擂台王至少要两名学生。"; revision += 1; return }
         if kind == .brawl, students.count < 2 { message = "怪物大乱斗至少要两名学生。"; revision += 1; return }
-        if kind == .memory, MemoryMatch.candidates(c.quizBank, among: c.courseIndices).count < 2 {
+        if kind == .memory, MemoryMatch.candidates(usedBank, among: usedCourse).count < 2 {
             message = "翻牌寻宝需要当前课程至少 2 张★/★★单词闪卡。"; revision += 1; return
         }
-        if kind != .memory, kind != .brawl, c.courseIndices.isEmpty { message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return }
+        if !autoChess.active, kind != .memory, kind != .brawl, usedCourse.isEmpty {
+            message = "当前课程没有题，先在题库里选课或导入。"; revision += 1; return
+        }
         settleTowerIfNeeded()
         if quizActive { abortQuiz() }
         miniGame?.stopTowerTimer()
+        autoChess.miniGameQuestion = nil
         // Freeze underlying map movement & battle AI while the mini-game covers the stage.
-        if c.isMoving { try? c.setPaused(true); renderer?.classroomRefresh() }
+        if let c = campaign, c.isMoving { try? c.setPaused(true); renderer?.classroomRefresh() }
         cancelEnemyWork()
         skippedPrompt = nil
-        let towerClass = towerClassName(c)
-        let bestRecord = try? TowerProgressStore().bestRecord(className: towerClass)
+        let bestRecord = try? TowerProgressStore().bestRecord(className: usedClassName)
         let model = MiniGameModel(
             kind: kind,
-            state: c.engine.state,
-            catalog: c.engine.catalog,
-            className: towerClass,
+            state: bridgeState,
+            catalog: usedCatalog,
+            className: usedClassName,
             bestTowerFloor: bestRecord?.bestFloor ?? 0,
-            playerIDs: c.playerIDs,
-            seats: { [weak self] in self?.seatNumber($0) ?? 0 },
-            bank: c.quizBank,
-            course: c.courseIndices,
+            playerIDs: usedPlayerIDs,
+            seats: { [weak self] id in
+                if let idx = usedPlayerIDs.firstIndex(of: id), self?.campaign == nil {
+                    return idx + 1
+                }
+                return self?.seatNumber(id) ?? 0
+            },
+            bank: usedBank,
+            course: usedCourse,
             memoryPairs: memoryPairs
         )
         model.banner = nil
@@ -708,13 +739,14 @@ extension MeadowTeacherCoordinator {
             self.handleMiniGamePayout(p, model: model)
         }
         withAnimation(.easeOut(duration: 0.3)) { miniGame = model }
-        message = "\(kind.title)开始：" + (kind == .memory ? "直接点击舞台上的卡牌即可翻开，顶部可自定义卡牌张数" : kind == .brawl ? "在下方填每人 0–500 的数值，再点“开战”" : "点“出题”或按 ⇧Q 出全班题")
+        message = "\(kind.title)开始：" + (kind == .memory ? "直接点击舞台上的卡牌即可翻开，顶部可自定义卡牌张数" : kind == .brawl ? "在下方填每人 0–500 的数值，再点“开战”" : "点“出题”出题并判定对错")
         revision += 1
     }
     func endMiniGame() {
         let settled = settleTowerIfNeeded()
         miniGame?.stopTowerTimer()
         miniGame?.brawl?.stop()
+        autoChess.miniGameQuestion = nil
         if var p = skippedPrompt, p.pendingMiniGame != nil {
             p.pendingMiniGame = nil
             skippedPrompt = p
@@ -793,18 +825,82 @@ extension MeadowTeacherCoordinator {
     /// The question for the next turn: the class question (its panel picks who answered).
     func miniGameAsk() {
         guard let g = miniGame, g.kind != .memory, g.kind != .brawl, !g.finished else { return }
+        if autoChess.active {
+            if QuizLibrary.shared.activeQuestions.isEmpty && QuizLibrary.shared.questions.isEmpty {
+                autoChess.miniGameQuestion = QuizQuestion(prompt: "口头验收题（答对进入自走棋军团！）", options: [], answer: 0, difficulty: 2)
+                autoChess.miniGameShowAnswer = false
+                autoChess.miniGamePickedCorrect.removeAll()
+                autoChess.miniGamePickedWrong.removeAll()
+            } else {
+                autoChess.drawMiniGameQuestion()
+            }
+            revision += 1
+            return
+        }
         if quiz?.mode == .classwide, quiz?.attempt != nil { quiz = nil }
         openClassQuiz()
     }
     /// The winners' reward, again by hand (the bar button): the wheel, or the boss's gear if it was not given yet.
     func rewardMiniGameWinners() {
         guard let g = miniGame else { return }
+        if autoChess.active {
+            if g.kind == .boss {
+                if !g.rewarded {
+                    autoChess.ingestMiniGame([.bossOrCampClear(studentIDs: g.students.map(\.id), winnerIDs: g.winners)], summary: "Boss 倒下：全员自动穿戴/锻造史诗装备！")
+                    g.rewarded = true
+                }
+                return
+            }
+            let ids = g.prizeSpins.isEmpty ? (g.finished ? g.students.map(\.id) : g.winners) : g.prizeSpins
+            autoChess.openWheel(preselected: ids)
+            return
+        }
         if g.kind == .boss { if !g.rewarded { grantBossLoot(g) }; return }
         let ids = g.prizeSpins.isEmpty ? (g.finished ? g.students.map(\.id) : g.winners) : g.prizeSpins
         guard !ids.isEmpty else { message = "没有获胜的同学。"; revision += 1; return }
         openMiniGameWheel(ids, model: g, delay: 0)
     }
     fileprivate func handleMiniGamePayout(_ p: MiniGameModel.Payout, model: MiniGameModel) {
+        if autoChess.active {
+            switch p {
+            case .pay(let ids, let level, let why):
+                let rewards: [AutoChessMiniGameReward] = ids.map { id in
+                    switch model.kind {
+                    case .memory: return .memoryPair(studentID: id)
+                    case .race: return .raceStep(studentID: id, hitGift: false, finished: false)
+                    case .arena: return .arenaWin(studentID: id, streak: model.arena?.streak ?? 1)
+                    default: return .bossOrCampAnswer(studentID: id, stars: level)
+                    }
+                }
+                autoChess.ingestMiniGame(rewards, summary: "\(why) → 已汇入自走棋军团！")
+                message = "\(why)：已自动汇入自走棋整备队列"
+            case .wheel(let ids, let why):
+                if model.kind == .race {
+                    let isFinish = why.contains("终点")
+                    let rewards = ids.map { AutoChessMiniGameReward.raceStep(studentID: $0, hitGift: !isFinish, finished: isFinish) }
+                    autoChess.ingestMiniGame(rewards, summary: "\(why) → 奖励已汇入自走棋！")
+                }
+                model.prizeSpins += ids
+                DispatchQueue.main.asyncAfter(deadline: .now() + (model.finished ? 1.8 : 1.0)) { [weak self, weak model] in
+                    guard let self, let model, self.miniGame === model else { return }
+                    self.autoChess.openWheel(preselected: ids)
+                }
+            case .bossLoot:
+                autoChess.ingestMiniGame([.bossOrCampClear(studentIDs: model.students.map(\.id), winnerIDs: model.winners)], summary: "全班打Boss 胜利：全员史诗装备自动穿戴/锻造！")
+                model.rewarded = true
+                model.lootShowing = false
+                model.banner = "Boss 倒下！装备已自动融入自走棋军团！"
+                message = "Boss 装备已全部自动穿戴/锻造！"
+            case .brawlPrizes:
+                if let run = model.brawl, run.done {
+                    autoChess.ingestMiniGame([.brawlPlacement(ranking: run.rankingIDs)], summary: "大乱斗名次奖励已自动穿戴/锻造！")
+                    model.rewarded = true
+                    message = "大乱斗奖励已汇入自走棋军团！"
+                }
+            }
+            revision += 1
+            return
+        }
         switch p {
         case .pay(let ids, let level, let why):
             guard let c = campaign else { return }
@@ -923,7 +1019,7 @@ struct MiniGameMenu: View {
             }
         } label: { Label(game.miniGame?.kind.title ?? "小游戏", systemImage: game.miniGame?.kind.icon ?? "gamecontroller") }
             .buttonStyle(ToolbarIconStyle(tint: game.miniGame != nil ? .orange : GameTheme.primary))
-            .disabled(game.campaign == nil)
+            .disabled(game.campaign == nil && !game.autoChess.active)
     }
 }
 
@@ -1010,6 +1106,9 @@ private struct MiniGameBarContent: View {
                         .buttonStyle(GlassIconButtonStyle(prominent: true)).disabled(game.quiz?.mode == .classwide && game.quiz?.attempt == nil)
                 }
                 Button { game.endMiniGame() } label: { Label("结束", systemImage: "xmark.circle") }.buttonStyle(GlassIconButtonStyle(tint: .red))
+            }
+            if game.autoChess.active, let q = game.autoChess.miniGameQuestion, !model.finished {
+                AutoChessMiniGameQuizRow(autoChess: game.autoChess, model: model, question: q)
             }
             if let run = model.brawl, !run.started { BrawlPowerRow(model: model, run: run) }
         }

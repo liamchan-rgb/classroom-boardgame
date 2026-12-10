@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import ClassroomGameCore
 import MeadowWorldSupport
 import MeadowBattleSupport
@@ -11,6 +12,8 @@ import MeadowClassroomSupport
 final class MeadowTeacherCoordinator:ObservableObject {
     let backend=ClassroomGameBackend()
     let frameMirror=MeadowFrameMirror()
+    let autoChess=AutoChessCoordinator()
+    private var autoChessCancellable:AnyCancellable?
     private var mirrorTimer:Timer?
     private var previewObservers=Set<UUID>()
     private struct UIState:Equatable {
@@ -1016,6 +1019,9 @@ final class MeadowTeacherCoordinator:ObservableObject {
         }
         timer=Timer.scheduledTimer(withTimeInterval:0.15,repeats:true){[weak self] _ in Task{@MainActor in self?.tick()}}
         ClassroomGlobalTools.openTimer={[weak self] in MainActor.assumeIsolated{self?.openTimer()}}
+        autoChessCancellable=autoChess.objectWillChange.sink{[weak self] _ in
+            Task{@MainActor in self?.objectWillChange.send()}
+        }
     }
     private func publishMirrorFrame(){
         guard renderer?.classroomMirrorEnabled==true,let frame=renderer?.classroomCaptureFrame() else{return}
@@ -1247,6 +1253,12 @@ final class MeadowTeacherCoordinator:ObservableObject {
         guard !busy,!modalOpen,let presenter=presentationHost else{return}
         let screen=UIHostingController(rootView:MeadowTeamConsole(game:self,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:900,height:740)
+        presenter.present(screen,animated:true)
+    }
+    func openAutoChessSetup(){
+        guard !busy,!modalOpen,let presenter=presentationHost else{return}
+        let screen=UIHostingController(rootView:AutoChessSetupSheet(autoChess:autoChess,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+        screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:980,height:690)
         presenter.present(screen,animated:true)
     }
     /// Mid-trip: move one player to another team (they walk over to where that team stands).

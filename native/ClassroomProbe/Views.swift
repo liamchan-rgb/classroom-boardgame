@@ -21,9 +21,11 @@ struct TeacherConsole:View {
                 KeyHostingController<EmptyView>.endEditing()
                 session.concealNotes()
                 if session.game.surface == .book {session.game.project(.exploration)}
+                if session.game.autoChess.active {session.game.autoChess.returnFromBook()}
             }
             // Opening the book tab puts the picture book on the TV straight away.
             if value==1,session.game.surface != .book,!session.game.busy {session.game.project(.book)}
+            if value==1,session.game.autoChess.active {session.game.autoChess.pauseBattleForBook()}
         }
     }
 }
@@ -66,6 +68,7 @@ private struct TeacherBookConsole:View {
                         }label:{Label("备份与恢复",systemImage:"externaldrive")}
                     }
                     Section("行程") {
+                        Button{KeyHostingController<EmptyView>.endEditing();game.openAutoChessSetup()}label:{Label("⚔️ 自走棋大闯关（测试版）",systemImage:"shield.lefthalf.filled")}.disabled(game.busy)
                         Button{KeyHostingController<EmptyView>.endEditing();game.openArchives()}label:{Label("存档与历史",systemImage:"archivebox")}.disabled(game.busy)
                     }
                     Section("工具") {
@@ -94,17 +97,32 @@ private struct TeacherBookConsole:View {
             }.buttonStyle(GlassIconButtonStyle()).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
             HStack(alignment:.top,spacing:12){
                 VStack(spacing:8){
-                    PublicBookPage(model:session.display,players:game.seatOrderedBookPlayers,draggable:true).frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity)
+                    PublicBookPage(model:session.display,players:game.autoChess.active ? [] : game.seatOrderedBookPlayers,draggable:!game.autoChess.active).frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity)
+                        .overlay(alignment:.top){if game.autoChess.active {AutoChessBookTopBar(autoChess:game.autoChess,interactive:true)}}
                         // The teacher's preview shows the same countdown / scoreboard as the TV.
                         .overlay{ClassroomTVOverlays(timer:game.classTimer,overlays:game.overlays,game:game,teacherPreview:true)}
+                        .overlay{if game.autoChess.active,let q=game.autoChess.miniGameQuestion,game.miniGame != nil{AutoChessQuizTVCard(question:q,stars:q.level,showAnswer:game.autoChess.miniGameShowAnswer).allowsHitTesting(false)}}
+                        .overlay{if game.autoChess.active {AutoChessWheelPublicOverlay(autoChess:game.autoChess).allowsHitTesting(false)}}
                         .overlay{MiniGameTapLayer(game:game)}
                         .overlay{QuizCardDragLayer(game:game)}
                         .overlay{QuizRevealTapCatcher(game:game)}
                         .overlay{LaserCapture(laser:game.laser)}
                         .clipShape(RoundedRectangle(cornerRadius:18,style:.continuous)).overlay(RoundedRectangle(cornerRadius:18,style:.continuous).stroke(.white.opacity(0.5),lineWidth:1))
                     MiniGameBar(game:game)
-                    // Right under the page, next to the players' cards the boxes are dragged onto (drawn over the page while dragging).
-                    TeacherBookGrantBar(game:game,draft:game.grantDraft,prepare:{KeyHostingController<EmptyView>.endEditing()}).zIndex(1)
+                    if game.autoChess.active {
+                        if game.autoChess.wheelOpen {
+                            AutoChessWheelTeacherPanel(autoChess:game.autoChess).zIndex(2)
+                        }else if game.miniGame == nil {
+                            AutoChessBookTeacherBar(
+                                autoChess:game.autoChess,
+                                onEnterBattle:{game.autoChess.enterBattle();showGame()},
+                                onOpenWheel:{game.autoChess.openWheel()}
+                            ).zIndex(1)
+                        }
+                    }else{
+                        // Right under the page, next to the players' cards the boxes are dragged onto (drawn over the page while dragging).
+                        TeacherBookGrantBar(game:game,draft:game.grantDraft,prepare:{KeyHostingController<EmptyView>.endEditing()}).zIndex(1)
+                    }
                 }
                 QuizDock(game:game,book:true)
                 VStack(alignment:.leading,spacing:8){

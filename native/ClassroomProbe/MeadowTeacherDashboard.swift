@@ -52,6 +52,7 @@ struct MeadowTeacherDashboard:View {
                 Menu {
                     Section("行程") {
                         Button{game.settings()}label:{Label("新地图",systemImage:"map")}.disabled(game.busy || inBattle)
+                        Button{game.openAutoChessSetup()}label:{Label("⚔️ 自走棋大闯关（测试版）",systemImage:"shield.lefthalf.filled")}.disabled(game.busy || inBattle)
                         Button{game.restore()}label:{Label("继续上次行程",systemImage:"arrow.clockwise.circle")}.disabled(game.busy || inBattle)
                         Button{game.openArchives()}label:{Label("存档与历史",systemImage:"archivebox")}.disabled(game.busy)
                         Button{game.operation(.save)}label:{Label("立即保存",systemImage:"square.and.arrow.down")}.disabled(!game.ready || game.busy)
@@ -129,18 +130,19 @@ struct MeadowTeacherDashboard:View {
             }
             HStack(spacing:8){
             ZStack {
-                if game.renderer != nil && (fullScreen || !fullPreview) {
+                if (game.renderer != nil || game.autoChess.active) && (fullScreen || !fullPreview) {
                     TeacherGamePreview(game:game,selectingNode:selectingNode)
                 }else if game.campaign==nil {
                     VStack(spacing:22){
                         Image(systemName:"leaf.circle.fill").font(.system(size:64)).foregroundStyle(.white.opacity(0.9))
                         HStack(spacing:16){
                             Button{game.settings()}label:{Label("新地图",systemImage:"map.fill")}.buttonStyle(GlassIconButtonStyle(prominent:true))
+                            Button{game.openAutoChessSetup()}label:{Label("⚔️ 自走棋（测试版）",systemImage:"shield.lefthalf.filled")}.buttonStyle(GlassIconButtonStyle(tint:.orange,prominent:true))
                             Button{game.restore()}label:{Label("继续",systemImage:"arrow.clockwise.circle.fill")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openCharacterStudio()}label:{Label("形象",systemImage:"person.crop.circle.badge.plus")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openHeirloomConsole()}label:{Label("传承",systemImage:"shield.lefthalf.filled")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openPixelCharacterLab()}label:{Label("像素人物",systemImage:"square.grid.3x3.square")}.buttonStyle(GlassIconButtonStyle(tint:.white))
-                        }.scaleEffect(1.3)
+                        }.scaleEffect(1.22)
                     }
                 }else{Color.black}
                 if game.surface == .book {
@@ -150,7 +152,7 @@ struct MeadowTeacherDashboard:View {
                         Button{TeacherSession.shared.concealNotes();game.project(.exploration)}label:{Label("切回游戏",systemImage:"gamecontroller.fill")}
                             .buttonStyle(GlassIconButtonStyle(prominent:true)).scaleEffect(1.2)
                     }.foregroundStyle(.white).padding(28).background(.black.opacity(0.55),in:RoundedRectangle(cornerRadius:22,style:.continuous))
-                }else if !inBattle,game.surface != .exploration,!miniGameActive {
+                }else if !inBattle,game.surface != .exploration,!miniGameActive,!game.autoChess.active {
                     VStack{HStack{Spacer();Button{game.project(.exploration)}label:{Label("地图",systemImage:"map")}.buttonStyle(GlassIconButtonStyle(tint:.white)).padding(12)};Spacer()}
                 }
             // minWidth 0: the preview gives up width to the docked answer panel.
@@ -160,12 +162,23 @@ struct MeadowTeacherDashboard:View {
             if fullScreen == fullPreview {QuizDock(game:game,book:false)}
             }
             MiniGameBar(game:game)
-            if game.campaign != nil {
+            if game.autoChess.active {
+                if game.autoChess.wheelOpen {
+                    AutoChessWheelTeacherPanel(autoChess:game.autoChess).zIndex(2)
+                }else if !miniGameActive {
+                    AutoChessTeacherBattleBar(
+                        game:game,
+                        autoChess:game.autoChess,
+                        onGoBook:{TeacherSession.shared.bookTabRequest += 1},
+                        onStartMiniGame:{kind in game.startMiniGame(kind)}
+                    ).zIndex(1)
+                }
+            }else if game.campaign != nil {
                 TeacherBookGrantBar(game:game,draft:game.grantDraft).zIndex(1)
             }
             HStack(spacing:8){
                 Image(systemName:selectingNode && !inBattle ? "mappin.and.ellipse":(inBattle ? "hand.point.up.left.fill":"info.circle")).foregroundStyle(GameTheme.primary)
-                Text(selectingNode && !inBattle ? "点建筑选取地点":"\(game.message)").lineLimit(1).truncationMode(.tail)
+                Text(selectingNode && !inBattle ? "点建筑选取地点":(game.autoChess.active && !miniGameActive ? game.autoChess.statusMessage:"\(game.message)")).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength:0)
                 if let c=game.campaign,c.completionGoalMet,!c.isCompleted,!inBattle,!miniGameActive {
                     Button{game.startMiniGame(.tower)}label:{Label("开启 10 分钟无尽试炼塔！",systemImage:"flame.circle.fill")}
@@ -212,7 +225,7 @@ private struct TeacherGamePreview:View {
     var body:some View {
         PublicSurface(model:TeacherSession.shared.display,game:game,teacherPreview:true)
             .overlay {
-                if game.miniGame == nil {
+                if game.miniGame == nil && !game.autoChess.active {
                     MeadowTeacherMapInput(canBegin:game.canBeginMapGesture,canTap:game.canTapCanvas,
                         tap:{game.canvasTap($0,selectingNode:selectingNode)},
                         pan:game.canvasPan,zoom:{game.canvasZoom($0,anchor:$1)},hover:game.canvasHover)

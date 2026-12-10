@@ -12,14 +12,22 @@ struct PublicSurface:View {
     var teacherPreview=false
     var body:some View {
         Group {
-            if game.surface == .book {PublicBookPage(model:model,players:game.seatOrderedBookPlayers)}
+            if game.surface == .book {
+                PublicBookPage(model:model,players:game.autoChess.active ? [] : game.seatOrderedBookPlayers)
+                    .overlay(alignment:.top){
+                        if game.autoChess.active {
+                            AutoChessBookTopBar(autoChess:game.autoChess,interactive:false).allowsHitTesting(false)
+                        }
+                    }
+            }
             else {
                 GeometryReader { geometry in
                     let rect=ClassroomCanvas.fitted(in:geometry.size)
                     let gamePlayers=game.seatOrderedBookPlayers
-                    let showCompactPlayers = !gamePlayers.isEmpty && game.surface != .results && game.campaign?.engine.state.battle == nil && game.miniGame == nil
+                    let showCompactPlayers = !game.autoChess.active && !gamePlayers.isEmpty && game.surface != .results && game.campaign?.engine.state.battle == nil && game.miniGame == nil
                     ZStack {
-                    if teacherPreview && game.externalConnected {MeadowLiveMirror(game:game)}
+                    if teacherPreview && game.externalConnected && !game.autoChess.active {MeadowLiveMirror(game:game)}
+                    else if game.autoChess.active {AutoChessStageView(autoChess:game.autoChess)}
                     else if game.renderer != nil {MeadowRendererHost(game:game,teacherPreview:teacherPreview)}
                     else{Color(red:0.07,green:0.12,blue:0.08);Text("林间旅程 · 等待教师开始").font(.largeTitle.bold()).foregroundStyle(.white)}
                     if game.surface == .results,let c=game.campaign,let result=c.snapshot.completion {
@@ -41,6 +49,13 @@ struct PublicSurface:View {
         // Mini-game sits underneath modal mirrors (prize wheel / shop / inventory) so spinning the wheel from Race or
         // Arena is visible on the external TV instead of being covered by the mini-game backdrop.
         .overlay{if let mini=game.miniGame {MiniGameStage(model:mini).allowsHitTesting(false)}}
+        .overlay{
+            if game.autoChess.active,let q=game.autoChess.miniGameQuestion,game.miniGame != nil {
+                AutoChessQuizTVCard(question:q,stars:q.level,showAnswer:game.autoChess.miniGameShowAnswer)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay{if game.autoChess.active {AutoChessWheelPublicOverlay(autoChess:game.autoChess).allowsHitTesting(false)}}
         // Inventory / shop / prize wheel: the teacher's actual screen, copied live (it only shows while one is open,
         // so it stays on over the picture book too: the wheel is opened from the book tab as well).
         .overlay{if !teacherPreview {MeadowPanelMirror(game:game).ignoresSafeArea()}}

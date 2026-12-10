@@ -1,3 +1,11 @@
+## 课堂自走棋主玩法 Phase 2–4 全链路实机可测落地（2026-12-10，基于 `d642758`，未改版本号、未存档）
+
+响应用户要求「继续工作到我能够实机检测的程度」，完成 Phase 2 + Phase 3 + Phase 4 全部表现层与交互链路接入（`ClassroomProbe`），与原有大地图模式 100% 独立并行、零修改任何 `MeadowCampaignSave` / `GameState`：
+- **入口、开局与独立存档协调**（`AutoChessCoordinator.swift`、`AutoChessSetupSheet.swift`、`MeadowTeacherDashboard.swift`、`MeadowTeacherCoordinator.swift`）：首页与「更多 → 行程」并列新增「⚔️ 自走棋大闯关（测试版）」入口；支持赛制切换（不分组固定达标 / 2 组红蓝 / 3 组红蓝黄）、课长预设（`T=100/200/300`）、目标分/单人达标线/难度/波数配置、实时节奏预览、一键导入已有班级（继承自定义外观）及 `auto-chess/` 独立续档。
+- **绘本备战浮条、小游戏打通与课间四档转盘**（`AutoChessBookAndWheelViews.swift`、`Views.swift`、`ClassroomMiniGames.swift`、`MeadowPublicOutput.swift`）：绘本/PPT 公开屏与预览顶边新增可收起 `≤38pt` 备战状态浮条（进度、积分、星级、电池与飞星/微提示）；教师端绘本底部提供极简喂棋条（单击 `+1`、长按或 `+2⚡` 按钮 `+2 & +1⚡`、全班齐读、`🎡 课间转盘`、`⚔️ 进战场`）；现有 5 款小游戏与大乱斗通过纯内存 `GameState` 桥接直接在自走棋中运行并把收益回流至自走棋军团；复用 `MeadowPrizeWheelView` 实现勾选特定学生的铜/银/金/星穹四档转盘，抽中自动入阵。
+- **1280×720 HD-2D 演武舞台、破盾出题与终极拔河**（`AutoChessStageView.swift`）：复用 `HD2DBattleHero` / `HD2DMonster` / `HD2DPixelFXEffect` 实现战前 5 秒 3 阶段整备瀑布流（支持一键跳过）、不分组三排宽屏战场、2/3 组平行跑道（3 组每生≤2跟班）、2 组面对面 PK / 3 组三角浮岛大乱斗、终极 Boss 2/3 色实时伤害占比拔河条、Boss 锁血护盾定格出题破盾（支持从 `QuizLibrary` 抽题投屏或口头一键判对错、蓄怒满血复活×200%暴击）、切回绘本暂停保存与无损续战，以及课终冠亚季/MVP 荣誉榜。
+- **工程与验证状态**：同步更新 `native/tools/generate_xcode_project.py` 与 `ClassroomProbe.xcodeproj`；最后一次源码编辑后运行 `MAC_OPEN=0 scripts/local-build.sh mac` 编译 Mac Catalyst Release 至 `artifacts/ClassroomProbe.app` 并通过 `codesign --verify`（140s），再跑 `scripts/local-build.sh test` 全部通过（配置/外观校验、`ProbeCore` 11/11、`GameCore` 全绿含 `AutoChessTests` 10/10 及 `ClassroomGameCoreTests` 73/73）。**未实测边界**：为保护本机既有课堂数据，未在本机启动运行 `ClassroomProbe.app` 做交互点击与目视复核，亦未在真机 iPad / 外接 TV 上实测完整 2 小时课堂流程，待用户实机检验。
+
 ## 课堂自走棋主玩法 Phase 1：纯逻辑内核、独立存档与 260 次作答压测落地（2026-12-10，基于 `cc0a5f8`，未改版本号、未存档）
 
 响应用户要求将 `design/课堂自走棋主玩法企划_v1.txt` 拆分为 4 个阶段并启动制作，本轮完成 **Phase 1（`GameCore / MeadowWorldSupport` 独立纯逻辑内核与全量单测）**，零修改任何既有 `MeadowCampaignSave` / `GameState` / 大地图逻辑文件：
