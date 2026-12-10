@@ -458,4 +458,37 @@ final class AutoChessTests: XCTestCase {
         let afterHash = SHA256.hash(data: try Data(contentsOf: legacyFile))
         XCTAssertEqual(beforeHash, afterHash)
     }
+
+    // 11. mapTheme backward-compatible default (.meadow) and .skyIsland round-trip.
+    func testMapThemeDefaultsToMeadowAndRoundTripsSkyIsland() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 2)
+
+        // Legacy config without mapTheme resolves to .meadow
+        let legacyConfig = AutoChessConfig.preset(.standard2h)
+        XCTAssertNil(legacyConfig.mapTheme)
+        XCTAssertEqual(legacyConfig.resolvedMapTheme, .meadow)
+
+        // Simulate JSON missing `mapTheme` key
+        let jsonData = try JSONEncoder().encode(legacyConfig)
+        var rawDict = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        rawDict.removeValue(forKey: "mapTheme")
+        let strippedData = try JSONSerialization.data(withJSONObject: rawDict)
+        let decodedLegacy = try JSONDecoder().decode(AutoChessConfig.self, from: strippedData)
+        XCTAssertNil(decodedLegacy.mapTheme)
+        XCTAssertEqual(decodedLegacy.resolvedMapTheme, .meadow)
+
+        // Sky Island round-trip through AutoChessSaveStore
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("autochess-theme-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let store = AutoChessSaveStore(directory: tempRoot)
+
+        let skyConfig = AutoChessConfig.preset(.standard2h, teamCount: 2, mapTheme: .skyIsland)
+        let engine = try AutoChessEngine.newCampaign(config: skyConfig, students: students, catalog: catalog)
+        try store.save(engine.state)
+        let loaded = try store.load(id: engine.state.id)
+        XCTAssertEqual(loaded.config.mapTheme, .skyIsland)
+        XCTAssertEqual(loaded.config.resolvedMapTheme, .skyIsland)
+    }
 }

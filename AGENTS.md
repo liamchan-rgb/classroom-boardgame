@@ -1,3 +1,11 @@
+## 课堂自走棋视觉与演武升级 v2（V2-A + V2-B + V2-C 全量落地，基于 `e19d9dc`，未改版本号、未存档）
+
+响应用户要求「按 v2 企划改进」，对照 `design/课堂自走棋视觉与演武升级企划_v2.txt` 完成全部三个阶段（V2-A / V2-B / V2-C）视觉与演武改造，保持 `auto-chess/` 独立隔离、零修改原有 `MeadowCampaignSave` 逻辑：
+- **V2-A 去黑盒、4 层视差舞台、2.5D 地面演武与真 3D 护盾**（`AutoChessBattleChoreographer.swift`、`AutoChessStageView.swift`）：彻底拆除黑色半透明卡片框、紫色 `Circle()` 护盾占位与黑底文字整备日志；林地关接入 `MeadowCampWide*` 4 层视差舞台与实景道具，天空岛关接入 `SkyBattleStageWide` + `Sky*` 地标；2/3 组平行跑道改用 `MapTrailFence` / `SkyBridgeHoriz` 天然实景分隔。新增 `AutoChessBattleChoreographer` 驱动 30fps 实景打斗：真多品种杂兵涌潮（3–5 只独立实体 + 40 帧溶解死亡 + 爆金星飞向英雄）、跟班上地面独立冲锋/齐射 `HD2DPixelFXProjectile` 弹道雨、弹簧跳字 `MeadowBattleNumber`、60ms 顿帧/震屏/闪白、五大阵营周期实景特效、4 套真 3D Boss 像素护盾（`bossShieldNature/Dragon/Astral/Iron` 的 `Form/Idle/Hit/Break` 前后分层渲染），以及 4 秒地面实景空降三合一整备秀。
+- **V2-B 大地图战役沙盘与战间自动行军**（`AutoChessModels.swift`、`AutoChessSetupSheet.swift`、`AutoChessWorldMapView.swift`、`AutoChessCoordinator.swift`、`AutoChessTests.swift`）：`AutoChessConfig` 新增 `mapTheme: MeadowMapTheme?`（旧档默认回退 `.meadow`）；开局页新增「🌿 青草林地 / ☁️ 天空岛」主题切换；新增 `AutoChessWorldMapView` 自动生成不分组 S 型 / 2–3 组平行汇聚推进线，闲置时全景驻扎、开战前播放 1.85 秒自动行军插旗 + `1.0→1.28` 推镜切入实战舞台（支持一键跳过）。
+- **V2-C 中场开放式物理混战、终极火花拔河与转盘流光**（`AutoChessBattleChoreographer.swift`、`AutoChessStageView.swift`、`AutoChessBookAndWheelViews.swift`）：中场 `teamShowdown` 升级为 2 组面对面索敌冲杀 / 3 组浮岛围攻中央黄金宝箱的 2D 物理混战；终极 Boss 拉满 `390pt` 压迫感并强化 2/3 色伤害占比拔河条实时对抗火花；课间转盘中奖后追加流光飞入动画。
+- **工程与验证状态**：更新 `native/tools/generate_xcode_project.py` 与 `ClassroomProbe.xcodeproj`；最后一次源码编辑后运行 `MAC_OPEN=0 scripts/local-build.sh mac` 编译 Release `artifacts/ClassroomProbe.app` 并通过 `codesign --verify`（106s），再跑 `scripts/local-build.sh test` 全通过（配置/外观校验、`ProbeCore` 11/11、`GameCore` 全绿含 `AutoChessTests` 11/11 及 `ClassroomGameCoreTests` 73/73）。**未实测边界**：遵守桌面与课堂数据保护约束，未启动 App 弹窗或做真实课堂/真机 iPad 目视实测，待用户实机核验视觉效果。
+
 ## 课堂自走棋主玩法 Phase 2–4 全链路实机可测落地（2026-12-10，基于 `d642758`，未改版本号、未存档）
 
 响应用户要求「继续工作到我能够实机检测的程度」，完成 Phase 2 + Phase 3 + Phase 4 全部表现层与交互链路接入（`ClassroomProbe`），与原有大地图模式 100% 独立并行、零修改任何 `MeadowCampaignSave` / `GameState`：

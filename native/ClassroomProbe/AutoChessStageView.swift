@@ -3,45 +3,45 @@ import UIKit
 import ClassroomGameCore
 import MeadowWorldSupport
 
-/// Unified 1280×720 HD-2D Auto-Chess battle stage shared identically by the TV window and teacher preview.
+/// Unified 1280×720 v2 HD-2D Auto-Chess stage shared identically by the TV window and teacher preview.
+/// Uses real Meadow 4-layer parallax plates / Sky Island marble terrace, ground 2.5D depth sorting,
+/// real 3D Boss pixel shields, multi-mob waves, projectile rain, spring damage numbers, and world map marches.
 struct AutoChessStageView: View {
     @ObservedObject var autoChess: AutoChessCoordinator
+
+    var body: some View {
+        AutoChessStageObservedCanvas(autoChess: autoChess, choreographer: autoChess.choreographer)
+    }
+}
+
+private struct AutoChessStageObservedCanvas: View {
+    @ObservedObject var autoChess: AutoChessCoordinator
+    @ObservedObject var choreographer: AutoChessBattleChoreographer
 
     var body: some View {
         ZStack {
             if let eng = autoChess.engine {
                 let state = eng.state
                 let battle = state.activeBattle
-                stageBackground(stage: state.currentStage, kind: battle?.kind ?? .standardWave, teamCount: state.config.mode.teamCount)
+                let showWorldSandbox = autoChess.marchActive || (battle == nil && !autoChess.showSettlement)
 
+                if showWorldSandbox {
+                    AutoChessWorldMapView(autoChess: autoChess)
+                        .transition(.opacity)
+                } else {
+                    combatDioramaView(engine: eng, battle: battle)
+                        .transition(.opacity)
+                }
+
+                // Always-on Top HUD (Stage + Score Progress / Team Comparison)
                 VStack(spacing: 0) {
                     topHUD(engine: eng)
                         .padding(.top, 14)
                         .padding(.horizontal, 18)
-
-                    if let battle, !battle.finished || battle.lanes.contains(where: \.completed) {
-                        battleCanvas(engine: eng, battle: battle)
-                    } else {
-                        idleCampCanvas(engine: eng)
-                    }
+                    Spacer()
                 }
                 .frame(width: 1280, height: 720)
-
-                // Pixel FX layer
-                ForEach(autoChess.activeFX) { fx in
-                    HD2DPixelFXEffect(
-                        clipID: fx.clipID,
-                        playedAt: fx.playedAt,
-                        anchor: fx.anchor,
-                        pixelScale: fx.pixelScale,
-                        direction: fx.direction
-                    )
-                }
-
-                // 5s Pre-Battle Auto-Prep Waterfall
-                if autoChess.prepWaterfallActive {
-                    AutoChessWaterfallOverlay(autoChess: autoChess)
-                }
+                .allowsHitTesting(false)
 
                 // Bank Quiz Card on TV when teacher draws a shield-break question
                 if let q = autoChess.activeBankQuestion, autoChess.activeQuizLane != nil {
@@ -79,44 +79,612 @@ struct AutoChessStageView: View {
         .clipped()
     }
 
-    // MARK: - Scene Backdrop
+    // MARK: - 4-Layer HD-2D Combat Diorama
 
-    @ViewBuilder
-    private func stageBackground(stage: Int, kind: AutoChessBattleKind, teamCount: Int) -> some View {
-        let assetName: String = {
-            if kind == .teamShowdown && teamCount >= 3 { return "MiniGameSceneBrawl" }
-            if kind == .finalBoss { return "SkyBattleStageWide" }
-            if kind == .teamShowdown { return "MiniGameSceneArena" }
-            switch stage % 4 {
-            case 1: return "MiniGameSceneRace"
-            case 2: return "MiniGameSceneCamp"
-            case 3: return "MiniGameSceneArena"
-            default: return "MiniGameSceneBoss"
+    private func combatDioramaView(engine eng: AutoChessEngine, battle: AutoChessBattleState?) -> some View {
+        let state = eng.state
+        let theme = state.config.resolvedMapTheme
+        let kind = battle?.kind ?? .standardWave
+        let isTeam = state.config.mode.isTeamMode
+        let teamCount = state.config.mode.teamCount
+
+        return TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+            let now = ctx.date
+            let shakeOffset = computeShakeOffset(at: now)
+            let flashOpacity = computeFlashOpacity(at: now)
+
+            ZStack {
+                // Layer 1 & 2: 4-Layer Parallax Meadow Plates or Sky Island Terrace / Arena
+                stageBackdropLayers(theme: theme, stage: battle?.stage ?? state.currentStage, kind: kind, teamCount: teamCount)
+
+                // Natural lane dividers for 2-team / 3-team parallel tracks (zero black rounded boxes!)
+                if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
+                    naturalLaneDividers(theme: theme, laneCount: battle.lanes.count)
+                }
+
+                // Left Synergy Rail (Solo mode) or per-lane synergy badges (Team parallel)
+                if !isTeam {
+                    HStack {
+                        synergyRail(synergies: eng.activeSynergies(forTeam: 0))
+                            .padding(.leading, 14)
+                        Spacer()
+                    }
+                    .padding(.top, 74)
+                } else if let battle, battle.kind == .standardWave {
+                    teamParallelLaneSidebars(engine: eng, battle: battle)
+                }
+
+                // Showdown Central Gold Chest (3-team floating island)
+                if let battle, battle.kind == .teamShowdown, teamCount >= 3 {
+                    let chestName = choreographer.showdownChestOpen ? "MiniGameChestOpen" : "MiniGameChestClosed"
+                    if let img = UIImage(named: chestName) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .interpolation(.none)
+                            .scaledToFit()
+                            .frame(width: 86, height: 86)
+                            .position(x: 640, y: 405)
+                            .zIndex(405)
+                    }
+                }
+
+                // 2.5D Ground Units (Heroes + Minions + Multi-Mobs + Bosses + 3D Shields, sorted by footY!)
+                if let battle {
+                    groundCombatEntities(engine: eng, battle: battle, now: now)
+                }
+
+                // Flying PixelFX Projectiles (<= 14)
+                ForEach(choreographer.projectiles) { proj in
+                    HD2DPixelFXProjectile(
+                        clipID: proj.clipID,
+                        playedAt: proj.playedAt,
+                        from: proj.from,
+                        to: proj.to,
+                        pixelScale: proj.pixelScale,
+                        delay: proj.delay,
+                        flight: proj.flight,
+                        arc: proj.arc
+                    )
+                    .zIndex(830)
+                }
+
+                // Impact / Spell PixelFX (<= 12)
+                ForEach(choreographer.fxList) { fx in
+                    HD2DPixelFXEffect(
+                        clipID: fx.clipID,
+                        playedAt: fx.playedAt,
+                        anchor: fx.anchor,
+                        pixelScale: fx.pixelScale,
+                        direction: fx.direction
+                    )
+                    .zIndex(840)
+                }
+
+                // Flying Gold Stars (Mobs -> Contributing Hero Nameplates)
+                ForEach(choreographer.goldStars) { star in
+                    goldStarFlightView(star: star, now: now)
+                        .zIndex(850)
+                }
+
+                // Spring Damage & Heal Floating Numbers (<= 18)
+                ForEach(choreographer.floatNumbers) { num in
+                    floatingNumberView(num: num, now: now)
+                        .zIndex(860)
+                }
+
+                // Foreground Parallax Leaves (Meadow only)
+                if theme == .meadow && kind != .teamShowdown {
+                    if let fg = MeadowBattlePlateProcessor.image(named: "MeadowCampWideCleanForeground", role: .foreground) {
+                        Image(uiImage: fg)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 1280, height: 720)
+                            .allowsHitTesting(false)
+                            .zIndex(820)
+                    }
+                }
+
+                // Ground 4-Second Prep Waterfall Show (NO dark modal box!)
+                if autoChess.prepWaterfallActive, let prep = choreographer.groundPrep {
+                    AutoChessGroundPrepOverlay(prep: prep, catalog: autoChess.catalog, now: now)
+                        .zIndex(900)
+                }
+
+                // Final Boss Live Multi-Color Damage Share Tug-of-War Bar with Sparks
+                if let battle, battle.kind == .finalBoss, isTeam {
+                    finalBossTugOfWarBar(engine: eng, now: now)
+                        .zIndex(910)
+                }
+
+                // Impact Screen Flash
+                if flashOpacity > 0.01 {
+                    choreographer.flashColor
+                        .opacity(flashOpacity)
+                        .frame(width: 1280, height: 720)
+                        .allowsHitTesting(false)
+                        .zIndex(950)
+                }
             }
-        }()
-        ZStack {
-            if let img = UIImage(named: assetName) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 1280, height: 720)
-                    .clipped()
-            } else {
-                LinearGradient(
-                    colors: [Color(red: 0.08, green: 0.14, blue: 0.20), Color(red: 0.12, green: 0.22, blue: 0.18)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            LinearGradient(
-                colors: [.black.opacity(0.32), .clear, .black.opacity(0.28)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            .offset(x: shakeOffset.width, y: shakeOffset.height)
         }
     }
 
-    // MARK: - Top Score & Stage HUD (y=14..64)
+    // MARK: - Stage Backdrop & Props
+
+    @ViewBuilder
+    private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int) -> some View {
+        if kind == .teamShowdown && teamCount >= 3 {
+            backdropAsset("MiniGameSceneBrawl")
+        } else if kind == .teamShowdown && theme == .meadow {
+            backdropAsset("MiniGameSceneArena")
+        } else if theme == .skyIsland {
+            ZStack {
+                backdropAsset("SkyBattleStageWide")
+                // Grounded Sky Island rear landmarks
+                rearProp("SkyTreeGold", x: 105, y: 245, width: 112)
+                rearProp("SkyMarblePillar", x: 255, y: 240, width: 58)
+                rearProp(kind == .finalBoss ? "SkyBossSanctum" : "SkyCombatTower", x: 1110, y: 250, width: kind == .finalBoss ? 220 : 120)
+                rearProp("SkyCrystalCluster", x: 910, y: 242, width: 76)
+            }
+        } else {
+            ZStack {
+                if let far = MeadowBattlePlateProcessor.image(named: "MeadowCampWideFarForest", role: .farForest) {
+                    Image(uiImage: far).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
+                }
+                if let mid = MeadowBattlePlateProcessor.image(named: "MeadowCampWideMidground", role: .midground) {
+                    Image(uiImage: mid).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
+                }
+                if let ground = MeadowBattlePlateProcessor.image(named: "MeadowCampWideGround", role: .ground) {
+                    Image(uiImage: ground).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
+                }
+                // Stage color mood wash (noon / amber dusk / moonlit / molten)
+                stageGradeTint(stage: stage, kind: kind)
+                // Grounded Meadow rear landmarks
+                rearProp("CampTent", x: 118, y: 258, width: 130)
+                rearProp(kind == .finalBoss ? "NodeBossSanctum" : "NodeCombatTower", x: 1115, y: 262, width: kind == .finalBoss ? 210 : 124)
+                rearProp("MiniGameBrazier", x: 880, y: 262, width: 48)
+                rearProp("MiniGameBrazier", x: 1190, y: 274, width: 48)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func backdropAsset(_ name: String) -> some View {
+        if let img = UIImage(named: name) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 1280, height: 720)
+                .clipped()
+        } else {
+            Color(red: 0.12, green: 0.18, blue: 0.14)
+        }
+    }
+
+    @ViewBuilder
+    private func stageGradeTint(stage: Int, kind: AutoChessBattleKind) -> some View {
+        let tint: Color = {
+            if kind == .finalBoss { return Color(red: 0.25, green: 0.06, blue: 0.14).opacity(0.28) }
+            switch stage % 4 {
+            case 2: return Color(red: 0.96, green: 0.58, blue: 0.20).opacity(0.14) // Amber dusk
+            case 3: return Color(red: 0.12, green: 0.18, blue: 0.44).opacity(0.22) // Moonlit
+            case 0: return Color(red: 0.56, green: 0.18, blue: 0.08).opacity(0.16) // Ember
+            default: return .clear
+            }
+        }()
+        tint.allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func rearProp(_ name: String, x: CGFloat, y: CGFloat, width: CGFloat) -> some View {
+        if let img = UIImage(named: name) {
+            let ratio = img.size.height / max(1, img.size.width)
+            Image(uiImage: img)
+                .resizable()
+                .interpolation(.none)
+                .frame(width: width, height: width * ratio)
+                .position(x: x, y: y - (width * ratio) * 0.35)
+                .zIndex(Double(y - 120))
+        }
+    }
+
+    // MARK: - Natural Ground Lane Dividers (Zero Black Boxes)
+
+    private func naturalLaneDividers(theme: MeadowMapTheme, laneCount: Int) -> some View {
+        let dividerYs: [CGFloat] = laneCount == 2 ? [425] : [335, 520]
+        return ZStack {
+            ForEach(Array(dividerYs.enumerated()), id: \.offset) { _, dy in
+                HStack(spacing: 14) {
+                    ForEach(0..<11, id: \.self) { _ in
+                        if theme == .skyIsland, let bridge = UIImage(named: "SkyBridgeHoriz") {
+                            Image(uiImage: bridge)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(width: 96, height: 22)
+                                .opacity(0.82)
+                        } else if let fence = UIImage(named: "MapTrailFence") {
+                            Image(uiImage: fence)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(width: 96, height: 24)
+                                .opacity(0.86)
+                        } else {
+                            Capsule()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(width: 96, height: 4)
+                        }
+                    }
+                }
+                .position(x: 640, y: dy)
+                .zIndex(Double(dy))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func teamParallelLaneSidebars(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
+        ZStack {
+            ForEach(battle.lanes) { lane in
+                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                let teamColor = AutoChessTeamTheme.color(for: teamIdx)
+                let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
+                let yPos: CGFloat = battle.lanes.count == 2
+                    ? (lane.laneIndex == 0 ? 290 : 550)
+                    : [235, 425, 610][min(2, lane.laneIndex)]
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 4) {
+                        Text(AutoChessTeamTheme.badge(for: teamIdx))
+                        Text(AutoChessTeamTheme.name(for: teamIdx))
+                    }
+                    .font(.system(size: 13, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(teamColor.opacity(0.9), in: Capsule())
+                    .shadow(color: .black.opacity(0.4), radius: 3)
+
+                    ForEach(Array(syn.prefix(2).enumerated()), id: \.offset) { _, s in
+                        Text("\(s.faction.icon)\(s.totalCount) \(s.tier.title)")
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(synergyTierColor(s.tier), in: Capsule())
+                    }
+                }
+                .position(x: 68, y: yPos)
+                .zIndex(780)
+            }
+        }
+    }
+
+    // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering)
+
+    @ViewBuilder
+    private func groundCombatEntities(engine eng: AutoChessEngine, battle: AutoChessBattleState, now: Date) -> some View {
+        let mvpID = eng.mvpStudentID()
+        let heroesByID = Dictionary(uniqueKeysWithValues: eng.state.heroes.map { ($0.id, $0) })
+
+        // 1. Heroes & Grounded Minions
+        ForEach(choreographer.units) { pose in
+            let lane = battle.lanes.first(where: { $0.laneIndex == pose.laneIndex })
+            let vital = lane?.heroVitals[pose.ownerID]
+            let alive = vital?.alive ?? true
+            let lungeDx: CGFloat = {
+                guard let lAt = pose.lungeAt else { return 0 }
+                let age = now.timeIntervalSince(lAt)
+                guard age >= 0 && age < 0.45 else { return 0 }
+                return pose.facing * CGFloat(sin((age / 0.45) * .pi)) * 68 * pose.scale
+            }()
+            let drawX = pose.x + lungeDx
+            let drawY = pose.y
+
+            if pose.isHero, let hero = heroesByID[pose.ownerID],
+               let heroIdx = eng.state.heroes.firstIndex(where: { $0.id == hero.id }) {
+                let student = autoChess.heroStudent(for: hero, index: heroIdx)
+                let starScale: CGFloat = 1.0 + CGFloat(hero.star - 1) * 0.06
+                let teamColor = eng.state.config.mode.isTeamMode
+                    ? AutoChessTeamTheme.color(for: hero.teamIndex)
+                    : MiniGamePalette.side(heroIdx)
+                let isMVP = hero.id == mvpID && hero.personalScore > 0
+                let rage = vital?.rageMark ?? hero.rageMark
+                let forgeTotal = hero.forgeLevels.values.reduce(0, +)
+
+                VStack(spacing: 2 * pose.scale) {
+                    ZStack(alignment: .top) {
+                        HStack(spacing: 3) {
+                            if hero.reachedPersonalGoal || isMVP {
+                                Text("👑").font(.system(size: 16 * pose.scale))
+                            }
+                            if rage {
+                                Text("🔥蓄怒")
+                                    .font(.system(size: 10 * pose.scale, weight: .black))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.red, in: Capsule())
+                            }
+                            if hero.batteries > 0 {
+                                Text("⚡×\(hero.batteries)")
+                                    .font(.system(size: 10 * pose.scale, weight: .black))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.yellow, in: Capsule())
+                            }
+                        }
+                        .offset(y: -12 * pose.scale)
+
+                        HD2DBattleHero(
+                            student: student,
+                            height: 118 * pose.scale * starScale,
+                            mirrored: pose.facing < 0,
+                            action: alive ? pose.action : .hurt,
+                            actionAt: pose.actionAt,
+                            ringColor: hero.star >= 5 ? .yellow : teamColor
+                        )
+                        .opacity(alive ? 1.0 : 0.45)
+                        .grayscale(alive ? 0 : 0.7)
+                    }
+
+                    // Compact Ground Nameplate
+                    VStack(spacing: 1) {
+                        if let vital {
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.black.opacity(0.65)).frame(width: 86 * pose.scale, height: 6 * pose.scale)
+                                Capsule()
+                                    .fill(alive ? Color.green : Color.red)
+                                    .frame(width: max(0, 86 * pose.scale * CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))), height: 6 * pose.scale)
+                            }
+                        }
+                        HStack(spacing: 3) {
+                            Text(hero.name)
+                                .font(.system(size: 11 * pose.scale, weight: .heavy, design: .rounded))
+                                .lineLimit(1)
+                            Text("★\(hero.personalScore)")
+                                .font(.system(size: 10 * pose.scale, weight: .black, design: .rounded))
+                                .foregroundStyle(MiniGamePalette.goldBright)
+                            if forgeTotal > 0 {
+                                Text("+\(forgeTotal)")
+                                    .font(.system(size: 9 * pose.scale, weight: .black))
+                                    .foregroundStyle(.cyan)
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7 * pose.scale).padding(.vertical, 2 * pose.scale)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .overlay(Capsule().stroke(teamColor, lineWidth: 1.2))
+                    }
+                }
+                .position(x: drawX, y: drawY - 46 * pose.scale)
+                .zIndex(Double(drawY))
+            } else {
+                // Grounded Minion Actor (independent unit on the meadow!)
+                let teamColor = eng.state.config.mode.isTeamMode
+                    ? AutoChessTeamTheme.color(for: pose.teamIndex)
+                    : MiniGamePalette.side(eng.state.heroes.firstIndex(where: { $0.id == pose.ownerID }) ?? 0)
+                let h = 86 * pose.scale
+                VStack(spacing: 1) {
+                    ZStack(alignment: .bottom) {
+                        Ellipse()
+                            .fill(teamColor.opacity(0.24))
+                            .overlay(Ellipse().stroke(teamColor.opacity(0.85), lineWidth: 1.5))
+                            .frame(width: h * 0.72, height: h * 0.22)
+                            .offset(y: -4)
+                        HD2DMonster(
+                            id: pose.species,
+                            height: h,
+                            mirrored: pose.facing > 0,
+                            attackAt: pose.actionAt
+                        )
+                    }
+                    Text("\(pose.star)★")
+                        .font(.system(size: 9, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(teamColor.opacity(0.9), in: Capsule())
+                }
+                .position(x: drawX, y: drawY - h * 0.38)
+                .zIndex(Double(drawY))
+            }
+        }
+
+        // 2. Multi-Species Mob Wave Actors
+        ForEach(choreographer.mobs) { mob in
+            let laneScale: CGFloat = battle.lanes.count >= 3 ? 0.68 : (battle.lanes.count == 2 ? 0.80 : 0.92)
+            let h = 82 * laneScale
+            VStack(spacing: 2) {
+                if !mob.dead {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.black.opacity(0.65)).frame(width: 56 * laneScale, height: 5)
+                        Capsule().fill(Color.orange)
+                            .frame(width: max(0, 56 * laneScale * CGFloat(max(0, mob.hp)) / CGFloat(max(1, mob.maxHP))), height: 5)
+                    }
+                }
+                HD2DMonster(
+                    id: mob.species,
+                    height: h,
+                    mirrored: false,
+                    hurtAt: mob.hurtAt,
+                    attackAt: mob.attackAt,
+                    deadAt: mob.deadAt,
+                    enteredAt: mob.enteredAt,
+                    dead: mob.dead
+                )
+            }
+            .position(x: mob.x, y: mob.y - h * 0.38)
+            .zIndex(Double(mob.y))
+        }
+
+        // 3. Boss Actors + Real 4-Preset 3D Perspective Pixel Shields (`back` behind Boss, `front` in front!)
+        ForEach(battle.lanes) { lane in
+            if lane.mobHP <= 0 || battle.kind == .teamShowdown {
+                let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 970, y: 515)
+                let bossH: CGFloat = {
+                    if battle.kind == .finalBoss { return 390 }
+                    if battle.kind == .teamShowdown { return 185 }
+                    if battle.lanes.count >= 3 { return 145 }
+                    if battle.lanes.count == 2 { return 195 }
+                    return 280
+                }()
+                let shieldTheme = AutoChessBossShieldTheme.forSpecies(lane.bossSpecies)
+                let shieldPhase = choreographer.shieldPhases[lane.laneIndex] ?? (lane.shieldActive ? .idle(now) : .none)
+                let shieldScale = bossH / 160.0
+
+                // Back half of 3D shield
+                if let clipID = shieldTheme.clipID(phase: shieldPhase) {
+                    AutoChessBossShield3DView(
+                        clipID: clipID,
+                        phase: shieldPhase,
+                        anchor: bPos,
+                        pixelScale: shieldScale,
+                        layer: .back
+                    )
+                    .zIndex(Double(bPos.y - 2))
+                }
+
+                // Boss body & overhead bar
+                VStack(spacing: 4) {
+                    if lane.completed {
+                        Label("已击穿！", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 20, weight: .black, design: .rounded))
+                            .foregroundStyle(.yellow)
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(.black.opacity(0.75), in: Capsule())
+                    } else {
+                        bossVitalsBadge(lane: lane, compact: battle.lanes.count >= 2)
+                    }
+                    HD2DMonster(
+                        id: lane.bossSpecies,
+                        height: bossH,
+                        mirrored: false,
+                        hurtAt: choreographer.bossHurtAt[lane.laneIndex],
+                        castAt: choreographer.bossCastAt[lane.laneIndex],
+                        deadAt: choreographer.bossCompletedAt[lane.laneIndex],
+                        enteredAt: choreographer.bossEnteredAt[lane.laneIndex],
+                        dead: lane.completed
+                    )
+                }
+                .position(x: bPos.x, y: bPos.y - bossH * 0.44)
+                .zIndex(Double(bPos.y))
+
+                // Front half of 3D shield
+                if let clipID = shieldTheme.clipID(phase: shieldPhase) {
+                    AutoChessBossShield3DView(
+                        clipID: clipID,
+                        phase: shieldPhase,
+                        anchor: bPos,
+                        pixelScale: shieldScale,
+                        layer: .front
+                    )
+                    .zIndex(Double(bPos.y + 2))
+                }
+
+                // Compact pulsing shield prompt badge
+                if lane.shieldActive && !lane.completed {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bolt.shield.fill")
+                        Text("⚡ 答题破盾")
+                    }
+                    .font(.system(size: battle.lanes.count >= 3 ? 13 : 17, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Color.purple.opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.8))
+                    .position(x: bPos.x, y: max(96, bPos.y - bossH * 0.96))
+                    .zIndex(Double(bPos.y + 10))
+                }
+            }
+        }
+    }
+
+    private func bossVitalsBadge(lane: AutoChessLaneBattle, compact: Bool) -> some View {
+        let width: CGFloat = compact ? 190 : 280
+        return VStack(spacing: 3) {
+            HStack {
+                Text(lane.bossName)
+                    .font(.system(size: compact ? 12 : 15, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("\(lane.bossHP)/\(lane.bossMaxHP)")
+                    .font(.system(size: compact ? 11 : 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(MiniGamePalette.goldBright)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.black.opacity(0.75))
+                    Capsule()
+                        .fill(LinearGradient(colors: [.red, .orange], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(0, geo.size.width * CGFloat(lane.bossHP) / CGFloat(max(1, lane.bossMaxHP))))
+                    ForEach(Array(lane.shieldThresholds.enumerated()), id: \.offset) { _, th in
+                        Rectangle()
+                            .fill(Color.yellow)
+                            .frame(width: 2, height: geo.size.height)
+                            .offset(x: geo.size.width * CGFloat(th))
+                    }
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: compact ? 9 : 13)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .frame(width: width)
+        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Final Boss Multi-Team Tug-of-War Bar with Sparks
+
+    private func finalBossTugOfWarBar(engine eng: AutoChessEngine, now: Date) -> some View {
+        let shares = eng.damageShare(in: 0)
+        let teams = eng.activeTeamIndices
+        let t = now.timeIntervalSinceReferenceDate
+        let firstRatio = CGFloat(shares[teams.first ?? 0] ?? 0.5)
+
+        return VStack {
+            Spacer()
+            VStack(spacing: 6) {
+                HStack {
+                    Text("⚡ 终极伤害占比拔河")
+                        .font(.system(size: 14, weight: .black, design: .rounded))
+                        .foregroundStyle(MiniGamePalette.goldBright)
+                    Spacer()
+                    ForEach(teams, id: \.self) { team in
+                        let pct = Int(((shares[team] ?? 0) * 100).rounded())
+                        Text("\(AutoChessTeamTheme.badge(for: team)) \(pct)%")
+                            .font(.system(size: 14, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        HStack(spacing: 0) {
+                            ForEach(teams, id: \.self) { team in
+                                let r = max(0.04, shares[team] ?? (1.0 / Double(max(1, teams.count))))
+                                Rectangle()
+                                    .fill(AutoChessTeamTheme.color(for: team))
+                                    .frame(width: max(10, geo.size.width * CGFloat(r)))
+                            }
+                        }
+                        .clipShape(Capsule())
+
+                        // Animated white-gold spark at boundary
+                        Circle()
+                            .fill(RadialGradient(colors: [.white, .yellow, .orange, .clear], center: .center, startRadius: 1, endRadius: 16))
+                            .frame(width: 30, height: 30)
+                            .scaleEffect(0.85 + 0.35 * abs(sin(t * 14)))
+                            .offset(x: geo.size.width * firstRatio - 15)
+                    }
+                }
+                .frame(height: 18)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(width: 540)
+            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(MiniGamePalette.gold.opacity(0.75), lineWidth: 1.5))
+            .padding(.bottom, 18)
+        }
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - Top HUD & Synergy Rail
 
     private func topHUD(engine eng: AutoChessEngine) -> some View {
         let state = eng.state
@@ -147,7 +715,7 @@ struct AutoChessStageView: View {
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12).padding(.vertical, 4)
-                        .background(AutoChessTeamTheme.color(for: team).opacity(0.82), in: Capsule())
+                        .background(AutoChessTeamTheme.color(for: team).opacity(0.84), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 7)
@@ -187,546 +755,6 @@ struct AutoChessStageView: View {
         .frame(height: 50)
     }
 
-    // MARK: - Idle Camp View (before entering battle)
-
-    private func idleCampCanvas(engine eng: AutoChessEngine) -> some View {
-        let state = eng.state
-        let mvpID = eng.mvpStudentID()
-        return ZStack {
-            HStack(spacing: 0) {
-                if !state.config.mode.isTeamMode {
-                    synergyRail(synergies: eng.activeSynergies(forTeam: 0))
-                        .padding(.leading, 14)
-                }
-                Spacer()
-            }
-
-            HStack(spacing: 28) {
-                ForEach(Array(state.heroes.enumerated()), id: \.element.id) { idx, hero in
-                    let isMVP = hero.id == mvpID && hero.personalScore > 0
-                    heroActorCard(
-                        engine: eng,
-                        hero: hero,
-                        index: idx,
-                        vital: nil,
-                        isMVP: isMVP,
-                        scale: 1.0,
-                        minionLimit: state.config.mode.teamCount >= 3 ? 2 : 3
-                    )
-                }
-            }
-            .padding(.horizontal, 90)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Battle Canvas Router (Solo / Parallel Lanes / Showdown / Final Boss)
-
-    @ViewBuilder
-    private func battleCanvas(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
-        if battle.kind == .teamShowdown && eng.state.config.mode.isTeamMode {
-            showdownView(engine: eng, battle: battle)
-        } else if battle.kind == .finalBoss && eng.state.config.mode.isTeamMode {
-            finalBossMultiTeamView(engine: eng, battle: battle)
-        } else if eng.state.config.mode.isTeamMode && battle.lanes.count >= 2 {
-            parallelLanesView(engine: eng, battle: battle)
-        } else if let lane = battle.lanes.first {
-            soloWideBattleView(engine: eng, lane: lane)
-        }
-    }
-
-    // MARK: 1) Solo Wide Battlefield
-
-    private func soloWideBattleView(engine eng: AutoChessEngine, lane: AutoChessLaneBattle) -> some View {
-        let state = eng.state
-        let mvpID = eng.mvpStudentID()
-        let synergies = eng.activeSynergies(forTeam: 0)
-
-        let backHeroes = state.heroes.enumerated().filter { AutoChessEngine.formationRow(forClass: $0.element.classID) == .back }
-        let midHeroes = state.heroes.enumerated().filter { AutoChessEngine.formationRow(forClass: $0.element.classID) == .mid }
-        let frontHeroes = state.heroes.enumerated().filter { AutoChessEngine.formationRow(forClass: $0.element.classID) == .front }
-
-        return ZStack {
-            HStack(spacing: 14) {
-                synergyRail(synergies: synergies)
-                    .padding(.leading, 14)
-
-                // Left Half: 3-Row Formation (Back -> Mid -> Front)
-                HStack(spacing: 16) {
-                    formationColumn(title: "后排", heroes: backHeroes, engine: eng, lane: lane, mvpID: mvpID)
-                    formationColumn(title: "中排", heroes: midHeroes, engine: eng, lane: lane, mvpID: mvpID)
-                    formationColumn(title: "前排", heroes: frontHeroes, engine: eng, lane: lane, mvpID: mvpID)
-                }
-                .frame(width: 580, height: 590)
-
-                Spacer(minLength: 10)
-
-                // Right Half: Elastic Mob Waves & Giant Boss
-                bossAndMobSide(engine: eng, lane: lane, compact: false)
-                    .frame(width: 490, height: 560)
-                    .padding(.trailing, 24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func formationColumn(
-        title: String,
-        heroes: [(offset: Int, element: AutoChessHero)],
-        engine eng: AutoChessEngine,
-        lane: AutoChessLaneBattle,
-        mvpID: String?
-    ) -> some View {
-        VStack(spacing: 12) {
-            if !heroes.isEmpty {
-                Text(title)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(.black.opacity(0.35), in: Capsule())
-            }
-            ForEach(heroes, id: \.element.id) { pair in
-                let hero = pair.element
-                let isMVP = hero.id == mvpID && hero.personalScore > 0
-                heroActorCard(
-                    engine: eng,
-                    hero: hero,
-                    index: pair.offset,
-                    vital: lane.heroVitals[hero.id],
-                    isMVP: isMVP,
-                    scale: 0.92,
-                    minionLimit: 3
-                )
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: 2) 2-Team / 3-Team Parallel Lanes
-
-    private func parallelLanesView(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
-        let isThree = battle.lanes.count >= 3
-        let laneH: CGFloat = isThree ? 196 : 298
-        let mvpID = eng.mvpStudentID()
-
-        return VStack(spacing: 10) {
-            ForEach(battle.lanes) { lane in
-                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
-                let teamColor = AutoChessTeamTheme.color(for: teamIdx)
-                let teamHeroes = eng.state.heroes.enumerated().filter { $0.element.teamIndex == teamIdx }
-                let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
-
-                HStack(spacing: 12) {
-                    // Left Team Badge & Synergies
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx))")
-                            .font(.system(size: isThree ? 15 : 18, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                        ForEach(Array(syn.prefix(3).enumerated()), id: \.offset) { _, s in
-                            Text("\(s.faction.icon)\(s.totalCount) \(s.tier.title)")
-                                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 7).padding(.vertical, 3)
-                                .background(synergyTierColor(s.tier), in: Capsule())
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(width: 115, alignment: .leading)
-
-                    // Team Heroes + Top 2 Visible Minions
-                    HStack(spacing: isThree ? 14 : 22) {
-                        ForEach(teamHeroes, id: \.element.id) { pair in
-                            heroActorCard(
-                                engine: eng,
-                                hero: pair.element,
-                                index: pair.offset,
-                                vital: lane.heroVitals[pair.element.id],
-                                isMVP: pair.element.id == mvpID && pair.element.personalScore > 0,
-                                scale: isThree ? 0.66 : 0.84,
-                                minionLimit: isThree ? 2 : 3
-                            )
-                        }
-                    }
-
-                    Spacer(minLength: 12)
-
-                    // Right Enemy / Boss Target
-                    bossAndMobSide(engine: eng, lane: lane, compact: true)
-                        .frame(width: isThree ? 340 : 400)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .frame(width: 1244, height: laneH)
-                .background(.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(teamColor.opacity(lane.shieldActive ? 0.95 : 0.65), lineWidth: lane.shieldActive ? 3 : 1.5)
-                )
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    // MARK: 3) Mid-Lesson Showdown (2-Team Face-off / 3-Team Floating Brawl Arena)
-
-    private func showdownView(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
-        let lane = battle.lanes[0]
-        let mvpID = eng.mvpStudentID()
-        let teams = eng.activeTeamIndices
-
-        return ZStack {
-            if teams.count >= 3 {
-                // 3-Team Triangle Arena around Central Boss / Chest
-                ZStack {
-                    // Center Boss & Quiz Banner
-                    bossAndMobSide(engine: eng, lane: lane, compact: true)
-                        .frame(width: 340, height: 260)
-                        .position(x: 640, y: 265)
-
-                    // Triangle corners: Team 0 Top-Left, Team 1 Top-Right, Team 2 Bottom-Center
-                    ForEach(Array(teams.prefix(3).enumerated()), id: \.element) { idx, t in
-                        let teamHeroes = eng.state.heroes.enumerated().filter { $0.element.teamIndex == t }
-                        let pos: CGPoint = idx == 0
-                            ? CGPoint(x: 245, y: 245)
-                            : (idx == 1 ? CGPoint(x: 1035, y: 245) : CGPoint(x: 640, y: 505))
-                        VStack(spacing: 4) {
-                            Text("\(AutoChessTeamTheme.badge(for: t)) \(AutoChessTeamTheme.name(for: t)) · \(eng.teamScore(for: t))分")
-                                .font(.system(size: 14, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10).padding(.vertical, 3)
-                                .background(AutoChessTeamTheme.color(for: t), in: Capsule())
-                            HStack(spacing: 12) {
-                                ForEach(teamHeroes, id: \.element.id) { pair in
-                                    heroActorCard(
-                                        engine: eng,
-                                        hero: pair.element,
-                                        index: pair.offset,
-                                        vital: lane.heroVitals[pair.element.id],
-                                        isMVP: pair.element.id == mvpID && pair.element.personalScore > 0,
-                                        scale: 0.72,
-                                        minionLimit: 2
-                                    )
-                                }
-                            }
-                        }
-                        .position(pos)
-                    }
-                }
-            } else {
-                // 2-Team Face-to-Face Showdown
-                HStack(spacing: 16) {
-                    let leftHeroes = eng.state.heroes.enumerated().filter { $0.element.teamIndex == 0 }
-                    let rightHeroes = eng.state.heroes.enumerated().filter { $0.element.teamIndex == 1 }
-
-                    VStack(spacing: 10) {
-                        Text("🔴 红队军团")
-                            .font(.headline.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(AutoChessTeamTheme.color(for: 0), in: Capsule())
-                        HStack(spacing: 12) {
-                            ForEach(leftHeroes, id: \.element.id) { pair in
-                                heroActorCard(engine: eng, hero: pair.element, index: pair.offset, vital: lane.heroVitals[pair.element.id], isMVP: pair.element.id == mvpID, scale: 0.85, minionLimit: 2)
-                            }
-                        }
-                    }
-                    .frame(width: 390)
-
-                    bossAndMobSide(engine: eng, lane: lane, compact: true)
-                        .frame(width: 360)
-
-                    VStack(spacing: 10) {
-                        Text("🔵 蓝队军团")
-                            .font(.headline.bold())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 4)
-                            .background(AutoChessTeamTheme.color(for: 1), in: Capsule())
-                        HStack(spacing: 12) {
-                            ForEach(rightHeroes, id: \.element.id) { pair in
-                                heroActorCard(engine: eng, hero: pair.element, index: pair.offset, vital: lane.heroVitals[pair.element.id], isMVP: pair.element.id == mvpID, scale: 0.85, minionLimit: 2, mirroredHero: true)
-                            }
-                        }
-                    }
-                    .frame(width: 390)
-                }
-                .padding(.horizontal, 24)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: 4) Final Boss Co-op Siege + Live Multi-Color Damage Tug-of-War Bar
-
-    private func finalBossMultiTeamView(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
-        let lane = battle.lanes[0]
-        let mvpID = eng.mvpStudentID()
-        let shares = eng.damageShare(in: 0)
-
-        return HStack(spacing: 20) {
-            VStack(spacing: 10) {
-                ForEach(eng.activeTeamIndices, id: \.self) { t in
-                    let teamHeroes = eng.state.heroes.enumerated().filter { $0.element.teamIndex == t }
-                    HStack(spacing: 12) {
-                        Text("\(AutoChessTeamTheme.badge(for: t)) \(AutoChessTeamTheme.name(for: t))")
-                            .font(.system(size: 14, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .frame(width: 72)
-                            .padding(.vertical, 6)
-                            .background(AutoChessTeamTheme.color(for: t), in: RoundedRectangle(cornerRadius: 10))
-                        ForEach(teamHeroes, id: \.element.id) { pair in
-                            heroActorCard(
-                                engine: eng,
-                                hero: pair.element,
-                                index: pair.offset,
-                                vital: lane.heroVitals[pair.element.id],
-                                isMVP: pair.element.id == mvpID && pair.element.personalScore > 0,
-                                scale: 0.72,
-                                minionLimit: 2
-                            )
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 14))
-                }
-            }
-            .frame(width: 680)
-            .padding(.leading, 22)
-
-            VStack(spacing: 14) {
-                bossAndMobSide(engine: eng, lane: lane, compact: false)
-
-                // Real-time 2/3-color Damage Share Tug-of-War Bar
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("终极伤害占比拔河")
-                            .font(.system(size: 13, weight: .heavy, design: .rounded))
-                            .foregroundStyle(MiniGamePalette.goldBright)
-                        Spacer()
-                        ForEach(eng.activeTeamIndices, id: \.self) { t in
-                            let pct = Int(((shares[t] ?? 0) * 100).rounded())
-                            Text("\(AutoChessTeamTheme.badge(for: t)) \(pct)%")
-                                .font(.system(size: 13, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    GeometryReader { geo in
-                        HStack(spacing: 2) {
-                            ForEach(eng.activeTeamIndices, id: \.self) { t in
-                                let ratio = max(0.05, shares[t] ?? (1.0 / Double(max(1, eng.activeTeamIndices.count))))
-                                Rectangle()
-                                    .fill(AutoChessTeamTheme.color(for: t))
-                                    .frame(width: max(8, (geo.size.width - 4) * CGFloat(ratio)))
-                            }
-                        }
-                        .clipShape(Capsule())
-                    }
-                    .frame(height: 16)
-                }
-                .padding(12)
-                .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(MiniGamePalette.gold.opacity(0.6), lineWidth: 1.2))
-            }
-            .frame(width: 520)
-            .padding(.trailing, 24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Reusable Actor & Boss Components
-
-    private func heroActorCard(
-        engine eng: AutoChessEngine,
-        hero: AutoChessHero,
-        index: Int,
-        vital: AutoChessHeroBattleVital?,
-        isMVP: Bool,
-        scale: CGFloat,
-        minionLimit: Int,
-        mirroredHero: Bool = false
-    ) -> some View {
-        let student = autoChess.heroStudent(for: hero, index: index)
-        let starScale: CGFloat = 1.0 + CGFloat(hero.star - 1) * 0.07
-        let teamColor = eng.state.config.mode.isTeamMode
-            ? AutoChessTeamTheme.color(for: hero.teamIndex)
-            : MiniGamePalette.side(index)
-        let pulse = autoChess.heroActionPulse[hero.id]
-        let alive = vital?.alive ?? true
-        let rage = vital?.rageMark ?? hero.rageMark
-        let minions = hero.visibleMinions(limit: minionLimit)
-        let forgeTotal = hero.forgeLevels.values.reduce(0, +)
-
-        return VStack(spacing: 4 * scale) {
-            ZStack(alignment: .top) {
-                // Crown / Rage / Star Halo
-                HStack(spacing: 3) {
-                    if hero.reachedPersonalGoal || isMVP {
-                        Text("👑").font(.system(size: 16 * scale))
-                    }
-                    if rage {
-                        Text("🔥蓄怒")
-                            .font(.system(size: 11 * scale, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6 * scale).padding(.vertical, 2)
-                            .background(Color.red, in: Capsule())
-                    }
-                    if hero.batteries > 0 {
-                        Text("⚡×\(hero.batteries)")
-                            .font(.system(size: 11 * scale, weight: .black))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 5 * scale).padding(.vertical, 1)
-                            .background(Color.yellow, in: Capsule())
-                    }
-                }
-                .offset(y: -10 * scale)
-
-                HD2DBattleHero(
-                    student: student,
-                    height: 124 * scale * starScale,
-                    mirrored: mirroredHero,
-                    action: alive ? (pulse?.action ?? .ready) : .hurt,
-                    actionAt: pulse?.at,
-                    ringColor: hero.star >= 5 ? .yellow : teamColor
-                )
-                .opacity(alive ? 1.0 : 0.45)
-                .grayscale(alive ? 0 : 0.7)
-            }
-
-            // Hero HP + Shield + Nameplate
-            VStack(spacing: 2 * scale) {
-                if let vital {
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.black.opacity(0.65)).frame(width: 96 * scale, height: 7 * scale)
-                        Capsule()
-                            .fill(alive ? Color.green : Color.red)
-                            .frame(width: max(0, 96 * scale * CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))), height: 7 * scale)
-                    }
-                }
-                HStack(spacing: 4) {
-                    Text(hero.name)
-                        .font(.system(size: 12 * scale, weight: .heavy, design: .rounded))
-                        .lineLimit(1)
-                    Text("★\(hero.personalScore)")
-                        .font(.system(size: 11 * scale, weight: .black, design: .rounded))
-                        .foregroundStyle(MiniGamePalette.goldBright)
-                    if forgeTotal > 0 {
-                        Text("+\(forgeTotal)")
-                            .font(.system(size: 10 * scale, weight: .black))
-                            .foregroundStyle(.cyan)
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8 * scale).padding(.vertical, 3 * scale)
-                .background(.black.opacity(0.72), in: Capsule())
-                .overlay(Capsule().stroke(teamColor, lineWidth: 1.4))
-            }
-
-            // Minion Squad Badges
-            if !minions.isEmpty {
-                HStack(spacing: 6 * scale) {
-                    ForEach(minions) { m in
-                        let mScale: CGFloat = m.star == 3 ? 1.15 : (m.star == 2 ? 0.92 : 0.72)
-                        VStack(spacing: 1) {
-                            HD2DMonster(id: m.species, height: 52 * scale * mScale, mirrored: !mirroredHero)
-                            Text("\(m.star)★" + (m.enhanceLevel > 0 ? "+\(m.enhanceLevel)" : ""))
-                                .font(.system(size: 9 * scale, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4).padding(.vertical, 1)
-                                .background(teamColor.opacity(0.9), in: Capsule())
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func bossAndMobSide(engine eng: AutoChessEngine, lane: AutoChessLaneBattle, compact: Bool) -> some View {
-        let showingMob = lane.mobHP > 0
-        let title = showingMob ? "杂兵潮 第 \(lane.waveIndex)/\(lane.totalWaves) 波" : lane.bossName
-        let curHP = showingMob ? lane.mobHP : lane.bossHP
-        let maxHP = showingMob ? lane.mobMaxHP : lane.bossMaxHP
-        let spriteID = showingMob ? "slime" : lane.bossSpecies
-        let hurtAt = autoChess.monsterHitPulse[lane.laneIndex]
-        let castAt = autoChess.monsterCastPulse[lane.laneIndex]
-
-        return VStack(spacing: compact ? 6 : 12) {
-            if lane.completed {
-                Label("本线已击穿！", systemImage: "checkmark.seal.fill")
-                    .font(.system(size: compact ? 18 : 26, weight: .black, design: .rounded))
-                    .foregroundStyle(.yellow)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(.black.opacity(0.72), in: Capsule())
-            } else {
-                // Boss HP & Shield Bar
-                VStack(spacing: 5) {
-                    HStack {
-                        Text(title)
-                            .font(.system(size: compact ? 14 : 18, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                        Spacer()
-                        Text("\(curHP) / \(maxHP)")
-                            .font(.system(size: compact ? 13 : 16, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(MiniGamePalette.goldBright)
-                    }
-
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.black.opacity(0.72))
-                            Capsule()
-                                .fill(showingMob ? Color.orange : Color.red)
-                                .frame(width: max(0, geo.size.width * CGFloat(curHP) / CGFloat(max(1, maxHP))))
-
-                            // Lock-threshold ticks
-                            if !showingMob {
-                                ForEach(Array(lane.shieldThresholds.enumerated()), id: \.offset) { _, th in
-                                    Rectangle()
-                                        .fill(Color.yellow)
-                                        .frame(width: 2, height: geo.size.height)
-                                        .offset(x: geo.size.width * CGFloat(th))
-                                }
-                            }
-                        }
-                        .clipShape(Capsule())
-                    }
-                    .frame(height: compact ? 12 : 16)
-
-                    if lane.shieldActive {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.shield.fill")
-                            Text("⚡ 答题破盾！（锁血护盾 \(lane.shieldHP)/\(lane.shieldMaxHP)）")
-                        }
-                        .font(.system(size: compact ? 13 : 16, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(Color.purple.opacity(0.92), in: Capsule())
-                        .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.5))
-                    }
-                }
-                .padding(compact ? 8 : 12)
-                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
-
-                ZStack {
-                    HD2DMonster(
-                        id: spriteID,
-                        height: compact ? 110 : 210,
-                        mirrored: false,
-                        hurtAt: hurtAt,
-                        castAt: castAt,
-                        dead: lane.completed
-                    )
-                    if lane.shieldActive {
-                        Circle()
-                            .stroke(LinearGradient(colors: [.cyan, .purple, .yellow], startPoint: .top, endPoint: .bottom), lineWidth: 4)
-                            .fill(Color.purple.opacity(0.16))
-                            .frame(width: compact ? 105 : 195, height: compact ? 105 : 195)
-                    }
-                }
-            }
-        }
-    }
-
     private func synergyRail(synergies: [AutoChessSynergySnapshot]) -> some View {
         let lit = synergies.filter { $0.tier > .none }
         let shown = lit.isEmpty ? Array(synergies.prefix(3)) : lit
@@ -741,63 +769,257 @@ struct AutoChessStageView: View {
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 48)
                 .background(synergyTierColor(syn.tier), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.45), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.5), lineWidth: 1))
             }
             Spacer()
         }
-        .padding(.top, 12)
     }
 
     private func synergyTierColor(_ tier: AutoChessSynergyTier) -> Color {
         switch tier {
-        case .none: return Color.black.opacity(0.45)
+        case .none: return Color.black.opacity(0.5)
         case .bronze: return Color(red: 0.65, green: 0.40, blue: 0.20)
         case .silver: return Color(red: 0.42, green: 0.52, blue: 0.66)
         case .gold: return Color(red: 0.88, green: 0.60, blue: 0.08)
         case .prismatic: return Color(red: 0.64, green: 0.28, blue: 0.92)
         }
     }
+
+    // MARK: - Particle & Spring Number Helpers
+
+    @ViewBuilder
+    private func goldStarFlightView(star: AutoChessGoldStarParticle, now: Date) -> some View {
+        let age = now.timeIntervalSince(star.startedAt)
+        if age >= 0 && age <= star.duration {
+            let k = CGFloat(age / max(0.01, star.duration))
+            let x = star.from.x + (star.to.x - star.from.x) * k
+            let y = star.from.y + (star.to.y - star.from.y) * k - sin(k * .pi) * 90
+            Image(systemName: "star.fill")
+                .font(.system(size: 16, weight: .black))
+                .foregroundStyle(.yellow)
+                .shadow(color: .orange, radius: 4)
+                .position(x: x, y: y)
+        }
+    }
+
+    @ViewBuilder
+    private func floatingNumberView(num: AutoChessFloatNumber, now: Date) -> some View {
+        let age = now.timeIntervalSince(num.createdAt)
+        if age >= 0 && age < MeadowBattleNumber.life {
+            let sc = MeadowBattleNumber.scale(age: age, kind: num.kind, rank: num.rank)
+            let rise = MeadowBattleNumber.rise(age: age, kind: num.kind) * 0.72
+            let sway = MeadowBattleNumber.sway(age: age, seed: num.seed)
+            let alpha = MeadowBattleNumber.alpha(age: age)
+            let color: Color = {
+                switch num.kind {
+                case .crit: return Color(red: 1.0, green: 0.88, blue: 0.25)
+                case .heal: return Color(red: 0.35, green: 0.96, blue: 0.52)
+                case .block: return Color(white: 0.82)
+                case .buff: return Color(red: 1.0, green: 0.45, blue: 0.20)
+                case .shield: return .cyan
+                case .damage: return .white
+                }
+            }()
+            let fontSize: CGFloat = num.kind == .crit ? 28 : (num.kind == .block ? 15 : 19)
+            Text(num.text)
+                .font(.system(size: fontSize, weight: .black, design: .rounded))
+                .foregroundStyle(color)
+                .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
+                .scaleEffect(sc)
+                .opacity(alpha)
+                .position(x: num.x + CGFloat(sway), y: num.y - CGFloat(rise))
+        }
+    }
+
+    private func computeShakeOffset(at now: Date) -> CGSize {
+        let age = now.timeIntervalSince(choreographer.shakeStartedAt)
+        guard age >= 0 && age < 0.35, choreographer.shakeAmplitude > 0.2 else { return .zero }
+        let decay = CGFloat(1.0 - age / 0.35)
+        let amp = choreographer.shakeAmplitude * decay
+        return CGSize(
+            width: sin(CGFloat(age) * 95) * amp,
+            height: cos(CGFloat(age) * 115) * amp * 0.7
+        )
+    }
+
+    private func computeFlashOpacity(at now: Date) -> Double {
+        let age = now.timeIntervalSince(choreographer.flashStartedAt)
+        guard age >= 0 && age < 0.22 else { return 0 }
+        return choreographer.flashAlpha * (1.0 - age / 0.22)
+    }
 }
 
-// MARK: - Pre-Battle 5s Prep Waterfall Overlay
+// MARK: - Real 3D Perspective Boss Pixel Shield Renderer (`back` + `front`)
 
-private struct AutoChessWaterfallOverlay: View {
-    @ObservedObject var autoChess: AutoChessCoordinator
+struct AutoChessBossShield3DView: View {
+    enum Layer { case back, front }
+
+    let clipID: String
+    let phase: AutoChessShieldVisualPhase
+    let anchor: CGPoint
+    let pixelScale: CGFloat
+    let layer: Layer
 
     var body: some View {
-        let phaseTitle = ["01 · 跟班空降入列", "02 · 自动三合一 & 升星进化", "03 · 自动穿戴锻造 & 羁绊点亮"][min(2, max(0, autoChess.prepWaterfallStep))]
-        let visibleEvents = autoChess.prepWaterfallEvents.filter { $0.phase.rawValue <= autoChess.prepWaterfallStep }
+        if let clip = MeadowPixelFX.clips[clipID] {
+            let all = MeadowPixelFX.images(clip)
+            if !all.isEmpty {
+                let w = CGFloat(clip.w) * pixelScale
+                let h = CGFloat(clip.h) * pixelScale
+                let ox = anchor.x - CGFloat(clip.ox) * pixelScale
+                let oy = anchor.y - CGFloat(clip.oy) * pixelScale
+                let startedAt: Date = {
+                    switch phase {
+                    case .forming(let d), .idle(let d), .hit(let d), .breaking(let d): return d
+                    case .none: return Date()
+                    }
+                }()
+                let loops: Bool = {
+                    if case .idle = phase { return true }
+                    return false
+                }()
+                let fps: Double = 18
 
-        ZStack {
-            Color.black.opacity(0.58)
-            VStack(spacing: 16) {
-                Text("⚡ 战前全自动整备瀑布流")
-                    .font(.system(size: 28, weight: .black, design: .rounded))
-                    .foregroundStyle(MiniGamePalette.goldBright)
-                Text(phaseTitle)
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 6)
-                    .background(GameTheme.primary, in: Capsule())
+                TimelineView(.animation(minimumInterval: 1.0 / 24)) { ctx in
+                    let age = max(0, ctx.date.timeIntervalSince(startedAt))
+                    let rawF = Int(age * fps)
+                    let f = loops ? (rawF % max(1, clip.n)) : min(clip.n - 1, rawF)
+                    let visible = loops || rawF < clip.n
+                    let idx = layer == .back ? f : ((clip.back ? clip.n : 0) + f)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(visibleEvents.suffix(7)) { ev in
-                        HStack(spacing: 10) {
-                            Image(systemName: ev.phase == .drop ? "arrow.down.circle.fill" : (ev.phase == .evolve ? "sparkles" : "shield.lefthalf.filled"))
-                                .foregroundStyle(.yellow)
-                            Text(ev.summary)
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                    if visible && idx < all.count {
+                        Image(uiImage: UIImage(cgImage: all[idx]))
+                            .resizable()
+                            .interpolation(.none)
+                            .frame(width: w, height: h)
+                            .position(x: ox + w / 2, y: oy + h / 2)
                     }
                 }
-                .frame(width: 660)
+                .allowsHitTesting(false)
             }
-            .padding(28)
         }
+    }
+}
+
+// MARK: - Ground 4-Second Prep Waterfall Show (Zero Black Modal Boxes)
+
+private struct AutoChessGroundPrepOverlay: View {
+    let prep: AutoChessGroundPrepState
+    let catalog: GameCatalog
+    let now: Date
+
+    var body: some View {
+        let age = max(0, now.timeIntervalSince(prep.startedAt))
+        let phase = prep.phase(at: now)
+        let titles = [
+            "01 · 跟班空降实景入阵",
+            "02 · 三合一金光合体",
+            "03 · 英雄升星 & 装备飞身",
+            "04 · 羁绊点亮 · 全军冲锋！"
+        ]
+
+        ZStack {
+            // Unobtrusive top phase pill (zero dimming or black boxes over the battlefield)
+            VStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.fill").foregroundStyle(.yellow)
+                    Text(titles[min(3, phase)])
+                        .font(.system(size: 16, weight: .black, design: .rounded))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18).padding(.vertical, 6)
+                .background(.black.opacity(0.68), in: Capsule())
+                .overlay(Capsule().stroke(MiniGamePalette.goldBright, lineWidth: 1.5))
+                .padding(.top, 74)
+                Spacer()
+            }
+
+            ForEach(prep.items) { item in
+                switch item.kind {
+                case .dropMinion(let species, let star, let ownerName, let target):
+                    if age >= 0 && age < 1.3 {
+                        let k = CGFloat(min(1.0, age / 0.55))
+                        let dropY = (target.y - 240) + 240 * k * k
+                        VStack(spacing: 2) {
+                            HD2DMonster(id: species, height: 74, mirrored: true)
+                            Text("\(ownerName) +\(star)★")
+                                .font(.system(size: 11, weight: .black, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.orange, in: Capsule())
+                        }
+                        .position(x: target.x, y: dropY)
+                    }
+
+                case .mergeMinion(let species, let star, let ownerName, let pos):
+                    if age >= 1.1 && age < 2.5 {
+                        let local = age - 1.1
+                        if local < 0.35 {
+                            // 3 golden arcs converging toward center
+                            let k = CGFloat(local / 0.35)
+                            ForEach(0..<3, id: \.self) { i in
+                                let angle = CGFloat(i) * (.pi * 2 / 3)
+                                let dist = (1 - k) * 90
+                                Circle()
+                                    .fill(Color.yellow)
+                                    .frame(width: 18, height: 18)
+                                    .position(x: pos.x + cos(angle) * dist, y: pos.y + sin(angle) * dist)
+                            }
+                        } else {
+                            let bigScale: CGFloat = star >= 3 ? 1.28 : 1.08
+                            VStack(spacing: 3) {
+                                HD2DMonster(id: species, height: 96 * bigScale, mirrored: true)
+                                Text("✨ \(ownerName) \(star)★ 合体!")
+                                    .font(.system(size: 14, weight: .black, design: .rounded))
+                                    .foregroundStyle(.yellow)
+                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                    .background(.black.opacity(0.75), in: Capsule())
+                            }
+                            .position(pos)
+                        }
+                    }
+
+                case .starUpHero(_, let summary, let pos):
+                    if age >= 2.2 && age < 3.4 {
+                        Text("🌟 \(summary)")
+                            .font(.system(size: 14, weight: .black, design: .rounded))
+                            .foregroundStyle(.yellow)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(.black.opacity(0.78), in: Capsule())
+                            .position(x: pos.x, y: pos.y - 108)
+                    }
+
+                case .flyGear(let itemID, let summary, let from, let to):
+                    if age >= 2.2 && age < 3.4 {
+                        let k = CGFloat(min(1.0, (age - 2.2) / 0.45))
+                        let x = from.x + (to.x - from.x) * k
+                        let y = from.y + (to.y - from.y) * k - sin(k * .pi) * 60
+                        VStack(spacing: 2) {
+                            PixelItemIconView(itemID: itemID, item: try? catalog.item(itemID), size: 38)
+                            if k >= 0.95 {
+                                Text(summary)
+                                    .font(.system(size: 11, weight: .black))
+                                    .foregroundStyle(.cyan)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(.black.opacity(0.72), in: Capsule())
+                            }
+                        }
+                        .position(x: x, y: y)
+                    }
+
+                case .synergyFlash(let summary):
+                    if age >= 3.1 {
+                        Text("🔥 \(summary)")
+                            .font(.system(size: 16, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(Color.purple.opacity(0.88), in: Capsule())
+                            .position(x: 640, y: 150)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -958,7 +1180,6 @@ struct AutoChessTeacherBattleBar: View {
             let activeBattle = state.activeBattle
 
             VStack(alignment: .leading, spacing: 8) {
-                // Row 1: Primary stage & mode controls
                 HStack(spacing: 8) {
                     Button {
                         onGoBook()
@@ -967,7 +1188,14 @@ struct AutoChessTeacherBattleBar: View {
                     }
                     .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
 
-                    if autoChess.prepWaterfallActive {
+                    if autoChess.marchActive {
+                        Button {
+                            autoChess.skipMarch()
+                        } label: {
+                            Label("跳过行军", systemImage: "forward.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                    } else if autoChess.prepWaterfallActive {
                         Button {
                             autoChess.skipPrepWaterfall()
                         } label: {
@@ -975,7 +1203,7 @@ struct AutoChessTeacherBattleBar: View {
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                     } else if activeBattle == nil || activeBattle?.finished == true {
-                        let nextStage = activeBattle?.finished == true ? state.currentStage : state.currentStage
+                        let nextStage = state.currentStage
                         Button {
                             autoChess.enterBattle(stage: nextStage)
                         } label: {
@@ -990,7 +1218,7 @@ struct AutoChessTeacherBattleBar: View {
                             .font(.subheadline.bold())
                             .foregroundStyle(.purple)
                     } else {
-                        Label("自动演武中…", systemImage: "sparkles")
+                        Label("2.5D 演武激战中…", systemImage: "sparkles")
                             .font(.subheadline.bold())
                             .foregroundStyle(GameTheme.primary)
                     }
@@ -1032,11 +1260,9 @@ struct AutoChessTeacherBattleBar: View {
                     .buttonStyle(GlassIconButtonStyle(tint: .red))
                 }
 
-                // Row 2: Shield-break Quiz Console (when any lane is locked on Boss shield)
                 if let lane = waitingLanes.first {
                     shieldQuizConsole(lane: lane, state: state)
                 } else {
-                    // Quick feed strip outside shield lock
                     HStack(spacing: 6) {
                         Text("随手加星：")
                             .font(.caption.bold())
@@ -1125,7 +1351,6 @@ struct AutoChessTeacherBattleBar: View {
                 .buttonStyle(GlassIconButtonStyle(tint: .red))
             }
 
-                // Per-student quick right/wrong toggles + confirm button
             HStack(spacing: 6) {
                 Text("点名判题：")
                     .font(.caption.bold())

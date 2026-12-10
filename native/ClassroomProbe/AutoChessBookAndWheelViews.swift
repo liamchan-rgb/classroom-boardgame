@@ -416,7 +416,7 @@ struct AutoChessWheelPublicOverlay: View {
                                 Label("抽中：\(result.title)", systemImage: "gift.fill")
                                     .font(.system(size: 22, weight: .heavy, design: .rounded))
                                     .foregroundStyle(Color(red: 1.0, green: 0.92, blue: 0.48))
-                                Text("已直接飞入 \(hero.name) 的自走棋队列并生效！")
+                                Text("已化作流光直接飞入 \(hero.name) 的自走棋队列并生效！")
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(.green)
                             }
@@ -424,6 +424,7 @@ struct AutoChessWheelPublicOverlay: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
                             .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.yellow.opacity(0.8), lineWidth: 1.5))
+                            .transition(.scale.combined(with: .opacity))
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("本档奖池：")
@@ -443,6 +444,29 @@ struct AutoChessWheelPublicOverlay: View {
                     .frame(width: 400, alignment: .leading)
                 }
                 .padding(32)
+
+                if let flyAt = autoChess.wheelFlyingRewardAt {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                        let age = ctx.date.timeIntervalSince(flyAt)
+                        if age >= 0 && age < 1.15 {
+                            let k = CGFloat(min(1.0, age / 0.85))
+                            let ease = 1 - pow(1 - k, 3)
+                            let x = 360 + ease * 360
+                            let y = 360 - sin(k * .pi) * 130 - ease * 110
+                            ZStack {
+                                Circle()
+                                    .fill(RadialGradient(colors: [.white, .yellow, .orange.opacity(0.4), .clear], center: .center, startRadius: 2, endRadius: 34))
+                                    .frame(width: 68, height: 68)
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 28, weight: .black))
+                                    .foregroundStyle(.white)
+                            }
+                            .opacity(age > 0.85 ? max(0, 1 - (age - 0.85) / 0.3) : 1)
+                            .position(x: x, y: y)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .transition(.opacity)
         }

@@ -60,6 +60,9 @@ public struct AutoChessConfig: Codable, Equatable {
     public var totalStages: Int
     public var seed: UInt64
     public var className: String?
+    /// World map visual theme (nil = legacy `.meadow` for full backward compatibility).
+    public var mapTheme: MeadowMapTheme? = nil
+    public var resolvedMapTheme: MeadowMapTheme { mapTheme ?? .meadow }
 
     public init(
         mode: AutoChessMode = .soloTarget(goalScore: 200, perStudentGoal: 35),
@@ -67,7 +70,8 @@ public struct AutoChessConfig: Codable, Equatable {
         difficulty: GameDifficulty = .normal,
         totalStages: Int = 8,
         seed: UInt64 = 1,
-        className: String? = nil
+        className: String? = nil,
+        mapTheme: MeadowMapTheme? = nil
     ) {
         let clampedTarget = min(500, max(40, targetScore))
         switch mode {
@@ -86,6 +90,7 @@ public struct AutoChessConfig: Codable, Equatable {
         self.seed = seed == 0 ? 1 : seed
         let trimmed = className?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.className = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        self.mapTheme = mapTheme
     }
 
     public static func preset(
@@ -94,7 +99,8 @@ public struct AutoChessConfig: Codable, Equatable {
         difficulty: GameDifficulty = .normal,
         totalStages: Int = 8,
         seed: UInt64 = 1,
-        className: String? = nil
+        className: String? = nil,
+        mapTheme: MeadowMapTheme? = nil
     ) -> AutoChessConfig {
         let mode: AutoChessMode = teamCount >= 2
             ? .teams(count: min(3, teamCount))
@@ -105,7 +111,8 @@ public struct AutoChessConfig: Codable, Equatable {
             difficulty: difficulty,
             totalStages: totalStages,
             seed: seed,
-            className: className
+            className: className,
+            mapTheme: mapTheme
         )
     }
 }

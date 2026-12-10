@@ -26,6 +26,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "66E014F6040E8035CA2E04D9";
 		};
+		"45E19A8A544E8E0AA705252F" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessBattleChoreographer.swift";
+			"sourceTree" = "<group>";
+		};
+		"016FF2C6AB5476F54B9D5EE2" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "45E19A8A544E8E0AA705252F";
+		};
+		"8B9A052FA5D98EA2A4540106" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "AutoChessWorldMapView.swift";
+			"sourceTree" = "<group>";
+		};
+		"27EB2515F939A6567A3A7546" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "8B9A052FA5D98EA2A4540106";
+		};
 		"D09523AA718F50875270BFEB" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1220,6 +1240,8 @@
 			"children" = (
 				"B103E9354A9F3DDB1F1F5FFF",
 				"66E014F6040E8035CA2E04D9",
+				"45E19A8A544E8E0AA705252F",
+				"8B9A052FA5D98EA2A4540106",
 				"D09523AA718F50875270BFEB",
 				"ECD6B88F85BCB08103B12DC5",
 				"B7F2CAA1F7437DF64A3354AE",
@@ -1418,6 +1440,8 @@
 			"files" = (
 				"48CD02DF754AD4A38EF8C21B",
 				"9EBA9D45042FE23A3D850E8A",
+				"016FF2C6AB5476F54B9D5EE2",
+				"27EB2515F939A6567A3A7546",
 				"0ACBEA030D2F490D6F08F57F",
 				"EF4F17EEEF9716D446E3FC7A",
 				"F7DBEBD7D1D9CF54747A9F5B",

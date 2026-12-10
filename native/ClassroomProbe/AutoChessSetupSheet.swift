@@ -14,6 +14,7 @@ struct AutoChessSetupSheet: View {
 
     @State private var tab: Tab = .newMatch
     @State private var teamModeCount: Int = 1 // 1 = soloTarget, 2 = 2 teams, 3 = 3 teams
+    @State private var mapTheme: MeadowMapTheme = .meadow
     @State private var preset: AutoChessLessonPreset = .standard2h
     @State private var targetScore: Double = 200
     @State private var perStudentGoal: Double = 35
@@ -175,6 +176,12 @@ struct AutoChessSetupSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("赛制与课长节奏")
                         .font(.headline)
+
+                    Picker("战役地图主题", selection: $mapTheme) {
+                        Text("🌿 青草林地").tag(MeadowMapTheme.meadow)
+                        Text("☁️ 天空岛").tag(MeadowMapTheme.skyIsland)
+                    }
+                    .pickerStyle(.segmented)
 
                     Picker("赛制", selection: $teamModeCount) {
                         Text("不分组 · 固定达标").tag(1)
@@ -434,7 +441,8 @@ struct AutoChessSetupSheet: View {
             difficulty: difficulty,
             totalStages: totalStages,
             seed: UInt64(Date().timeIntervalSince1970 * 1000) & 0xFFFF_FFFF,
-            className: className
+            className: className,
+            mapTheme: mapTheme
         )
         do {
             try autoChess.startNew(config: config, students: students)

@@ -58,8 +58,8 @@ struct AutoChessStageFX: Identifiable, Equatable {
     }
 }
 
-/// Independent presentation coordinator for the Auto-Chess test mode.
-/// Holds its own `AutoChessEngine` and `AutoChessSaveStore`, completely isolated from `MeadowCampaignSave`.
+/// Independent presentation coordinator for the Auto-Chess test mode (v2).
+/// Owns `AutoChessEngine`, `AutoChessSaveStore`, and `AutoChessBattleChoreographer`.
 @MainActor
 final class AutoChessCoordinator: ObservableObject {
     @Published var active = false
@@ -72,17 +72,19 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var recentToast: AutoChessToast?
     @Published var recentStarBursts: [AutoChessStarBurst] = []
 
-    // Pre-battle 5s waterfall state
+    // V2 World Map auto-march transition
+    @Published var marchActive = false
+    @Published var marchFromStage = 0
+    @Published var marchToStage = 1
+    @Published var marchStartedAt = Date()
+
+    // V2 Ground 4-second prep waterfall state
     @Published var prepWaterfallActive = false
     @Published var prepWaterfallEvents: [AutoChessPrepEvent] = []
     @Published var prepWaterfallStep = 0
 
-    // Live battle animation state
+    // Live battle state
     @Published var battlePausedForBook = false
-    @Published var heroActionPulse: [String: (action: HD2DBattleHero.Action, at: Date)] = [:]
-    @Published var monsterHitPulse: [Int: Date] = [:]
-    @Published var monsterCastPulse: [Int: Date] = [:]
-    @Published var activeFX: [AutoChessStageFX] = []
     @Published var showSettlement = false
 
     // Shield-break quiz state
@@ -109,12 +111,18 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var wheelTargetSlot: Int?
     @Published var wheelSpinning = false
     @Published var wheelLastResult: AutoChessWheelResult?
+    @Published var wheelFlyingRewardAt: Date?
 
+    let choreographer = AutoChessBattleChoreographer()
     let store = AutoChessSaveStore()
     let catalog: GameCatalog = (try? GameCatalog.initial()) ?? (try! GameCatalog.initial())
 
     private var battleTimer: Timer?
+    private var choreographerTimer: Timer?
     private var prepWorkItems: [DispatchWorkItem] = []
+    private var marchWork: DispatchWorkItem?
+    private var pendingBattleStage: Int?
+    private var pendingBattleKind: AutoChessBattleKind?
     private var lastStepTime = ProcessInfo.processInfo.systemUptime
     private var studentSpriteCache: [String: MiniGameModel.Student] = [:]
     private var wheelSeedState: UInt64 = 0xA170_C4E5_2026_1210
@@ -130,7 +138,8 @@ final class AutoChessCoordinator: ObservableObject {
     }
 
     func startNew(config: AutoChessConfig, students: [AutoChessStudentSetup]) throws {
-        stopTimersAndWaterfall()
+        stopTimersAndTransitions()
+        choreographer.reset()
         let created = try AutoChessEngine.newCampaign(config: config, students: students, catalog: catalog)
         engine = created
         active = true
@@ -146,9 +155,11 @@ final class AutoChessCoordinator: ObservableObject {
     }
 
     func resume(id: UUID) throws {
-        stopTimersAndWaterfall()
+        stopTimersAndTransitions()
+        choreographer.reset()
         let loaded = try store.load(id: id)
-        engine = AutoChessEngine(state: loaded)
+        let restored = AutoChessEngine(state: loaded)
+        engine = restored
         active = true
         showSettlement = false
         wheelOpen = false
@@ -156,9 +167,12 @@ final class AutoChessCoordinator: ObservableObject {
         studentSpriteCache.removeAll()
         warmSprites()
         if let battle = loaded.activeBattle, !battle.finished {
+            choreographer.syncBattleSetup(engine: restored, catalog: catalog)
             activeQuizLane = battle.lanes.first(where: \.shieldActive)?.laneIndex
             if activeQuizLane == nil {
-                startBattleLoop()
+                startBattleLoops()
+            } else {
+                startChoreographerLoop()
             }
             statusMessage = "已恢复第 \(battle.stage) 关战场进度"
         } else {
@@ -188,7 +202,8 @@ final class AutoChessCoordinator: ObservableObject {
 
     func exitMode() {
         saveNow()
-        stopTimersAndWaterfall()
+        stopTimersAndTransitions()
+        choreographer.reset()
         wheelOpen = false
         activeQuizLane = nil
         activeBankQuestion = nil
@@ -247,7 +262,11 @@ final class AutoChessCoordinator: ObservableObject {
         if let battle = state.activeBattle {
             species.formUnion(battle.lanes.map(\.bossSpecies))
         }
-        species.formUnion(["slime", "wolf", "caveTroll", "ruinDragon", "eclipseBehemoth"])
+        species.formUnion([
+            "slime", "hopShroom", "acornBandit", "wolf", "goblinArcher", "brambleSprite",
+            "stingWasp", "emberLizard", "goblinShaman", "shadowOwl", "stoneGuardian", "runeKnight",
+            "caveTroll", "ruinDragon", "frostPhoenix", "eclipseBehemoth", "thornTreant", "mushroomKing"
+        ])
         MeadowMonsterFrames.retain(species)
         MeadowPixelFX.prewarm()
     }
@@ -331,11 +350,11 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Pre-Battle Prep Waterfall & Battle Loop
+    // MARK: - V2 World March -> Ground 4s Prep Show -> Live HD-2D Combat
 
     func enterBattle(stage: Int? = nil, kind: AutoChessBattleKind? = nil) {
         guard var eng = engine else { return }
-        stopTimersAndWaterfall()
+        stopTimersAndTransitions()
         battlePausedForBook = false
         showSettlement = false
 
@@ -344,66 +363,54 @@ final class AutoChessCoordinator: ObservableObject {
         warmSprites()
 
         let alreadyInBattle = eng.state.activeBattle.map { !$0.finished } ?? false
-        if !queued.isEmpty {
-            playPrepWaterfall(events: queued) { [weak self] in
-                guard let self else { return }
-                if alreadyInBattle {
-                    self.resumeExistingBattle()
-                } else {
-                    self.startFreshBattle(stage: stage, kind: kind)
+        if alreadyInBattle {
+            if !queued.isEmpty {
+                playGroundPrep(events: queued) { [weak self] in
+                    self?.resumeExistingBattle()
                 }
+            } else {
+                resumeExistingBattle()
             }
-        } else if alreadyInBattle {
-            resumeExistingBattle()
-        } else {
-            startFreshBattle(stage: stage, kind: kind)
+            return
         }
+
+        // Fresh stage: play 1.85s real-map march first, then enter combat ground + 4s prep show!
+        let targetStage = min(eng.state.config.totalStages, max(1, stage ?? eng.state.currentStage))
+        pendingBattleStage = targetStage
+        pendingBattleKind = kind
+        marchFromStage = max(0, eng.state.clearedStages)
+        marchToStage = targetStage
+        marchStartedAt = Date()
+        marchActive = true
+        statusMessage = "全军沿着大地图向第 \(targetStage) 关进军…"
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.finishMarchAndBeginBattle(queuedPrep: queued)
+        }
+        marchWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.85, execute: work)
     }
 
-    func skipPrepWaterfall() {
-        guard prepWaterfallActive else { return }
-        cancelPrepItems()
-        prepWaterfallActive = false
-        prepWaterfallEvents = []
-        if let b = engine?.state.activeBattle, !b.finished {
-            resumeExistingBattle()
-        } else {
-            startFreshBattle(stage: nil, kind: nil)
-        }
+    func skipMarch() {
+        guard marchActive, let eng = engine else { return }
+        marchWork?.cancel()
+        marchWork = nil
+        var mutable = eng
+        let queued = prepWaterfallEvents.isEmpty ? mutable.consumePrepQueue() : prepWaterfallEvents
+        engine = mutable
+        finishMarchAndBeginBattle(queuedPrep: queued)
     }
 
-    private func playPrepWaterfall(events: [AutoChessPrepEvent], completion: @escaping () -> Void) {
-        cancelPrepItems()
-        prepWaterfallEvents = events
-        prepWaterfallStep = 0
-        prepWaterfallActive = true
-        statusMessage = "战前整备瀑布流（共 \(events.count) 项成长触发）…"
+    private func finishMarchAndBeginBattle(queuedPrep: [AutoChessPrepEvent]) {
+        marchWork = nil
+        withAnimation(.easeOut(duration: 0.35)) {
+            marchActive = false
+        }
+        let stage = pendingBattleStage
+        let kind = pendingBattleKind
+        pendingBattleStage = nil
+        pendingBattleKind = nil
 
-        let step1 = DispatchWorkItem { [weak self] in
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                self?.prepWaterfallStep = 1
-            }
-        }
-        let step2 = DispatchWorkItem { [weak self] in
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                self?.prepWaterfallStep = 2
-            }
-        }
-        let done = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                self.prepWaterfallActive = false
-                self.prepWaterfallEvents = []
-            }
-            completion()
-        }
-        prepWorkItems = [step1, step2, done]
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: step1)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: step2)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.8, execute: done)
-    }
-
-    private func startFreshBattle(stage: Int?, kind: AutoChessBattleKind?) {
         guard var eng = engine else { return }
         let battle = eng.beginBattle(stage: stage, kind: kind, catalog: catalog)
         engine = eng
@@ -412,18 +419,69 @@ final class AutoChessCoordinator: ObservableObject {
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
         warmSprites()
+        choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         saveNow()
-        startBattleLoop()
-        statusMessage = "第 \(battle.stage) 关开战！"
+
+        if !queuedPrep.isEmpty {
+            playGroundPrep(events: queuedPrep) { [weak self] in
+                self?.startBattleLoops()
+                self?.statusMessage = "第 \(battle.stage) 关开战！"
+            }
+        } else {
+            startBattleLoops()
+            statusMessage = "第 \(battle.stage) 关开战！"
+        }
+    }
+
+    func skipPrepWaterfall() {
+        guard prepWaterfallActive else { return }
+        cancelPrepItems()
+        prepWaterfallActive = false
+        prepWaterfallEvents = []
+        choreographer.finishGroundPrep()
+        if let b = engine?.state.activeBattle, !b.finished {
+            resumeExistingBattle()
+        } else {
+            startBattleLoops()
+        }
+    }
+
+    private func playGroundPrep(events: [AutoChessPrepEvent], completion: @escaping () -> Void) {
+        guard let eng = engine else { completion(); return }
+        cancelPrepItems()
+        prepWaterfallEvents = events
+        prepWaterfallStep = 0
+        prepWaterfallActive = true
+        choreographer.startGroundPrep(events: events, engine: eng)
+        startChoreographerLoop()
+        statusMessage = "地面实景整备秀（\(events.count) 项强化触发）…"
+
+        let step1 = DispatchWorkItem { [weak self] in self?.prepWaterfallStep = 1 }
+        let step2 = DispatchWorkItem { [weak self] in self?.prepWaterfallStep = 2 }
+        let step3 = DispatchWorkItem { [weak self] in self?.prepWaterfallStep = 3 }
+        let done = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.prepWaterfallActive = false
+            self.prepWaterfallEvents = []
+            self.choreographer.finishGroundPrep()
+            completion()
+        }
+        prepWorkItems = [step1, step2, step3, done]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: step1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.3, execute: step2)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: step3)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: done)
     }
 
     private func resumeExistingBattle() {
-        guard let battle = engine?.state.activeBattle else { return }
+        guard let eng = engine, let battle = eng.state.activeBattle else { return }
+        choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         if let waitingLane = battle.lanes.first(where: \.shieldActive) {
             activeQuizLane = waitingLane.laneIndex
+            startChoreographerLoop()
             statusMessage = "已返回第 \(battle.stage) 关战场（护盾等待验收破盾）"
         } else {
-            startBattleLoop()
+            startBattleLoops()
             statusMessage = "已无缝续接第 \(battle.stage) 关战场"
         }
     }
@@ -432,20 +490,25 @@ final class AutoChessCoordinator: ObservableObject {
         battlePausedForBook = true
         battleTimer?.invalidate()
         battleTimer = nil
+        choreographerTimer?.invalidate()
+        choreographerTimer = nil
         saveNow()
     }
 
     func returnFromBook() {
         battlePausedForBook = false
-        guard active, let battle = engine?.state.activeBattle, !battle.finished else { return }
+        guard active, let eng = engine, let battle = eng.state.activeBattle, !battle.finished else { return }
+        choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         if let waiting = battle.lanes.first(where: \.shieldActive) {
             activeQuizLane = waiting.laneIndex
+            startChoreographerLoop()
         } else {
-            startBattleLoop()
+            startBattleLoops()
         }
     }
 
-    private func startBattleLoop() {
+    private func startBattleLoops() {
+        startChoreographerLoop()
         battleTimer?.invalidate()
         lastStepTime = ProcessInfo.processInfo.systemUptime
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -457,8 +520,20 @@ final class AutoChessCoordinator: ObservableObject {
         battleTimer = t
     }
 
+    private func startChoreographerLoop() {
+        choreographerTimer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.active, !self.battlePausedForBook, !self.wheelOpen, let eng = self.engine else { return }
+                self.choreographer.tick(now: Date(), engine: eng, catalog: self.catalog)
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        choreographerTimer = t
+    }
+
     private func stepBattleTick() {
-        guard active, !battlePausedForBook, !prepWaterfallActive, !wheelOpen,
+        guard active, !battlePausedForBook, !prepWaterfallActive, !wheelOpen, !marchActive,
               var eng = engine, let battle = eng.state.activeBattle, !battle.finished else {
             return
         }
@@ -466,30 +541,15 @@ final class AutoChessCoordinator: ObservableObject {
         let dt = min(0.5, max(0.05, nowUptime - lastStepTime))
         lastStepTime = nowUptime
 
-        // If any lane is awaiting a shield quiz, slow down and focus quiz prompt.
         let result = eng.stepBattle(dt: dt * 2.4, catalog: catalog)
         engine = eng
-
-        let now = Date()
-        for lane in eng.state.activeBattle?.lanes ?? [] where !lane.completed {
-            if !lane.shieldActive {
-                monsterHitPulse[lane.laneIndex] = now
-            }
-        }
-        // Pulse hero attack animations periodically
-        for hero in eng.state.heroes {
-            let last = heroActionPulse[hero.id]?.at
-            if last == nil || now.timeIntervalSince(last!) > 0.9 {
-                heroActionPulse[hero.id] = (.attack, now)
-            }
-        }
 
         if let quizLane = result.waitingForQuizLanes.first, activeQuizLane == nil {
             activeQuizLane = quizLane
             quizSelectedCorrect.removeAll()
             quizSelectedWrong.removeAll()
             quizShowAnswer = false
-            statusMessage = "Boss 触发锁血护盾！请出核心验收题破盾！"
+            statusMessage = "Boss 触发 3D 锁血护盾！请出核心验收题破盾！"
             saveNow()
         }
 
@@ -502,26 +562,22 @@ final class AutoChessCoordinator: ObservableObject {
 
     private func onBattleCompleted() {
         guard let eng = engine, let battle = eng.state.activeBattle else { return }
-        let now = Date()
-        for hero in eng.state.heroes {
-            heroActionPulse[hero.id] = (.victory, now)
-        }
-        spawnStageFX(clipID: "collectLegendary", anchor: CGPoint(x: 640, y: 360), scale: 2.3)
+        choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         saveNow()
         if battle.stage >= eng.state.config.totalStages {
             statusMessage = "终极决战大捷！准备颁发冠亚季与全场 MVP！"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 self?.showSettlement = true
             }
         } else {
-            statusMessage = "第 \(battle.stage) 关捷报！可继续讲绘本或开启下一关"
+            statusMessage = "第 \(battle.stage) 关捷报！可切回绘本或沿大地图推进下一关"
         }
     }
 
     // MARK: - Shield Quiz Resolution
 
     func drawBankQuestionForQuiz() {
-        let bank = QuizLibrary.shared.activeQuestions
+        let bank = QuizLibrary.shared.activeQuestions.isEmpty ? QuizLibrary.shared.questions : QuizLibrary.shared.activeQuestions
         guard !bank.isEmpty else {
             statusMessage = "当前题库课程暂无题目，可直接口头判题（选择答对学生）"
             return
@@ -562,6 +618,7 @@ final class AutoChessCoordinator: ObservableObject {
         stars: Int
     ) {
         guard var eng = engine else { return }
+        let bossSpecies = eng.state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex })?.bossSpecies ?? "caveTroll"
         var pairs: [(studentID: String, correct: Bool)] = []
         pairs.append(contentsOf: correctIDs.map { ($0, true) })
         pairs.append(contentsOf: wrongIDs.map { ($0, false) })
@@ -578,20 +635,16 @@ final class AutoChessCoordinator: ObservableObject {
                 catalog: catalog
             )
             engine = eng
-            let now = Date()
 
             if outcome.shieldBroken {
-                for id in correctIDs {
-                    heroActionPulse[id] = (.victory, now)
-                }
-                monsterHitPulse[laneIndex] = now
-                spawnStageFX(clipID: "skybreaker_lance", anchor: CGPoint(x: 920, y: 390), scale: 2.4)
-                spawnStageFX(clipID: "holy_sunburst_39", anchor: CGPoint(x: 900, y: 360), scale: 2.2)
-                if !outcome.revivedStudentIDs.isEmpty {
-                    spawnStageFX(clipID: "holy_blessing_17", anchor: CGPoint(x: 340, y: 400), scale: 2.2)
-                }
+                choreographer.triggerQuizShieldBreak(
+                    laneIndex: laneIndex,
+                    engine: eng,
+                    revivedIDs: outcome.revivedStudentIDs,
+                    burstDamage: outcome.totalBurstDamage
+                )
                 let reviveText = outcome.revivedStudentIDs.isEmpty ? "" : " · 雪耻复活×200%暴击！"
-                statusMessage = "破盾成功！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(reviveText)"
+                statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(reviveText)"
                 activeQuizLane = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex
                 activeBankQuestion = nil
                 quizShowAnswer = false
@@ -602,15 +655,15 @@ final class AutoChessCoordinator: ObservableObject {
                     battleTimer = nil
                     onBattleCompleted()
                 } else {
-                    startBattleLoop()
+                    startBattleLoops()
                 }
             } else {
-                monsterCastPulse[laneIndex] = now
-                for id in outcome.stunnedStudentIDs {
-                    heroActionPulse[id] = (.hurt, now)
-                }
-                spawnStageFX(clipID: "shadow_dark_explosion", anchor: CGPoint(x: 420, y: 390), scale: 2.2, direction: -1)
-                statusMessage = "护盾反弹冲击波！Boss 回血并震倒前排，下题答对即可蓄怒满血复活！"
+                choreographer.triggerQuizShieldRebound(
+                    laneIndex: laneIndex,
+                    bossSpecies: bossSpecies,
+                    stunnedIDs: outcome.stunnedStudentIDs
+                )
+                statusMessage = "Boss 护盾反击！震倒前排并回血，下题答对即可蓄怒满血复活！"
                 quizShowAnswer = true
                 quizSelectedCorrect.removeAll()
                 quizSelectedWrong.removeAll()
@@ -624,7 +677,7 @@ final class AutoChessCoordinator: ObservableObject {
     // MARK: - Standalone Mini-Game Quiz Helper (when campaign == nil)
 
     func drawMiniGameQuestion() {
-        let bank = QuizLibrary.shared.activeQuestions
+        let bank = QuizLibrary.shared.activeQuestions.isEmpty ? QuizLibrary.shared.questions : QuizLibrary.shared.activeQuestions
         guard !bank.isEmpty else {
             statusMessage = "当前题库课程为空，请在顶部「题库」选课"
             return
@@ -643,6 +696,7 @@ final class AutoChessCoordinator: ObservableObject {
         wheelQueue = ids.isEmpty ? state.heroes.prefix(1).map(\.id) : ids
         wheelCursor = 0
         wheelLastResult = nil
+        wheelFlyingRewardAt = nil
         wheelSpinning = false
         rebuildWheelPool()
         wheelOpen = true
@@ -656,6 +710,7 @@ final class AutoChessCoordinator: ObservableObject {
         }
         wheelCursor = min(wheelCursor, max(0, wheelQueue.count - 1))
         wheelLastResult = nil
+        wheelFlyingRewardAt = nil
         rebuildWheelPool()
     }
 
@@ -663,6 +718,7 @@ final class AutoChessCoordinator: ObservableObject {
         guard !wheelSpinning else { return }
         wheelTier = tier
         wheelLastResult = nil
+        wheelFlyingRewardAt = nil
         rebuildWheelPool()
     }
 
@@ -681,6 +737,7 @@ final class AutoChessCoordinator: ObservableObject {
     func startWheelSpin() {
         guard !wheelSpinning, let studentID = currentWheelStudentID, !wheelPoolEntries.isEmpty else { return }
         wheelLastResult = nil
+        wheelFlyingRewardAt = nil
         wheelSpinning = true
 
         let totalWeight = max(1, wheelPoolEntries.reduce(0) { $0 + max(0, $1.weight) })
@@ -716,8 +773,9 @@ final class AutoChessCoordinator: ObservableObject {
                     prepEvents: events
                 )
                 self.wheelLastResult = res
+                self.wheelFlyingRewardAt = Date()
                 self.wheelSpinning = false
-                self.statusMessage = "\(self.heroName(studentID)) 抽中「\(chosen.title)」，已自动入阵生效！"
+                self.statusMessage = "\(self.heroName(studentID)) 抽中「\(chosen.title)」，已化作流光入阵！"
                 self.showToast("\(self.heroName(studentID))：\(chosen.title)", tint: .orange)
             } catch {
                 self.wheelSpinning = false
@@ -731,6 +789,7 @@ final class AutoChessCoordinator: ObservableObject {
         if wheelCursor + 1 < wheelQueue.count {
             wheelCursor += 1
             wheelLastResult = nil
+            wheelFlyingRewardAt = nil
             rebuildWheelPool()
         } else {
             wheelOpen = false
@@ -780,22 +839,19 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
-    private func spawnStageFX(clipID: String, anchor: CGPoint, scale: CGFloat, direction: CGFloat = 1) {
-        let fx = AutoChessStageFX(clipID: clipID, anchor: anchor, pixelScale: scale, direction: direction)
-        activeFX.append(fx)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35) { [weak self] in
-            self?.activeFX.removeAll { $0.id == fx.id }
-        }
-    }
-
     private func cancelPrepItems() {
         prepWorkItems.forEach { $0.cancel() }
         prepWorkItems.removeAll()
     }
 
-    private func stopTimersAndWaterfall() {
+    private func stopTimersAndTransitions() {
         battleTimer?.invalidate()
         battleTimer = nil
+        choreographerTimer?.invalidate()
+        choreographerTimer = nil
+        marchWork?.cancel()
+        marchWork = nil
+        marchActive = false
         cancelPrepItems()
         prepWaterfallActive = false
         prepWaterfallEvents = []
