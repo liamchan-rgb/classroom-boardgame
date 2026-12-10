@@ -1,0 +1,1620 @@
+import Foundation
+import ClassroomGameCore
+
+/// Deterministic pure-logic engine for the Auto-Chess classroom mode.
+/// Completely decoupled from `MeadowCampaignSave` and UI frameworks.
+public struct AutoChessEngine: Codable, Equatable {
+    public private(set) var state: AutoChessState
+
+    public init(state: AutoChessState) {
+        self.state = state
+    }
+
+    // MARK: - Deterministic RNG (SplitMix64)
+
+    @discardableResult
+    private mutating func nextRandom() -> UInt64 {
+        state.rngState &+= 0x9E37_79B9_7F4A_7C15
+        var z = state.rngState
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    private mutating func nextInt(_ upperBound: Int) -> Int {
+        guard upperBound > 1 else { return 0 }
+        return Int(nextRandom() % UInt64(upperBound))
+    }
+
+    private mutating func nextDeterministicUUID() -> UUID {
+        var hi = nextRandom().bigEndian
+        var lo = nextRandom().bigEndian
+        var bytes = (UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0),
+                     UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0))
+        withUnsafeMutableBytes(of: &bytes) { ptr in
+            withUnsafeBytes(of: &hi) { ptr.baseAddress!.copyMemory(from: $0.baseAddress!, byteCount: 8) }
+            withUnsafeBytes(of: &lo) { ptr.baseAddress!.advanced(by: 8).copyMemory(from: $0.baseAddress!, byteCount: 8) }
+        }
+        return UUID(uuid: bytes)
+    }
+
+    // MARK: - Campaign Creation
+
+    public static func newCampaign(
+        config: AutoChessConfig,
+        students: [AutoChessStudentSetup],
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws -> AutoChessEngine {
+        guard !students.isEmpty else {
+            throw GameError("至少需要 1 名学生才能开始自走棋闯关。")
+        }
+        guard students.count <= 6 else {
+            throw GameError("单场自走棋最多支持 6 名学生。")
+        }
+        var seenIDs = Set<String>()
+        let maxTeam = config.mode.teamCount
+        var heroes: [AutoChessHero] = []
+        for s in students {
+            let trimmedName = s.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else {
+                throw GameError("学生姓名不能为空。")
+            }
+            guard seenIDs.insert(s.id).inserted else {
+                throw GameError("学生编号重复：\(s.id)")
+            }
+            _ = try catalog.playerClass(s.classID)
+            let clampedTeam = config.mode.isTeamMode ? min(maxTeam - 1, max(0, s.teamIndex)) : 0
+            heroes.append(AutoChessHero(
+                id: s.id,
+                name: String(trimmedName.prefix(24)),
+                classID: s.classID,
+                appearance: s.appearance,
+                teamIndex: clampedTeam
+            ))
+        }
+
+        let initialState = AutoChessState(
+            createdAt: now,
+            updatedAt: now,
+            config: config,
+            currentStage: 1,
+            clearedStages: 0,
+            heroes: heroes,
+            rngState: config.seed
+        )
+        var engine = AutoChessEngine(state: initialState)
+        // Record baseline high-water marks so only genuine upgrades fire events later.
+        for t in engine.activeTeamIndices {
+            var map: [AutoChessFaction: AutoChessSynergyTier] = [:]
+            for s in engine.activeSynergies(forTeam: t) {
+                map[s.faction] = s.tier
+            }
+            engine.state.teamSynergyHighWater[t] = map
+        }
+        return engine
+    }
+
+    // MARK: - Adaptive Pacing & Compensation
+
+    /// Per-student expected answer baseline `B = max(12, round(T / max(1, N)))`.
+    public var perStudentBase: Int {
+        let n = max(1, state.heroes.count)
+        return max(12, Int((Double(state.config.targetScore) / Double(n)).rounded()))
+    }
+
+    /// XP thresholds for stars 1...5 (index 0 = 0, index 1 = 2★, ..., index 4 = 5★).
+    public var starThresholds: [Int] {
+        let b = Double(perStudentBase)
+        let t2 = max(1, Int((b * 0.14).rounded()))
+        let t3 = max(t2 + 1, Int((b * 0.35).rounded()))
+        let t4 = max(t3 + 1, Int((b * 0.62).rounded()))
+        let t5 = max(t4 + 1, Int((b * 0.95).rounded()))
+        return [0, t2, t3, t4, t5]
+    }
+
+    /// XP interval per神化共鸣 (+1 resonance) after reaching 5★.
+    public var resonanceStep: Int {
+        max(3, Int((Double(perStudentBase) * 0.10).rounded()))
+    }
+
+    /// Number of answer triggers required per automatic minion egg drop.
+    public var eggInterval: Int {
+        max(3, Int((Double(perStudentBase) / 10.0).rounded()))
+    }
+
+    /// Active team indices present in this match (always `[0]` in soloTarget mode).
+    public var activeTeamIndices: [Int] {
+        if !state.config.mode.isTeamMode { return [0] }
+        let present = Set(state.heroes.map(\.teamIndex))
+        return present.sorted()
+    }
+
+    /// Compensation multiplier `M / k` for smaller teams so 1v2 or 2v3 remains balanced.
+    public func teamCompensationRatio(for teamIndex: Int) -> Double {
+        guard state.config.mode.isTeamMode else { return 1.0 }
+        let counts = Dictionary(grouping: state.heroes, by: \.teamIndex).mapValues(\.count)
+        guard let maxCount = counts.values.max(), maxCount > 0 else { return 1.0 }
+        let teamSize = max(1, counts[teamIndex] ?? maxCount)
+        return Double(maxCount) / Double(teamSize)
+    }
+
+    // MARK: - Faction, Formation & Synergies
+
+    public static func faction(forClass classID: String) -> AutoChessFaction {
+        for faction in AutoChessFaction.allCases {
+            if faction.heroClasses.contains(classID) { return faction }
+        }
+        return .beast
+    }
+
+    public static func faction(forMinion species: String) -> AutoChessFaction {
+        for faction in AutoChessFaction.allCases {
+            if faction.allMinionSpecies.contains(species) { return faction }
+        }
+        return .beast
+    }
+
+    public static func minionTier(for species: String) -> Int {
+        for faction in AutoChessFaction.allCases {
+            let t = faction.minionTiers
+            if t.t1.contains(species) { return 1 }
+            if t.t2.contains(species) { return 2 }
+            if t.t3.contains(species) { return 3 }
+        }
+        return 1
+    }
+
+    public static func formationRow(forClass classID: String) -> AutoChessFormationRow {
+        switch classID {
+        case "guardian", "paladin", "dragonKnight", "valkyrie", "adventurer":
+            return .front
+        case "spellblade", "scout", "bard":
+            return .mid
+        default:
+            return .back
+        }
+    }
+
+    public static func formationRow(forMinion species: String) -> AutoChessFormationRow {
+        switch species {
+        case "stoneGuardian", "runeKnight", "crystalGolem",
+             "slime", "wolf", "bubbleCrab", "frostAlphaWolf", "caveTroll":
+            return .front
+        case "goblinArcher", "goblinShaman", "shadowOwl", "frostPhoenix", "eclipseBehemoth":
+            return .back
+        default:
+            return .mid
+        }
+    }
+
+    public func visibleMinions(for hero: AutoChessHero) -> [AutoChessMinion] {
+        let limit = state.config.mode.teamCount >= 3 ? 2 : 3
+        return hero.visibleMinions(limit: limit)
+    }
+
+    public func activeSynergies(forTeam teamIndex: Int) -> [AutoChessSynergySnapshot] {
+        let effectiveTeam = state.config.mode.isTeamMode ? teamIndex : 0
+        let teamHeroes = state.config.mode.isTeamMode
+            ? state.heroes.filter { $0.teamIndex == effectiveTeam }
+            : state.heroes
+
+        var counts: [AutoChessFaction: Int] = [:]
+        for faction in AutoChessFaction.allCases { counts[faction] = 0 }
+        for hero in teamHeroes {
+            counts[Self.faction(forClass: hero.classID), default: 0] += 1
+            for minion in hero.minions {
+                counts[minion.faction, default: 0] += 1
+            }
+        }
+
+        // Convert accumulated synergy charges into virtual units on the leading faction.
+        let charges = state.teamSynergyCharges[effectiveTeam, default: 0]
+        let virtualBonus = charges / 3
+        let leadingFaction = AutoChessFaction.allCases.max {
+            let lhs = counts[$0, default: 0]
+            let rhs = counts[$1, default: 0]
+            if lhs != rhs { return lhs < rhs }
+            return $0.rawValue > $1.rawValue
+        }
+
+        let snapshots = AutoChessFaction.allCases.map { faction -> AutoChessSynergySnapshot in
+            let base = counts[faction, default: 0]
+            let bonus = (faction == leadingFaction) ? virtualBonus : 0
+            let total = base + bonus
+            let tier = AutoChessSynergyTier.forCount(total)
+            return AutoChessSynergySnapshot(
+                faction: faction,
+                unitCount: base,
+                virtualBonus: bonus,
+                totalCount: total,
+                tier: tier,
+                summary: Self.synergyDescription(faction: faction, tier: tier)
+            )
+        }
+
+        return snapshots.sorted {
+            if $0.tier != $1.tier { return $0.tier > $1.tier }
+            if $0.totalCount != $1.totalCount { return $0.totalCount > $1.totalCount }
+            return $0.faction.rawValue < $1.faction.rawValue
+        }
+    }
+
+    public static func synergyDescription(faction: AutoChessFaction, tier: AutoChessSynergyTier) -> String {
+        guard tier > .none else { return "\(faction.icon)\(faction.title) 未激活" }
+        switch (faction, tier) {
+        case (.forest, .bronze): return "每3秒回血5%"
+        case (.forest, .silver): return "回血10%+反伤15%"
+        case (.forest, .gold): return "回血16%+藤蔓缠绕"
+        case (.forest, .prismatic): return "生命翻倍+死亡绽放治疗"
+        case (.beast, .bronze): return "全军攻速+18%"
+        case (.beast, .silver): return "攻速+35%+普攻吸血"
+        case (.beast, .gold): return "攻速+60%+冲锋暴击"
+        case (.beast, .prismatic): return "狂暴化+击杀刷新冲锋"
+        case (.flame, .bronze): return "普攻附带灼烧"
+        case (.flame, .silver): return "攻击溅射范围爆炸"
+        case (.flame, .gold): return "每3击降陨石雨"
+        case (.flame, .prismatic): return "全屏龙息+破盾伤害+50%"
+        case (.bastion, .bronze): return "开局全体18%护盾"
+        case (.bastion, .silver): return "护盾32%+受击震退"
+        case (.bastion, .gold): return "护盾50%+免控霸体"
+        case (.bastion, .prismatic): return "黄金圣盾+反震真伤"
+        case (.astral, .bronze): return "答题大招伤害+20%"
+        case (.astral, .silver): return "主英雄大招35%双发"
+        case (.astral, .gold): return "开局全员+1大招电池"
+        case (.astral, .prismatic): return "技能连发+必暴击"
+        default: return ""
+        }
+    }
+
+    // MARK: - Equipment, Sets & Combat Stats
+
+    /// 5-tier equipment ranking: common(1) < rare(2) < epic(3) < legendary(4) < astral(5).
+    public static func equipmentTierRank(_ itemID: String, catalog: GameCatalog) -> Int {
+        switch itemID {
+        case "astralCodex", "astralArmor", "astralCharm", "astralGreatbow":
+            return 5
+        default:
+            let def = try? catalog.item(itemID)
+            let rarity = ItemRarity.of(itemID, item: def)
+            return rarity.rawValue + 1
+        }
+    }
+
+    public static func activeSets(for hero: AutoChessHero, catalog: GameCatalog) -> [(set: SetDefinition, count: Int)] {
+        let worn = Set(hero.equipped.values)
+        return catalog.sets.compactMap { setDef in
+            let count = setDef.items.filter { worn.contains($0) }.count
+            return count >= 2 ? (setDef, count) : nil
+        }
+    }
+
+    public func heroCombatStats(
+        for hero: AutoChessHero,
+        synergies: [AutoChessSynergySnapshot]? = nil,
+        catalog: GameCatalog,
+        awakenAll: Bool = false
+    ) -> AutoChessHeroCombatStats {
+        let baseClass = (try? catalog.playerClass(hero.classID))
+        let baseHP = baseClass?.attributes.maximumHealth ?? 16
+        let baseDamage = max(3, (baseClass?.attributes.damage ?? 2) + 4)
+
+        let effectiveStar = awakenAll ? 5 : hero.star
+        let starMultipliers = [1.00, 1.35, 1.80, 2.35, 3.00]
+        let starMult = starMultipliers[min(4, max(0, effectiveStar - 1))]
+        let resonanceMult = 1.0 + Double(hero.resonance) * 0.08
+
+        var itemHP = 0
+        var itemDamage = 0
+        var weaponDiceBonus = 0
+        for (slot, itemID) in hero.equipped {
+            if let def = try? catalog.item(itemID) {
+                itemHP += def.attributes.maximumHealth
+                itemDamage += def.attributes.damage
+                if slot == .weapon, let attack = def.attack {
+                    weaponDiceBonus += (attack.dice.count * (attack.dice.sides + 1)) / 2 + attack.dice.flat
+                }
+            }
+        }
+
+        let activeSets = Self.activeSets(for: hero, catalog: catalog)
+        for pair in activeSets {
+            itemHP += pair.set.twoPieces.maximumHealth
+            itemDamage += pair.set.twoPieces.damage
+            if pair.count >= 3 {
+                itemHP += pair.set.threePieces.maximumHealth
+                itemDamage += pair.set.threePieces.damage
+            }
+        }
+
+        let weaponForge = hero.forgeLevels[.weapon, default: 0] * 2
+        let armorForge = hero.forgeLevels[.armor, default: 0] * 4
+        let accessoryForge = hero.forgeLevels[.accessory, default: 0]
+
+        let teamSyn = synergies ?? activeSynergies(forTeam: hero.teamIndex)
+        let forestTier = teamSyn.first { $0.faction == .forest }?.tier ?? .none
+        let bastionTier = teamSyn.first { $0.faction == .bastion }?.tier ?? .none
+
+        var maxHP = Int(((Double(baseHP) * starMult + Double(itemHP) + Double(armorForge)) * resonanceMult).rounded())
+        if forestTier == .prismatic { maxHP *= 2 }
+
+        let attack = max(1, Int(((Double(baseDamage + weaponDiceBonus + itemDamage) * starMult + Double(weaponForge)) * resonanceMult).rounded()))
+
+        let shieldPercent: Double
+        switch bastionTier {
+        case .bronze: shieldPercent = 0.18
+        case .silver: shieldPercent = 0.32
+        case .gold: shieldPercent = 0.50
+        case .prismatic: shieldPercent = 0.65
+        case .none: shieldPercent = 0.0
+        }
+        let blessings = state.teamBlessings[hero.teamIndex, default: []]
+        let blessingShieldBonus = blessings.contains(.silverShield) ? 0.15 : 0.0
+        let startShield = Int((Double(maxHP) * (shieldPercent + blessingShieldBonus)).rounded())
+
+        let shieldBreakPower = max(2, attack / 2 + accessoryForge + effectiveStar * 2)
+
+        return AutoChessHeroCombatStats(
+            maxHP: max(10, maxHP),
+            attack: attack,
+            shieldBreakPower: shieldBreakPower,
+            startShield: startShield,
+            activeSetIDs: activeSets.map(\.set.id)
+        )
+    }
+
+    public func minionCombatStats(
+        for minion: AutoChessMinion,
+        catalog: GameCatalog
+    ) -> AutoChessMinionCombatStats {
+        let monster = try? catalog.monster(minion.species)
+        let rawHP = max(8, monster?.attributes.maximumHealth ?? (8 + minion.tier * 6))
+        let rawAtk = max(2, ((monster?.attack.dice.sides ?? 6) + 1) / 2 + (monster?.attributes.damage ?? minion.tier))
+
+        let starMult: Double
+        switch minion.star {
+        case 1: starMult = 1.0
+        case 2: starMult = 2.2
+        default: starMult = 4.8
+        }
+        let enhanceMult = 1.0 + Double(minion.enhanceLevel) * 0.18
+
+        let maxHP = max(8, Int((Double(rawHP) * starMult * enhanceMult).rounded()))
+        let attack = max(2, Int((Double(rawAtk) * starMult * enhanceMult).rounded()))
+        return AutoChessMinionCombatStats(
+            maxHP: maxHP,
+            attack: attack,
+            shieldBreakPower: max(1, attack / 2)
+        )
+    }
+
+    // MARK: - Smart Gravity Draft & Automatic 3-to-1 Merge
+
+    /// Drafts a minion species using 50% pair/merge gravity, 35% top-faction clustering, 15% rare surprise.
+    public mutating func draftMinionSpecies(for studentID: String) -> String {
+        guard let hero = state.heroes.first(where: { $0.id == studentID }) else {
+            return "slime"
+        }
+        let stage = state.currentStage
+        let roll = nextInt(100)
+
+        // 50% 听牌合成引力
+        if roll < 50 {
+            let candidates = hero.minions.filter { $0.star < 3 }
+            if !candidates.isEmpty {
+                var grouped: [String: (star: Int, count: Int)] = [:]
+                for m in candidates {
+                    let key = "\(m.species)|\(m.star)"
+                    let existing = grouped[key]?.count ?? 0
+                    grouped[key] = (m.star, existing + 1)
+                }
+                let pairs = grouped.filter { $0.value.count >= 2 }
+                if let bestPair = pairs.max(by: { $0.value.star < $1.value.star }) {
+                    return String(bestPair.key.split(separator: "|")[0])
+                }
+                let sortedSingles = candidates.sorted {
+                    if $0.star != $1.star { return $0.star > $1.star }
+                    return $0.tier > $1.tier
+                }
+                return sortedSingles[0].species
+            }
+        }
+
+        // 35% 阵营聚类引力 (plus fallback when no mergeable minions exist)
+        if roll < 85 {
+            let topFactions = Array(activeSynergies(forTeam: hero.teamIndex).prefix(2)).map(\.faction)
+            let pickedFaction = topFactions.count >= 2 && nextInt(100) < 30 ? topFactions[1] : (topFactions.first ?? .beast)
+            let pool = unlockedSpecies(for: pickedFaction, stage: stage)
+            return pool[nextInt(pool.count)]
+        }
+
+        // 15% 稀有惊喜引力
+        let topFactions = Set(activeSynergies(forTeam: hero.teamIndex).prefix(2).map(\.faction))
+        let preferTop = nextInt(100) < 60
+        let factionPool: [AutoChessFaction] = preferTop && !topFactions.isEmpty
+            ? Array(topFactions)
+            : AutoChessFaction.allCases
+        let pickedFaction = factionPool[nextInt(factionPool.count)]
+        let tiers = pickedFaction.minionTiers
+        let rarePool = stage >= 4 ? (tiers.t2 + tiers.t3) : tiers.t2
+        return rarePool[nextInt(rarePool.count)]
+    }
+
+    private func unlockedSpecies(for faction: AutoChessFaction, stage: Int) -> [String] {
+        let t = faction.minionTiers
+        if stage <= 2 {
+            return t.t1 + t.t1 + t.t2
+        } else if stage <= 5 {
+            return t.t1 + t.t2 + t.t3
+        } else {
+            return t.t1 + t.t2 + t.t3 + t.t3
+        }
+    }
+
+    /// Grants a minion to `studentID`, automatically running cascading 3-to-1 merges or full-slot overflow conversion.
+    @discardableResult
+    public mutating func grantMinion(
+        to studentID: String,
+        species: String,
+        star initialStar: Int = 1,
+        replaceWeakerIfHigher: Bool = false
+    ) -> [AutoChessPrepEvent] {
+        guard let heroIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else { return [] }
+        var hero = state.heroes[heroIdx]
+        let faction = Self.faction(forMinion: species)
+        let tier = Self.minionTier(for: species)
+        var currentStar = min(3, max(1, initialStar))
+        var currentEnhance = 0
+        var events: [AutoChessPrepEvent] = []
+        var didMerge = false
+
+        // 1. Check cascading 3-to-1 merges BEFORE checking the 3-slot cap.
+        while currentStar < 3 {
+            let matchingIndices = hero.minions.indices.filter {
+                hero.minions[$0].species == species && hero.minions[$0].star == currentStar
+            }
+            guard matchingIndices.count >= 2 else { break }
+            let removeTwo = Array(matchingIndices.prefix(2)).sorted(by: >)
+            for idx in removeTwo {
+                currentEnhance = max(currentEnhance, hero.minions[idx].enhanceLevel)
+                hero.minions.remove(at: idx)
+            }
+            currentStar += 1
+            didMerge = true
+        }
+
+        if didMerge {
+            let merged = AutoChessMinion(
+                id: nextDeterministicUUID(),
+                ownerID: hero.id,
+                species: species,
+                faction: faction,
+                tier: tier,
+                star: currentStar,
+                enhanceLevel: currentEnhance
+            )
+            hero.minions.append(merged)
+            let label = currentStar >= 3 ? "3★ 王牌巨兽" : "2★ 精英跟班"
+            events.append(AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .evolve,
+                studentID: hero.id,
+                teamIndex: hero.teamIndex,
+                kind: .minionMerged,
+                summary: "\(hero.name) 三合一合成 \(label) \(species)！"
+            ))
+        } else if hero.minions.count < 3 {
+            let newMinion = AutoChessMinion(
+                id: nextDeterministicUUID(),
+                ownerID: hero.id,
+                species: species,
+                faction: faction,
+                tier: tier,
+                star: currentStar,
+                enhanceLevel: 0
+            )
+            hero.minions.append(newMinion)
+            events.append(AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .drop,
+                studentID: hero.id,
+                teamIndex: hero.teamIndex,
+                kind: .minionDropped,
+                summary: "\(hero.name) 空降 \(currentStar)★ \(species)"
+            ))
+        } else if replaceWeakerIfHigher,
+                  let weakestIdx = hero.minions.indices.min(by: { hero.minions[$0].powerRank < hero.minions[$1].powerRank }),
+                  currentStar > hero.minions[weakestIdx].star {
+            let displaced = hero.minions[weakestIdx]
+            hero.minions[weakestIdx] = AutoChessMinion(
+                id: nextDeterministicUUID(),
+                ownerID: hero.id,
+                species: species,
+                faction: faction,
+                tier: tier,
+                star: currentStar,
+                enhanceLevel: displaced.enhanceLevel
+            )
+            let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
+            state.teamSynergyCharges[effectiveTeam, default: 0] += displaced.star
+            hero.forgeLevels[.weapon, default: 0] += 1
+            events.append(AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .drop,
+                studentID: hero.id,
+                teamIndex: hero.teamIndex,
+                kind: .minionDropped,
+                summary: "\(hero.name) 空降 \(currentStar)★ \(species)（原跟班熔炼强化+1）"
+            ))
+        } else {
+            // 3 slots full and no 3-to-1 merge possible: overflow conversion.
+            if let sameFactionIdx = hero.minions.indices
+                .filter({ hero.minions[$0].faction == faction })
+                .min(by: {
+                    if hero.minions[$0].star != hero.minions[$1].star {
+                        return hero.minions[$0].star < hero.minions[$1].star
+                    }
+                    return hero.minions[$0].enhanceLevel < hero.minions[$1].enhanceLevel
+                }) {
+                hero.minions[sameFactionIdx].enhanceLevel += currentStar
+                let target = hero.minions[sameFactionIdx]
+                events.append(AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .evolve,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .minionEnhanced,
+                    summary: "\(hero.name) 满编吞噬升级：\(target.species) +\(target.enhanceLevel)阶"
+                ))
+            } else {
+                let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
+                state.teamSynergyCharges[effectiveTeam, default: 0] += 1
+                hero.forgeLevels[.weapon, default: 0] += 1
+                events.append(AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .gearAndSynergy,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .overflowForgeAndSynergy,
+                    summary: "\(hero.name) 满编溢流：全队羁绊+1 · 武器锻造+1"
+                ))
+            }
+        }
+
+        state.heroes[heroIdx] = hero
+        state.pendingPrepQueue.append(contentsOf: events)
+        events.append(contentsOf: checkAndRecordSynergyUpgrades(teamIndex: hero.teamIndex))
+        return events
+    }
+
+    // MARK: - Auto-Equip & Infinite Forging
+
+    @discardableResult
+    public mutating func equipOrForge(
+        studentID: String,
+        itemID: String,
+        catalog: GameCatalog
+    ) throws -> [AutoChessPrepEvent] {
+        guard let heroIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else {
+            throw GameError("找不到学生：\(studentID)")
+        }
+        let itemDef = try catalog.item(itemID)
+        guard itemDef.kind == .equipment, let slot = itemDef.slot else {
+            throw GameError("该物品不是可穿戴装备：\(itemID)")
+        }
+
+        var hero = state.heroes[heroIdx]
+        var events: [AutoChessPrepEvent] = []
+        let incomingRank = Self.equipmentTierRank(itemID, catalog: catalog)
+
+        if let currentID = hero.equipped[slot] {
+            let currentRank = Self.equipmentTierRank(currentID, catalog: catalog)
+            let shouldReplace: Bool
+            if incomingRank != currentRank {
+                shouldReplace = incomingRank > currentRank
+            } else {
+                shouldReplace = classFitScore(item: itemDef, hero: hero, catalog: catalog)
+                    > classFitScore(item: (try? catalog.item(currentID)) ?? itemDef, hero: hero, catalog: catalog)
+            }
+
+            if shouldReplace {
+                let oldSets = Set(Self.activeSets(for: hero, catalog: catalog).map { "\($0.set.id):\($0.count)" })
+                hero.equipped[slot] = itemID
+                hero.forgeLevels[slot, default: 0] += 1
+                events.append(AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .gearAndSynergy,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .gearEquipped,
+                    summary: "\(hero.name) 自动换装「\(itemDef.name)」并熔炼旧装 +\(hero.forgeLevels[slot, default: 0])"
+                ))
+                let newSets = Self.activeSets(for: hero, catalog: catalog)
+                for pair in newSets where !oldSets.contains("\(pair.set.id):\(pair.count)") {
+                    events.append(AutoChessPrepEvent(
+                        id: nextDeterministicUUID(),
+                        phase: .gearAndSynergy,
+                        studentID: hero.id,
+                        teamIndex: hero.teamIndex,
+                        kind: .setActivated,
+                        summary: "\(hero.name) 激活套装「\(pair.set.name)」(\(pair.count)件)"
+                    ))
+                }
+            } else {
+                hero.forgeLevels[slot, default: 0] += 1
+                events.append(AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .gearAndSynergy,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .gearForged,
+                    summary: "\(hero.name) 熔炼「\(itemDef.name)」→ \(slotTitle(slot))强化 +\(hero.forgeLevels[slot, default: 0])"
+                ))
+            }
+        } else {
+            hero.equipped[slot] = itemID
+            events.append(AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .gearAndSynergy,
+                studentID: hero.id,
+                teamIndex: hero.teamIndex,
+                kind: .gearEquipped,
+                summary: "\(hero.name) 穿戴「\(itemDef.name)」"
+            ))
+            for pair in Self.activeSets(for: hero, catalog: catalog) {
+                events.append(AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .gearAndSynergy,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .setActivated,
+                    summary: "\(hero.name) 激活套装「\(pair.set.name)」(\(pair.count)件)"
+                ))
+            }
+        }
+
+        state.heroes[heroIdx] = hero
+        state.pendingPrepQueue.append(contentsOf: events)
+        return events
+    }
+
+    private func classFitScore(item: ItemDefinition, hero: AutoChessHero, catalog: GameCatalog) -> Int {
+        var score = 0
+        if let setID = item.setID {
+            let othersEquipped = hero.equipped.values.contains { id in
+                (try? catalog.item(id).setID) == setID
+            }
+            if othersEquipped { score += 10 }
+        }
+        let row = Self.formationRow(forClass: hero.classID)
+        switch row {
+        case .front:
+            score += item.attributes.maximumHealth / 2 + item.attributes.damage
+        case .mid:
+            score += item.attributes.damage * 2 + item.attributes.maximumHealth / 3
+        case .back:
+            score += (item.attack?.range ?? 0) * 2 + item.attributes.range * 2 + item.attributes.damage * 2
+        }
+        return score
+    }
+
+    private func slotTitle(_ slot: ItemSlot) -> String {
+        switch slot {
+        case .weapon: return "武器"
+        case .armor: return "防具"
+        case .accessory: return "饰品"
+        }
+    }
+
+    // MARK: - Answers, Star Evolution & Mini-Game Ingestion
+
+    @discardableResult
+    public mutating func recordAnswer(
+        studentID: String,
+        kind: AutoChessAnswerKind,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) -> [AutoChessPrepEvent] {
+        guard let heroIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else { return [] }
+        var hero = state.heroes[heroIdx]
+        let ratio = teamCompensationRatio(for: hero.teamIndex)
+        var events: [AutoChessPrepEvent] = []
+
+        // 1. Personal score (always exact raw value for fair MVP) & team score (compensated by ratio).
+        let rawScore = kind.scoreValue
+        hero.personalScore += rawScore
+        hero.answerCount += 1
+        state.totalAnswersRecorded += 1
+        if state.config.mode.isTeamMode {
+            state.teamScoreFractions[hero.teamIndex, default: 0] += Double(rawScore) * ratio
+        }
+
+        // 2. Battery charge (cap 3).
+        if kind.batteryGain > 0 {
+            hero.batteries = min(3, hero.batteries + kind.batteryGain)
+        }
+
+        // 3. XP growth & 1★–5★ evolution + 5★ resonance overflow.
+        let xpGain = Double(kind.xpValue) * ratio
+        let totalXP = hero.xpFraction + xpGain
+        let wholeXP = Int(totalXP.rounded(.down))
+        hero.xp += wholeXP
+        hero.xpFraction = totalXP - Double(wholeXP)
+
+        events.append(contentsOf: applyHeroProgression(&hero))
+
+        // 4. Egg progress -> automatic minion drop via Smart Gravity.
+        let blessings = state.teamBlessings[hero.teamIndex, default: []]
+        let extraEgg = blessings.contains(.goldAnswerSlime) ? 0.5 : 0.0
+        hero.eggProgress += (1.0 + extraEgg) * ratio
+        let interval = Double(eggInterval)
+        var eggsToHatch = 0
+        while hero.eggProgress >= interval {
+            hero.eggProgress -= interval
+            eggsToHatch += 1
+        }
+
+        state.heroes[heroIdx] = hero
+        for _ in 0..<eggsToHatch {
+            let species = draftMinionSpecies(for: studentID)
+            events.append(contentsOf: grantMinion(to: studentID, species: species, star: 1))
+        }
+
+        // 5. Check solo personal goal crown.
+        events.append(contentsOf: checkPersonalGoal(studentID: studentID))
+
+        // 6. Check synergy tier increase.
+        let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
+        events.append(contentsOf: checkAndRecordSynergyUpgrades(teamIndex: effectiveTeam))
+        state.updatedAt = now
+        return events
+    }
+
+    @discardableResult
+    public mutating func recordClassRead(catalog: GameCatalog, now: Date = Date()) -> [AutoChessPrepEvent] {
+        var allEvents: [AutoChessPrepEvent] = []
+        let ids = state.heroes.map(\.id)
+        for id in ids {
+            allEvents.append(contentsOf: recordAnswer(studentID: id, kind: .bookPraise, catalog: catalog, now: now))
+        }
+        for team in activeTeamIndices {
+            state.teamSynergyCharges[team, default: 0] += 1
+            allEvents.append(contentsOf: checkAndRecordSynergyUpgrades(teamIndex: team))
+        }
+        state.updatedAt = now
+        return allEvents
+    }
+
+    @discardableResult
+    public mutating func ingestMiniGameRewards(
+        _ rewards: [AutoChessMiniGameReward],
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws -> [AutoChessPrepEvent] {
+        var events: [AutoChessPrepEvent] = []
+        for reward in rewards {
+            switch reward {
+            case .memoryPair(let studentID):
+                events.append(contentsOf: recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog, now: now))
+                let species = draftMinionSpecies(for: studentID)
+                events.append(contentsOf: grantMinion(to: studentID, species: species, star: 1))
+
+            case .raceStep(let studentID, let hitGift, let finished):
+                events.append(contentsOf: recordAnswer(studentID: studentID, kind: .bookPraise, catalog: catalog, now: now))
+                if hitGift {
+                    let species = draftMinionSpecies(for: studentID)
+                    events.append(contentsOf: grantMinion(to: studentID, species: species, star: 2))
+                }
+                if finished {
+                    events.append(contentsOf: grantScore(to: studentID, amount: 3))
+                    if let hero = state.heroes.first(where: { $0.id == studentID }) {
+                        let team = state.config.mode.isTeamMode ? hero.teamIndex : 0
+                        state.teamSynergyCharges[team, default: 0] += 3
+                        events.append(contentsOf: checkAndRecordSynergyUpgrades(teamIndex: team))
+                    }
+                }
+
+            case .arenaWin(let studentID, let streak):
+                events.append(contentsOf: recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog, now: now))
+                if let idx = state.heroes.firstIndex(where: { $0.id == studentID }) {
+                    state.heroes[idx].batteries = min(3, state.heroes[idx].batteries + 1)
+                }
+                if streak >= 3 && streak % 3 == 0 {
+                    let species = draftMinionSpecies(for: studentID)
+                    events.append(contentsOf: grantMinion(to: studentID, species: species, star: 2))
+                }
+
+            case .bossOrCampAnswer(let studentID, let stars):
+                events.append(contentsOf: recordAnswer(studentID: studentID, kind: .quiz(stars: stars), catalog: catalog, now: now))
+
+            case .bossOrCampClear(let studentIDs, let winnerIDs):
+                let gearPool = ["greatSword", "runeArmor", "actionRing", "starlightBlade", "mithrilPlate", "rubyHeartPendant"]
+                for id in studentIDs {
+                    let picked = gearPool[nextInt(gearPool.count)]
+                    events.append(contentsOf: try equipOrForge(studentID: id, itemID: picked, catalog: catalog))
+                }
+                for winner in winnerIDs {
+                    events.append(contentsOf: grantScore(to: winner, amount: 3))
+                }
+
+            case .brawlPlacement(let ranking):
+                for (place, id) in ranking.enumerated() {
+                    let bonusScore = max(1, 5 - place)
+                    events.append(contentsOf: grantScore(to: id, amount: bonusScore))
+                    let itemID = place == 0 ? "starlightBlade" : (place == 1 ? "frostWand" : "oakSlingshot")
+                    events.append(contentsOf: try equipOrForge(studentID: id, itemID: itemID, catalog: catalog))
+                }
+            }
+        }
+        state.updatedAt = now
+        return events
+    }
+
+    /// Returns queued prep events sorted by waterfall phase (`drop -> evolve -> gearAndSynergy`) and clears the queue.
+    public mutating func consumePrepQueue() -> [AutoChessPrepEvent] {
+        let sorted = state.pendingPrepQueue.sorted { $0.phase < $1.phase }
+        state.pendingPrepQueue.removeAll()
+        return sorted
+    }
+
+    private mutating func applyHeroProgression(_ hero: inout AutoChessHero) -> [AutoChessPrepEvent] {
+        var events: [AutoChessPrepEvent] = []
+        let thresholds = starThresholds
+        while hero.star < 5 && hero.xp >= thresholds[hero.star] {
+            hero.star += 1
+            let event = AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .evolve,
+                studentID: hero.id,
+                teamIndex: hero.teamIndex,
+                kind: .heroStarUp,
+                summary: "\(hero.name) 主英雄进化至 \(hero.star)★！"
+            )
+            events.append(event)
+            state.pendingPrepQueue.append(event)
+        }
+
+        if hero.star == 5 {
+            let overflowXP = max(0, hero.xp - thresholds[4])
+            let targetResonance = overflowXP / resonanceStep
+            while hero.resonance < targetResonance {
+                hero.resonance += 1
+                hero.personalScore += 2
+                if state.config.mode.isTeamMode {
+                    let ratio = teamCompensationRatio(for: hero.teamIndex)
+                    state.teamScoreFractions[hero.teamIndex, default: 0] += 2.0 * ratio
+                }
+                let event = AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .evolve,
+                    studentID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    kind: .heroResonanceUp,
+                    summary: "\(hero.name) 神化共鸣 +\(hero.resonance)（全属性+8% · 积分+2）"
+                )
+                events.append(event)
+                state.pendingPrepQueue.append(event)
+            }
+        }
+        return events
+    }
+
+    @discardableResult
+    private mutating func grantScore(to studentID: String, amount: Int) -> [AutoChessPrepEvent] {
+        guard amount > 0, let idx = state.heroes.firstIndex(where: { $0.id == studentID }) else { return [] }
+        state.heroes[idx].personalScore += amount
+        if state.config.mode.isTeamMode {
+            let team = state.heroes[idx].teamIndex
+            state.teamScoreFractions[team, default: 0] += Double(amount) * teamCompensationRatio(for: team)
+        }
+        return checkPersonalGoal(studentID: studentID)
+    }
+
+    @discardableResult
+    private mutating func checkPersonalGoal(studentID: String) -> [AutoChessPrepEvent] {
+        guard case .soloTarget(_, let perStudentGoal) = state.config.mode,
+              let idx = state.heroes.firstIndex(where: { $0.id == studentID }) else {
+            return []
+        }
+        if !state.heroes[idx].reachedPersonalGoal && state.heroes[idx].personalScore >= perStudentGoal {
+            state.heroes[idx].reachedPersonalGoal = true
+            let event = AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .evolve,
+                studentID: studentID,
+                teamIndex: 0,
+                kind: .personalGoalCrown,
+                summary: "\(state.heroes[idx].name) 率先达标，戴上👑通关金冠！"
+            )
+            state.pendingPrepQueue.append(event)
+            return [event]
+        }
+        return []
+    }
+
+    @discardableResult
+    private mutating func checkAndRecordSynergyUpgrades(teamIndex: Int) -> [AutoChessPrepEvent] {
+        let effectiveTeam = state.config.mode.isTeamMode ? teamIndex : 0
+        var water = state.teamSynergyHighWater[effectiveTeam, default: [:]]
+        var events: [AutoChessPrepEvent] = []
+        for syn in activeSynergies(forTeam: effectiveTeam) {
+            let prev = water[syn.faction, default: .none]
+            if syn.tier > prev {
+                water[syn.faction] = syn.tier
+                let ownerID = state.heroes.first(where: { !state.config.mode.isTeamMode || $0.teamIndex == effectiveTeam })?.id ?? ""
+                let event = AutoChessPrepEvent(
+                    id: nextDeterministicUUID(),
+                    phase: .gearAndSynergy,
+                    studentID: ownerID,
+                    teamIndex: effectiveTeam,
+                    kind: .synergyUpgraded,
+                    summary: "\(syn.faction.icon)\(syn.faction.title) 羁绊点亮 \(syn.tier.title)（\(syn.totalCount)）：\(syn.summary)"
+                )
+                events.append(event)
+                state.pendingPrepQueue.append(event)
+            }
+        }
+        state.teamSynergyHighWater[effectiveTeam] = water
+        return events
+    }
+
+    // MARK: - Scores & Standings
+
+    public var totalClassScore: Int {
+        state.heroes.reduce(0) { $0 + $1.personalScore }
+    }
+
+    public func teamScore(for teamIndex: Int) -> Int {
+        if !state.config.mode.isTeamMode { return totalClassScore }
+        return Int(state.teamScoreFractions[teamIndex, default: 0].rounded())
+            + state.teamBonusScores[teamIndex, default: 0]
+    }
+
+    public func teamRankings() -> [(teamIndex: Int, score: Int)] {
+        activeTeamIndices
+            .map { (teamIndex: $0, score: teamScore(for: $0)) }
+            .sorted {
+                if $0.score != $1.score { return $0.score > $1.score }
+                return $0.teamIndex < $1.teamIndex
+            }
+    }
+
+    public func mvpStudentID() -> String? {
+        state.heroes.max {
+            if $0.personalScore != $1.personalScore { return $0.personalScore < $1.personalScore }
+            if $0.star != $1.star { return $0.star < $1.star }
+            return $0.id > $1.id
+        }?.id
+    }
+
+    // MARK: - Battle Simulation & Quiz Shield Lock
+
+    @discardableResult
+    public mutating func beginBattle(
+        stage requestedStage: Int? = nil,
+        kind requestedKind: AutoChessBattleKind? = nil,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) -> AutoChessBattleState {
+        let stage = min(state.config.totalStages, max(1, requestedStage ?? state.currentStage))
+        state.currentStage = stage
+
+        let resolvedKind: AutoChessBattleKind
+        if let requestedKind {
+            resolvedKind = requestedKind
+        } else if stage >= state.config.totalStages {
+            resolvedKind = .finalBoss
+        } else if state.config.mode.isTeamMode && stage == max(2, state.config.totalStages / 2) {
+            resolvedKind = .teamShowdown
+        } else {
+            resolvedKind = .standardWave
+        }
+
+        let bossList = catalog.monsters.filter(\.boss)
+        let pickedBoss = bossList.isEmpty
+            ? nil
+            : bossList[(stage - 1) % bossList.count]
+        let bossSpecies = pickedBoss?.id ?? "caveTroll"
+        let bossName = pickedBoss?.name ?? "洞穴巨魔"
+
+        let shieldThresholds: [Double]
+        switch resolvedKind {
+        case .standardWave:
+            shieldThresholds = stage >= 4 ? [0.70, 0.35] : [0.70]
+        case .teamShowdown:
+            shieldThresholds = [0.65]
+        case .finalBoss:
+            shieldThresholds = [0.75, 0.50, 0.25]
+        }
+
+        let laneTeamsList: [[Int]]
+        switch resolvedKind {
+        case .standardWave:
+            laneTeamsList = state.config.mode.isTeamMode
+                ? activeTeamIndices.map { [$0] }
+                : [[0]]
+        case .teamShowdown, .finalBoss:
+            laneTeamsList = [activeTeamIndices]
+        }
+
+        var lanes: [AutoChessLaneBattle] = []
+        for (laneIdx, teamsInLane) in laneTeamsList.enumerated() {
+            let laneHeroes = state.heroes.filter {
+                !state.config.mode.isTeamMode || teamsInLane.contains($0.teamIndex)
+            }
+            var heroVitals: [String: AutoChessHeroBattleVital] = [:]
+            var minionHP: [UUID: Int] = [:]
+            var totalPower = 0
+
+            for team in teamsInLane {
+                let syn = activeSynergies(forTeam: team)
+                if (syn.first { $0.faction == .astral }?.tier ?? .none) >= .gold {
+                    for h in laneHeroes where !state.config.mode.isTeamMode || h.teamIndex == team {
+                        if let i = state.heroes.firstIndex(where: { $0.id == h.id }) {
+                            state.heroes[i].batteries = min(3, state.heroes[i].batteries + 1)
+                        }
+                    }
+                }
+            }
+
+            for hero in laneHeroes {
+                let blessings = state.teamBlessings[hero.teamIndex, default: []]
+                let awaken = blessings.contains(.prismaticAwakenNextBattle)
+                let syn = activeSynergies(forTeam: hero.teamIndex)
+                let stats = heroCombatStats(for: hero, synergies: syn, catalog: catalog, awakenAll: awaken)
+                heroVitals[hero.id] = AutoChessHeroBattleVital(
+                    hp: stats.maxHP,
+                    maxHP: stats.maxHP,
+                    shield: stats.startShield,
+                    alive: true,
+                    rageMark: hero.rageMark
+                )
+                totalPower += stats.attack + stats.maxHP / 5
+                for m in visibleMinions(for: hero) {
+                    let mStats = minionCombatStats(for: m, catalog: catalog)
+                    minionHP[m.id] = mStats.maxHP
+                    totalPower += mStats.attack + mStats.maxHP / 6
+                }
+            }
+
+            let diffHPScale = Double(state.config.configDifficultyHealthPercent) / 100.0
+            let totalWaves = resolvedKind == .teamShowdown ? 1 : min(3, max(1, 1 + totalPower / 240))
+            let mobMaxHP = max(45, Int((Double(max(40, totalPower)) * 0.95 * diffHPScale).rounded()))
+            let stageScale = 1.0 + Double(stage - 1) * 0.18
+            let bossMultiplier = resolvedKind == .finalBoss ? 3.2 : (resolvedKind == .teamShowdown ? 2.1 : 1.7)
+            let bossMaxHP = max(120, Int((Double(max(80, totalPower)) * bossMultiplier * stageScale * diffHPScale).rounded()))
+
+            lanes.append(AutoChessLaneBattle(
+                laneIndex: laneIdx,
+                teamIndices: teamsInLane,
+                waveIndex: 1,
+                totalWaves: totalWaves,
+                mobHP: mobMaxHP,
+                mobMaxHP: mobMaxHP,
+                bossSpecies: bossSpecies,
+                bossName: bossName,
+                bossHP: bossMaxHP,
+                bossMaxHP: bossMaxHP,
+                shieldThresholds: shieldThresholds,
+                heroVitals: heroVitals,
+                minionHP: minionHP
+            ))
+        }
+
+        // Consume one-battle awakening blessings once battle begins.
+        for team in activeTeamIndices {
+            state.teamBlessings[team]?.removeAll { $0 == .prismaticAwakenNextBattle }
+        }
+
+        let battle = AutoChessBattleState(stage: stage, kind: resolvedKind, lanes: lanes)
+        state.activeBattle = battle
+        state.updatedAt = now
+        return battle
+    }
+
+    @discardableResult
+    public mutating func stepBattle(
+        dt: Double,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) -> AutoChessBattleStepResult {
+        guard var battle = state.activeBattle, !battle.finished, dt > 0 else {
+            return AutoChessBattleStepResult(battleFinished: state.activeBattle?.finished ?? false)
+        }
+        battle.elapsed += dt
+        var waiting: [Int] = []
+        var newlyCompleted: [Int] = []
+
+        for idx in battle.lanes.indices {
+            var lane = battle.lanes[idx]
+            if lane.completed || lane.failed { continue }
+
+            let lanePowerByTeam = computeLaneDPSByTeam(lane: lane, catalog: catalog)
+            let totalDPS = max(1.0, lanePowerByTeam.values.reduce(0, +))
+
+            if lane.mobHP > 0 {
+                let rawDamage = Int((totalDPS * dt).rounded(.up))
+                let dealt = min(lane.mobHP, max(1, rawDamage))
+                lane.mobHP -= dealt
+                distributeDamage(dealt, by: lanePowerByTeam, into: &lane.damageByTeam)
+                if lane.mobHP <= 0 {
+                    if lane.waveIndex < lane.totalWaves {
+                        lane.waveIndex += 1
+                        lane.mobHP = lane.mobMaxHP
+                    } else {
+                        lane.mobHP = 0
+                    }
+                }
+            } else if lane.shieldActive {
+                // Shield lock: auto-attacks only scratch the outer shield down to 25% floor, NEVER bypass the quiz.
+                let scratch = max(0, Int((totalDPS * 0.10 * dt).rounded()))
+                let floorHP = max(1, lane.shieldMaxHP / 4)
+                lane.shieldHP = max(floorHP, lane.shieldHP - scratch)
+                waiting.append(lane.laneIndex)
+            } else {
+                let rawDamage = max(1, Int((totalDPS * dt).rounded(.up)))
+                if lane.triggeredShields < lane.shieldThresholds.count {
+                    let threshold = lane.shieldThresholds[lane.triggeredShields]
+                    let lockHP = max(1, Int((Double(lane.bossMaxHP) * threshold).rounded()))
+                    if lane.bossHP - rawDamage <= lockHP {
+                        let actual = max(0, lane.bossHP - lockHP)
+                        lane.bossHP = lockHP
+                        distributeDamage(actual, by: lanePowerByTeam, into: &lane.damageByTeam)
+                        lane.triggeredShields += 1
+                        lane.shieldActive = true
+                        lane.shieldMaxHP = max(30, lane.bossMaxHP / 4)
+                        lane.shieldHP = lane.shieldMaxHP
+                        waiting.append(lane.laneIndex)
+                    } else {
+                        lane.bossHP -= rawDamage
+                        distributeDamage(rawDamage, by: lanePowerByTeam, into: &lane.damageByTeam)
+                    }
+                } else {
+                    let actual = min(lane.bossHP, rawDamage)
+                    lane.bossHP -= actual
+                    distributeDamage(actual, by: lanePowerByTeam, into: &lane.damageByTeam)
+                    if lane.bossHP <= 0 {
+                        lane.bossHP = 0
+                        lane.completed = true
+                        newlyCompleted.append(lane.laneIndex)
+                        markLaneCleared(&lane, battleKind: battle.kind)
+                    }
+                }
+            }
+
+            battle.lanes[idx] = lane
+        }
+
+        if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
+            battle.finished = true
+            battle.winningTeamIndex = battle.lanes.first(where: \.completed)?.damageByTeam.max(by: { $0.value < $1.value })?.key
+            state.clearedStages = max(state.clearedStages, battle.stage)
+            if state.currentStage < state.config.totalStages {
+                state.currentStage = battle.stage + 1
+            }
+        }
+
+        state.activeBattle = battle
+        state.updatedAt = now
+        return AutoChessBattleStepResult(
+            waitingForQuizLanes: waiting,
+            newlyCompletedLanes: newlyCompleted,
+            battleFinished: battle.finished
+        )
+    }
+
+    @discardableResult
+    public mutating func resolveShieldQuiz(
+        laneIndex: Int,
+        answers: [(studentID: String, correct: Bool)],
+        stars: Int,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws -> AutoChessQuizOutcome {
+        guard var battle = state.activeBattle,
+              let laneIdx = battle.lanes.firstIndex(where: { $0.laneIndex == laneIndex }) else {
+            throw GameError("当前没有进行中的战斗跑道。")
+        }
+        var lane = battle.lanes[laneIdx]
+
+        var scoreAwards: [String: Int] = [:]
+        var revived: [String] = []
+        var stunned: [String] = []
+        var revengeMultiplier = 1.0
+
+        for entry in answers {
+            if entry.correct {
+                let beforeScore = state.heroes.first(where: { $0.id == entry.studentID })?.personalScore ?? 0
+                _ = recordAnswer(studentID: entry.studentID, kind: .quiz(stars: stars), catalog: catalog, now: now)
+                let afterScore = state.heroes.first(where: { $0.id == entry.studentID })?.personalScore ?? 0
+                scoreAwards[entry.studentID, default: 0] += max(0, afterScore - beforeScore)
+
+                if var vital = lane.heroVitals[entry.studentID], vital.rageMark || !vital.alive {
+                    vital.hp = vital.maxHP
+                    vital.alive = true
+                    vital.rageMark = false
+                    lane.heroVitals[entry.studentID] = vital
+                    if let hIdx = state.heroes.firstIndex(where: { $0.id == entry.studentID }) {
+                        state.heroes[hIdx].rageMark = false
+                    }
+                    revived.append(entry.studentID)
+                    revengeMultiplier = max(revengeMultiplier, 2.0)
+                    _ = grantScore(to: entry.studentID, amount: 1)
+                    scoreAwards[entry.studentID, default: 0] += 1
+                }
+            } else {
+                if var vital = lane.heroVitals[entry.studentID] {
+                    vital.rageMark = true
+                    lane.heroVitals[entry.studentID] = vital
+                }
+                if let hIdx = state.heroes.firstIndex(where: { $0.id == entry.studentID }) {
+                    state.heroes[hIdx].rageMark = true
+                }
+            }
+        }
+
+        let correctAnswers = answers.filter(\.correct)
+        let passed = !correctAnswers.isEmpty && correctAnswers.count * 2 >= max(1, answers.count)
+
+        if passed {
+            var batteriesConsumed = 0
+            var burstPower = 0.0
+            var damageShareWeights: [Int: Double] = [:]
+
+            for entry in correctAnswers {
+                guard let hIdx = state.heroes.firstIndex(where: { $0.id == entry.studentID }) else { continue }
+                let hero = state.heroes[hIdx]
+                let syn = activeSynergies(forTeam: hero.teamIndex)
+                let stats = heroCombatStats(for: hero, synergies: syn, catalog: catalog)
+                let minionBurst = visibleMinions(for: hero).reduce(0) {
+                    $0 + minionCombatStats(for: $1, catalog: catalog).shieldBreakPower
+                }
+
+                let spent = hero.batteries
+                batteriesConsumed += spent
+                state.heroes[hIdx].batteries = 0
+
+                let astralTier = syn.first { $0.faction == .astral }?.tier ?? .none
+                let flameTier = syn.first { $0.faction == .flame }?.tier ?? .none
+                let astralMult = astralTier >= .prismatic ? 2.0 : (astralTier >= .silver ? 1.35 : (astralTier >= .bronze ? 1.2 : 1.0))
+                let flameMult = flameTier == .prismatic ? 1.5 : 1.0
+                let blessingMult = state.teamBlessings[hero.teamIndex, default: []].contains(.prismaticDoubleUlt) ? 1.8 : 1.0
+
+                let unitBurst = Double(stats.shieldBreakPower + minionBurst)
+                    * (1.0 + Double(spent) * 0.60)
+                    * astralMult
+                    * flameMult
+                    * blessingMult
+                burstPower += unitBurst
+                damageShareWeights[hero.teamIndex, default: 0] += unitBurst
+            }
+
+            let totalBurst = max(lane.shieldHP + 15, Int((burstPower * revengeMultiplier * 2.2).rounded()))
+            lane.shieldActive = false
+            lane.shieldHP = 0
+            let bossDamage = min(lane.bossHP, totalBurst)
+            lane.bossHP = max(0, lane.bossHP - bossDamage)
+            distributeDamage(bossDamage, by: damageShareWeights, into: &lane.damageByTeam)
+
+            // Cap highlight bonus per lane to prevent farm exploits.
+            if lane.highlightScoreAwarded < 4, let firstWinner = correctAnswers.first?.studentID {
+                _ = grantScore(to: firstWinner, amount: 2)
+                scoreAwards[firstWinner, default: 0] += 2
+                lane.highlightScoreAwarded += 2
+            }
+
+            if lane.bossHP == 0 {
+                lane.completed = true
+                markLaneCleared(&lane, battleKind: battle.kind)
+            }
+
+            battle.lanes[laneIdx] = lane
+            if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
+                battle.finished = true
+                battle.winningTeamIndex = battle.lanes.first(where: \.completed)?.damageByTeam.max(by: { $0.value < $1.value })?.key
+                state.clearedStages = max(state.clearedStages, battle.stage)
+                if state.currentStage < state.config.totalStages {
+                    state.currentStage = battle.stage + 1
+                }
+            }
+            state.activeBattle = battle
+            state.updatedAt = now
+            return AutoChessQuizOutcome(
+                shieldBroken: true,
+                rebound: false,
+                totalBurstDamage: bossDamage,
+                batteriesConsumed: batteriesConsumed,
+                revivedStudentIDs: revived,
+                stunnedStudentIDs: [],
+                scoreAwards: scoreAwards
+            )
+        } else {
+            // Quiz failed -> Boss shield rebound knocks down an alive frontline hero (with rageMark) and heals 8%.
+            let heal = max(10, (lane.bossMaxHP * 8) / 100)
+            lane.bossHP = min(lane.bossMaxHP, lane.bossHP + heal)
+
+            if let targetHero = lane.heroVitals.keys.sorted().first(where: { lane.heroVitals[$0]?.alive == true }) {
+                lane.heroVitals[targetHero]?.hp = 0
+                lane.heroVitals[targetHero]?.alive = false
+                lane.heroVitals[targetHero]?.rageMark = true
+                if let hIdx = state.heroes.firstIndex(where: { $0.id == targetHero }) {
+                    state.heroes[hIdx].rageMark = true
+                }
+                stunned.append(targetHero)
+            }
+
+            battle.lanes[laneIdx] = lane
+            state.activeBattle = battle
+            state.updatedAt = now
+            return AutoChessQuizOutcome(
+                shieldBroken: false,
+                rebound: true,
+                totalBurstDamage: 0,
+                batteriesConsumed: 0,
+                revivedStudentIDs: [],
+                stunnedStudentIDs: stunned,
+                scoreAwards: scoreAwards
+            )
+        }
+    }
+
+    /// Returns 2-color or 3-color normalized damage share (summing to 1.0) for the final boss tug-of-war bar.
+    public func damageShare(in laneIndex: Int = 0) -> [Int: Double] {
+        guard let lane = state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else {
+            return [:]
+        }
+        let total = lane.damageByTeam.values.reduce(0, +)
+        guard total > 0 else {
+            let teams = lane.teamIndices
+            guard !teams.isEmpty else { return [:] }
+            let even = 1.0 / Double(teams.count)
+            return Dictionary(uniqueKeysWithValues: teams.map { ($0, even) })
+        }
+        return lane.damageByTeam.mapValues { Double($0) / Double(total) }
+    }
+
+    private func computeLaneDPSByTeam(lane: AutoChessLaneBattle, catalog: GameCatalog) -> [Int: Double] {
+        var dps: [Int: Double] = [:]
+        for hero in state.heroes {
+            guard let vital = lane.heroVitals[hero.id], vital.alive else { continue }
+            let syn = activeSynergies(forTeam: hero.teamIndex)
+            let stats = heroCombatStats(for: hero, synergies: syn, catalog: catalog)
+            let beastTier = syn.first { $0.faction == .beast }?.tier ?? .none
+            let flameTier = syn.first { $0.faction == .flame }?.tier ?? .none
+            let blessings = state.teamBlessings[hero.teamIndex, default: []]
+
+            var speedMult = 1.0
+            switch beastTier {
+            case .bronze: speedMult += 0.18
+            case .silver: speedMult += 0.35
+            case .gold: speedMult += 0.60
+            case .prismatic: speedMult += 0.85
+            case .none: break
+            }
+            if blessings.contains(.silverAttackSpeed) { speedMult += 0.15 }
+            if hero.reachedPersonalGoal { speedMult += 0.15 }
+
+            var hitBonus = 1.0
+            if flameTier >= .silver { hitBonus += 0.20 }
+            if flameTier >= .gold { hitBonus += 0.25 }
+            if blessings.contains(.goldLightningChain) { hitBonus += 0.20 }
+            if blessings.contains(.goldCritSplash) { hitBonus += 0.20 }
+
+            var heroAndMinions = Double(stats.attack) * speedMult * hitBonus
+            for minion in visibleMinions(for: hero) where (lane.minionHP[minion.id] ?? 0) > 0 {
+                let mStats = minionCombatStats(for: minion, catalog: catalog)
+                heroAndMinions += Double(mStats.attack) * speedMult
+            }
+            dps[hero.teamIndex, default: 0] += heroAndMinions
+        }
+        return dps
+    }
+
+    private func distributeDamage(_ total: Int, by weights: [Int: Double], into target: inout [Int: Int]) {
+        guard total > 0 else { return }
+        let sum = weights.values.reduce(0, +)
+        guard sum > 0 else {
+            if let first = weights.keys.sorted().first {
+                target[first, default: 0] += total
+            }
+            return
+        }
+        var remaining = total
+        let sortedKeys = weights.keys.sorted()
+        for (i, key) in sortedKeys.enumerated() {
+            if i == sortedKeys.count - 1 {
+                target[key, default: 0] += max(0, remaining)
+            } else {
+                let slice = Int((Double(total) * (weights[key, default: 0] / sum)).rounded())
+                let clamped = min(remaining, max(0, slice))
+                target[key, default: 0] += clamped
+                remaining -= clamped
+            }
+        }
+    }
+
+    private mutating func markLaneCleared(_ lane: inout AutoChessLaneBattle, battleKind: AutoChessBattleKind) {
+        if state.config.mode.isTeamMode {
+            let winnerTeam = lane.damageByTeam.max(by: { $0.value < $1.value })?.key ?? lane.teamIndices.first
+            if let winnerTeam {
+                state.teamBonusScores[winnerTeam, default: 0] += 10
+            }
+        } else if battleKind == .finalBoss {
+            for hero in state.heroes where lane.heroVitals[hero.id] != nil {
+                _ = grantScore(to: hero.id, amount: 5)
+            }
+        }
+    }
+
+    // MARK: - Intermission 4-Tier Prize Wheel
+
+    public mutating func wheelPool(
+        for tier: AutoChessWheelTier,
+        studentID: String,
+        catalog: GameCatalog
+    ) -> [AutoChessWheelPoolEntry] {
+        switch tier {
+        case .bronze:
+            let species = draftMinionSpecies(for: studentID)
+            return [
+                AutoChessWheelPoolEntry(title: "个人积分 +4", weight: 30, kind: .score(4)),
+                AutoChessWheelPoolEntry(title: "空降 1★ 听牌跟班", weight: 30, kind: .minion(species: species, star: 1)),
+                AutoChessWheelPoolEntry(title: "武器自动锻造 +2", weight: 22, kind: .weaponForge(2)),
+                AutoChessWheelPoolEntry(title: "大招电池 +2⚡", weight: 18, kind: .batteries(2))
+            ]
+
+        case .silver:
+            let species = draftMinionSpecies(for: studentID)
+            let gear = ["greatSword", "runeArmor", "actionRing", "galeLongbow", "oakHammer", "starlightBlade"]
+                .filter { (try? catalog.item($0)) != nil }
+            let pickedGear = gear[nextInt(max(1, gear.count))]
+            let blessing: AutoChessTeamBlessing = nextInt(2) == 0 ? .silverAttackSpeed : .silverShield
+            return [
+                AutoChessWheelPoolEntry(title: "个人积分 +8", weight: 25, kind: .score(8)),
+                AutoChessWheelPoolEntry(title: "空降 2★ 精英跟班", weight: 28, kind: .minion(species: species, star: 2)),
+                AutoChessWheelPoolEntry(title: "自动穿戴稀有/史诗装", weight: 25, kind: .equipment(itemID: pickedGear)),
+                AutoChessWheelPoolEntry(title: blessing.title, weight: 22, kind: .teamBlessing(blessing))
+            ]
+
+        case .gold:
+            let hero = state.heroes.first(where: { $0.id == studentID })
+            let topFaction = activeSynergies(forTeam: hero?.teamIndex ?? 0).first?.faction ?? .flame
+            let t2Pool = topFaction.minionTiers.t2
+            let t2Species = t2Pool[nextInt(t2Pool.count)]
+            let epicSetGear = ["starlightBlade", "starlightArmor", "starlightCharm", "emberStaff", "emberArmor", "emberCharm"]
+                .filter { (try? catalog.item($0)) != nil }
+            let pickedEpic = epicSetGear[nextInt(max(1, epicSetGear.count))]
+            let goldBlessings: [AutoChessTeamBlessing] = [.goldLightningChain, .goldAnswerSlime, .goldCritSplash]
+            let pickedBlessing = goldBlessings[nextInt(goldBlessings.count)]
+            return [
+                AutoChessWheelPoolEntry(title: "个人积分 +15", weight: 20, kind: .score(15)),
+                AutoChessWheelPoolEntry(title: "主英雄升星进化 +1 阶", weight: 22, kind: .heroStarBoost),
+                AutoChessWheelPoolEntry(title: "空降 2★ 稀有战将跟班", weight: 20, kind: .minion(species: t2Species, star: 2)),
+                AutoChessWheelPoolEntry(title: "史诗套装自动穿戴", weight: 20, kind: .equipment(itemID: pickedEpic)),
+                AutoChessWheelPoolEntry(title: pickedBlessing.title, weight: 18, kind: .teamBlessing(pickedBlessing))
+            ]
+
+        case .astral:
+            let t3All = AutoChessFaction.allCases.flatMap { $0.minionTiers.t3 }
+            let t3Species = t3All[nextInt(t3All.count)]
+            let astralGear = ["astralCodex", "astralArmor", "astralCharm", "astralGreatbow", "dragonFangSword", "aegisLance"]
+                .filter { (try? catalog.item($0)) != nil }
+            let pickedAstral = astralGear[nextInt(max(1, astralGear.count))]
+            let blessing: AutoChessTeamBlessing = nextInt(2) == 0 ? .prismaticDoubleUlt : .prismaticAwakenNextBattle
+            return [
+                AutoChessWheelPoolEntry(title: "个人积分 +25", weight: 20, kind: .score(25)),
+                AutoChessWheelPoolEntry(title: "空降 3★ 传奇王牌巨兽", weight: 28, kind: .minion(species: t3Species, star: 3)),
+                AutoChessWheelPoolEntry(title: "传说·星穹神装自动穿戴", weight: 28, kind: .equipment(itemID: pickedAstral)),
+                AutoChessWheelPoolEntry(title: blessing.title, weight: 24, kind: .teamBlessing(blessing))
+            ]
+        }
+    }
+
+    /// Spins the wheel for `studentID` at `tier` and immediately auto-applies the reward with zero popups.
+    @discardableResult
+    public mutating func spinWheel(
+        for studentID: String,
+        tier: AutoChessWheelTier,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws -> AutoChessWheelResult {
+        guard state.heroes.contains(where: { $0.id == studentID }) else {
+            throw GameError("找不到学生：\(studentID)")
+        }
+        let pool = wheelPool(for: tier, studentID: studentID, catalog: catalog)
+        let totalWeight = pool.reduce(0) { $0 + max(0, $1.weight) }
+        var roll = nextInt(max(1, totalWeight))
+        var chosen = pool[pool.count - 1]
+        for entry in pool {
+            if roll < entry.weight { chosen = entry; break }
+            roll -= entry.weight
+        }
+        let prepEvents = try applyWheelReward(chosen.kind, to: studentID, catalog: catalog, now: now)
+        return AutoChessWheelResult(
+            studentID: studentID,
+            tier: tier,
+            title: chosen.title,
+            reward: chosen.kind,
+            prepEvents: prepEvents
+        )
+    }
+
+    /// Applies a specific wheel reward directly to `studentID` (useful for deterministic tests and UI).
+    @discardableResult
+    public mutating func applyWheelReward(
+        _ reward: AutoChessWheelRewardKind,
+        to studentID: String,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws -> [AutoChessPrepEvent] {
+        guard let heroIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else {
+            throw GameError("找不到学生：\(studentID)")
+        }
+        var events: [AutoChessPrepEvent] = []
+        let teamIndex = state.heroes[heroIdx].teamIndex
+
+        switch reward {
+        case .score(let amount):
+            events.append(contentsOf: grantScore(to: studentID, amount: amount))
+
+        case .minion(let species, let star):
+            events.append(contentsOf: grantMinion(to: studentID, species: species, star: star, replaceWeakerIfHigher: true))
+
+        case .weaponForge(let levels):
+            state.heroes[heroIdx].forgeLevels[.weapon, default: 0] += max(1, levels)
+            let hero = state.heroes[heroIdx]
+            let ev = AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .gearAndSynergy,
+                studentID: studentID,
+                teamIndex: hero.teamIndex,
+                kind: .gearForged,
+                summary: "\(hero.name) 转盘武器强化 +\(hero.forgeLevels[.weapon, default: 0])"
+            )
+            state.pendingPrepQueue.append(ev)
+            events.append(ev)
+
+        case .batteries(let count):
+            state.heroes[heroIdx].batteries = min(3, state.heroes[heroIdx].batteries + max(1, count))
+
+        case .equipment(let itemID):
+            events.append(contentsOf: try equipOrForge(studentID: studentID, itemID: itemID, catalog: catalog))
+
+        case .heroStarBoost:
+            var hero = state.heroes[heroIdx]
+            if hero.star < 5 {
+                let targetXP = starThresholds[hero.star]
+                hero.xp = max(hero.xp, targetXP)
+                events.append(contentsOf: applyHeroProgression(&hero))
+            } else {
+                hero.xp += resonanceStep
+                events.append(contentsOf: applyHeroProgression(&hero))
+            }
+            state.heroes[heroIdx] = hero
+            events.append(contentsOf: checkPersonalGoal(studentID: studentID))
+
+        case .teamBlessing(let blessing):
+            let effectiveTeam = state.config.mode.isTeamMode ? teamIndex : 0
+            if !state.teamBlessings[effectiveTeam, default: []].contains(blessing) {
+                state.teamBlessings[effectiveTeam, default: []].append(blessing)
+            }
+            let ev = AutoChessPrepEvent(
+                id: nextDeterministicUUID(),
+                phase: .gearAndSynergy,
+                studentID: studentID,
+                teamIndex: effectiveTeam,
+                kind: .wheelBlessing,
+                summary: blessing.title
+            )
+            state.pendingPrepQueue.append(ev)
+            events.append(ev)
+        }
+
+        state.updatedAt = now
+        return events
+    }
+}
+
+private extension AutoChessConfig {
+    var configDifficultyHealthPercent: Int { difficulty.healthPercent }
+}

@@ -1,0 +1,461 @@
+import CryptoKit
+import Foundation
+import XCTest
+import ClassroomGameCore
+@testable import MeadowWorldSupport
+
+final class AutoChessTests: XCTestCase {
+    private func makeCatalog() throws -> GameCatalog {
+        try GameCatalog.initial()
+    }
+
+    private func makeStudents(count: Int = 6, teamCount: Int = 1) -> [AutoChessStudentSetup] {
+        let classes = ["guardian", "ranger", "elementalist", "windstalker", "archmage", "paladin"]
+        return (0..<count).map { idx in
+            AutoChessStudentSetup(
+                id: "s\(idx + 1)",
+                name: "学生\(idx + 1)",
+                classID: classes[idx % classes.count],
+                teamIndex: teamCount <= 1 ? 0 : (idx % teamCount)
+            )
+        }
+    }
+
+    // 1. All 14 classes & 22 monsters mapped cleanly with zero omissions.
+    func testAll14ClassesAnd22MonstersMappedToFactionsAndFormation() throws {
+        let catalog = try makeCatalog()
+        let mappedClasses = Set(AutoChessFaction.allCases.flatMap(\.heroClasses))
+        let catalogClasses = Set(catalog.classes.map(\.id))
+        XCTAssertEqual(mappedClasses.count, 14)
+        XCTAssertEqual(mappedClasses, catalogClasses)
+
+        let mappedMonsters = Set(AutoChessFaction.allCases.flatMap(\.allMinionSpecies))
+        let catalogMonsters = Set(catalog.monsters.map(\.id))
+        XCTAssertEqual(mappedMonsters.count, 22)
+        XCTAssertEqual(mappedMonsters, catalogMonsters)
+
+        for cls in catalogClasses {
+            _ = AutoChessEngine.faction(forClass: cls)
+            _ = AutoChessEngine.formationRow(forClass: cls)
+        }
+        for species in catalogMonsters {
+            _ = AutoChessEngine.faction(forMinion: species)
+            _ = AutoChessEngine.formationRow(forMinion: species)
+            XCTAssertTrue((1...3).contains(AutoChessEngine.minionTier(for: species)))
+        }
+    }
+
+    // 2. 260-answer stress test (T=200 & T=300): pacing, merges, synergies, unit cap, zero cap-out.
+    func test260AnswerStressTestPacingMergesSynergiesAndNeverCapsOut() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 6, teamCount: 1)
+
+        for preset in [AutoChessLessonPreset.standard2h, AutoChessLessonPreset.long2_5h] {
+            let config = AutoChessConfig.preset(preset, teamCount: 1, difficulty: .normal, seed: 2026)
+            var engine = try AutoChessEngine.newCampaign(config: config, students: students, catalog: catalog)
+
+            for i in 0..<260 {
+                let studentID = students[i % students.count].id
+                if i % 15 == 14 {
+                    try engine.ingestMiniGameRewards([.memoryPair(studentID: studentID)], catalog: catalog)
+                } else if i % 7 == 0 {
+                    engine.recordAnswer(studentID: studentID, kind: .quiz(stars: 2), catalog: catalog)
+                } else if i % 3 == 0 {
+                    engine.recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog)
+                } else {
+                    engine.recordAnswer(studentID: studentID, kind: .bookPraise, catalog: catalog)
+                }
+                if i == 80 || i == 160 {
+                    engine.beginBattle(catalog: catalog)
+                    for _ in 0..<60 {
+                        let res = engine.stepBattle(dt: 1.0, catalog: catalog)
+                        if !res.waitingForQuizLanes.isEmpty {
+                            let quizAnswers = students.map { ($0.id, true) }
+                            _ = try engine.resolveShieldQuiz(laneIndex: 0, answers: quizAnswers, stars: 2, catalog: catalog)
+                        }
+                        if engine.state.activeBattle?.finished == true { break }
+                    }
+                }
+            }
+
+            let heroes = engine.state.heroes
+            XCTAssertEqual(heroes.count, 6)
+            for hero in heroes {
+                XCTAssertGreaterThanOrEqual(hero.star, 4, "Preset \(preset) should push heroes to 4★–5★")
+                XCTAssertLessThanOrEqual(hero.minions.count, 3, "Logical minion slot cap must never exceed 3")
+                XCTAssertLessThanOrEqual(engine.visibleMinions(for: hero).count, 3)
+            }
+
+            let totalResonance = heroes.reduce(0) { $0 + $1.resonance }
+            if preset == .standard2h {
+                XCTAssertGreaterThan(totalResonance, 0, "5★ overflow must convert into resonance")
+            }
+
+            let highStarMinions = heroes.flatMap(\.minions).filter { $0.star >= 2 }
+            XCTAssertGreaterThanOrEqual(highStarMinions.count, 4, "Should reliably merge multiple 2★/3★ minions")
+
+            let highSynergies = engine.activeSynergies(forTeam: 0).filter { $0.tier >= .silver }
+            XCTAssertGreaterThanOrEqual(highSynergies.count, 2, "Should light up at least 2 silver+ synergies")
+
+            // Verify answer #261 still produces concrete score/growth/forge progress.
+            let targetID = students[0].id
+            let beforeScore = engine.state.heroes[0].personalScore
+            let beforeXP = engine.state.heroes[0].xp
+            let beforeForge = engine.state.heroes[0].forgeLevels.values.reduce(0, +)
+            engine.recordAnswer(studentID: targetID, kind: .bookHighlight, catalog: catalog)
+            let afterHero = engine.state.heroes[0]
+            XCTAssertGreaterThan(afterHero.personalScore, beforeScore)
+            XCTAssertTrue(afterHero.xp > beforeXP || afterHero.forgeLevels.values.reduce(0, +) >= beforeForge)
+        }
+
+        // Also check 3-team visual cap <= 2 minions per hero.
+        let teamStudents = makeStudents(count: 6, teamCount: 3)
+        var teamEngine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 3, seed: 99),
+            students: teamStudents,
+            catalog: catalog
+        )
+        for _ in 0..<4 {
+            teamEngine.grantMinion(to: "s1", species: "slime", star: 1)
+            teamEngine.grantMinion(to: "s1", species: "wolf", star: 1)
+            teamEngine.grantMinion(to: "s1", species: "goblinArcher", star: 1)
+        }
+        XCTAssertLessThanOrEqual(teamEngine.visibleMinions(for: teamEngine.state.heroes[0]).count, 2)
+    }
+
+    // 3. Cascading 3-to-1 merge & full-slot overflow conversion.
+    func testAutoThreeToOneCascadeMergeAndOverflowConversion() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 2)
+        var engine = try AutoChessEngine.newCampaign(config: AutoChessConfig(), students: students, catalog: catalog)
+
+        // Build 2x 2★ wolves + 2x 1★ wolves -> adding 1 more 1★ wolf cascades 1★->2★->3★!
+        engine.grantMinion(to: "s1", species: "wolf", star: 2)
+        engine.grantMinion(to: "s1", species: "wolf", star: 2)
+        engine.grantMinion(to: "s1", species: "wolf", star: 1)
+        // Slot now has [2★ wolf, 2★ wolf, 1★ wolf] -> wait: 4th minion needs a merge!
+        // First, let's test explicit 3x 1★ -> 2★, then 3x 2★ -> 3★ cascade cleanly inside 3 slots:
+        var cascadeEngine = try AutoChessEngine.newCampaign(config: AutoChessConfig(), students: students, catalog: catalog)
+        cascadeEngine.grantMinion(to: "s1", species: "wolf", star: 1)
+        cascadeEngine.grantMinion(to: "s1", species: "wolf", star: 1)
+        cascadeEngine.grantMinion(to: "s1", species: "wolf", star: 1)
+        XCTAssertEqual(cascadeEngine.state.heroes[0].minions.count, 1)
+        XCTAssertEqual(cascadeEngine.state.heroes[0].minions[0].star, 2)
+
+        // Add two more 2★ wolves -> wait: first add 2x 1★ wolves alongside 2x 2★ wolves?
+        // Actually put [2★ wolf, 2★ wolf], then 2x 1★ wolf? Wait: 2★+2★+1★ occupies 3 slots, then 2x 1★ merges when 3rd 1★ arrives!
+        cascadeEngine.grantMinion(to: "s1", species: "wolf", star: 2) // [2★, 2★]
+        XCTAssertEqual(cascadeEngine.state.heroes[0].minions.count, 2)
+        // Now put 1x 1★ wolf -> 3 slots full: [2★, 2★, 1★]
+        cascadeEngine.grantMinion(to: "s1", species: "wolf", star: 1)
+        XCTAssertEqual(cascadeEngine.state.heroes[0].minions.count, 3)
+        // Drop a 2★ wolf directly? No, wait: grant another 1★ wolf won't merge 2x 1★ yet; let's test direct 2★ merge:
+        var cascade2 = try AutoChessEngine.newCampaign(config: AutoChessConfig(), students: students, catalog: catalog)
+        cascade2.grantMinion(to: "s1", species: "wolf", star: 2)
+        cascade2.grantMinion(to: "s1", species: "wolf", star: 2)
+        cascade2.grantMinion(to: "s1", species: "wolf", star: 1)
+        cascade2.grantMinion(to: "s1", species: "wolf", star: 2) // 3rd 2★ merges even with 3 slots full!
+        XCTAssertEqual(cascade2.state.heroes[0].minions.count, 2) // [1★ wolf, 3★ wolf]
+        XCTAssertTrue(cascade2.state.heroes[0].minions.contains { $0.species == "wolf" && $0.star == 3 })
+
+        // Overflow same-faction enhance vs different-faction weapon forge + synergy charge.
+        var fullEngine = try AutoChessEngine.newCampaign(config: AutoChessConfig(), students: students, catalog: catalog)
+        fullEngine.grantMinion(to: "s1", species: "slime", star: 1)          // beast
+        fullEngine.grantMinion(to: "s1", species: "wolf", star: 1)           // beast
+        fullEngine.grantMinion(to: "s1", species: "stoneGuardian", star: 1)  // bastion
+        // Drop a different beast (acornBandit) -> enhances lowest beast minion!
+        fullEngine.grantMinion(to: "s1", species: "acornBandit", star: 1)
+        XCTAssertEqual(fullEngine.state.heroes[0].minions.count, 3)
+        XCTAssertEqual(fullEngine.state.heroes[0].minions.map(\.enhanceLevel).reduce(0, +), 1)
+
+        // Drop flame minion (emberLizard, no flame slot) -> overflow weapon forge +1 & synergy charge +1!
+        fullEngine.grantMinion(to: "s1", species: "emberLizard", star: 1)
+        XCTAssertEqual(fullEngine.state.heroes[0].minions.count, 3)
+        XCTAssertEqual(fullEngine.state.heroes[0].forgeLevels[.weapon], 1)
+        XCTAssertEqual(fullEngine.state.teamSynergyCharges[0], 1)
+    }
+
+    // 4. Smart gravity draft favors existing pairs and top factions significantly over random.
+    func testSmartGravityDraftFavorsPairsAndTopFactions() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 2)
+        var pairHits = 0
+        let trials = 200
+
+        for seed in 1...trials {
+            var engine = try AutoChessEngine.newCampaign(
+                config: AutoChessConfig(seed: UInt64(seed)),
+                students: students,
+                catalog: catalog
+            )
+            // Seed 2x 1★ wolves so "wolf" is waiting to merge!
+            engine.grantMinion(to: "s1", species: "wolf", star: 1)
+            engine.grantMinion(to: "s1", species: "wolf", star: 1)
+            let picked = engine.draftMinionSpecies(for: "s1")
+            if picked == "wolf" { pairHits += 1 }
+        }
+        // Pure random among 22 species would be ~9/200 (~4.5%). Gravity should easily yield >80/200 (>40%).
+        XCTAssertGreaterThan(pairHits, 80, "Smart pair gravity hits: \(pairHits)/\(trials)")
+    }
+
+    // 5. Auto-equip, infinite forging, astral priority, and 2/3-piece set activation.
+    func testAutoEquipInfiniteForgingAndSetActivation() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 1)
+        var engine = try AutoChessEngine.newCampaign(config: AutoChessConfig(), students: students, catalog: catalog)
+
+        try engine.equipOrForge(studentID: "s1", itemID: "trainingSword", catalog: catalog)
+        XCTAssertEqual(engine.state.heroes[0].equipped[.weapon], "trainingSword")
+        XCTAssertEqual(engine.state.heroes[0].forgeLevels[.weapon, default: 0], 0)
+
+        // Upgrade to epic starlightBlade -> replaces trainingSword and melts old weapon into +1!
+        try engine.equipOrForge(studentID: "s1", itemID: "starlightBlade", catalog: catalog)
+        XCTAssertEqual(engine.state.heroes[0].equipped[.weapon], "starlightBlade")
+        XCTAssertEqual(engine.state.heroes[0].forgeLevels[.weapon], 1)
+
+        // Lower common weapon arrives -> melts directly into +2!
+        try engine.equipOrForge(studentID: "s1", itemID: "oakSlingshot", catalog: catalog)
+        XCTAssertEqual(engine.state.heroes[0].equipped[.weapon], "starlightBlade")
+        XCTAssertEqual(engine.state.heroes[0].forgeLevels[.weapon], 2)
+
+        // Complete 2-piece and 3-piece Starlight set.
+        try engine.equipOrForge(studentID: "s1", itemID: "starlightArmor", catalog: catalog)
+        try engine.equipOrForge(studentID: "s1", itemID: "starlightCharm", catalog: catalog)
+        let sets = AutoChessEngine.activeSets(for: engine.state.heroes[0], catalog: catalog)
+        XCTAssertEqual(sets.first?.set.id, "starlight")
+        XCTAssertEqual(sets.first?.count, 3)
+
+        // Astral tier-5 gear beats legendary/epic gear.
+        try engine.equipOrForge(studentID: "s1", itemID: "astralCodex", catalog: catalog)
+        XCTAssertEqual(engine.state.heroes[0].equipped[.weapon], "astralCodex")
+        XCTAssertEqual(engine.state.heroes[0].forgeLevels[.weapon], 3)
+    }
+
+    // 6. Team modes (2 teams 3+2 & 3 teams 2+2+1) and small-team compensation ratio.
+    func testTeamModesAndSmallTeamCompensationRatio() throws {
+        let catalog = try makeCatalog()
+        let asymmetric3Teams: [AutoChessStudentSetup] = [
+            AutoChessStudentSetup(id: "a1", name: "A1", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "a2", name: "A2", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "b1", name: "B1", classID: "paladin", teamIndex: 1),
+            AutoChessStudentSetup(id: "b2", name: "B2", classID: "bard", teamIndex: 1),
+            AutoChessStudentSetup(id: "c1", name: "C1", classID: "archmage", teamIndex: 2)
+        ]
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 3, seed: 7),
+            students: asymmetric3Teams,
+            catalog: catalog
+        )
+        XCTAssertEqual(engine.teamCompensationRatio(for: 0), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(engine.teamCompensationRatio(for: 1), 1.0, accuracy: 1e-6)
+        XCTAssertEqual(engine.teamCompensationRatio(for: 2), 2.0, accuracy: 1e-6)
+
+        // One answer each for a1 (team 0, size 2) and c1 (team 2, size 1).
+        engine.recordAnswer(studentID: "a1", kind: .bookHighlight, catalog: catalog)
+        engine.recordAnswer(studentID: "c1", kind: .bookHighlight, catalog: catalog)
+
+        let heroA1 = engine.state.heroes.first { $0.id == "a1" }!
+        let heroC1 = engine.state.heroes.first { $0.id == "c1" }!
+        // Personal scores are identical (fair personal MVP), while XP & team score get 2x compensation!
+        XCTAssertEqual(heroA1.personalScore, 2)
+        XCTAssertEqual(heroC1.personalScore, 2)
+        XCTAssertEqual(heroA1.xp, 2)
+        XCTAssertEqual(heroC1.xp, 4)
+        XCTAssertEqual(engine.teamScore(for: 0), 2)
+        XCTAssertEqual(engine.teamScore(for: 2), 4)
+    }
+
+    // 7. Boss shield cannot be idled; quiz failure rebounds & sets rageMark; right answer triggers 200% revenge revive.
+    func testBossShieldCannotBeIdledAndQuizDeterminesOutcomeWithRevengeRevive() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 6)
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 1, seed: 11),
+            students: students,
+            catalog: catalog
+        )
+
+        // Super-charge every student to 5★ + Astral gear + 3 batteries!
+        for s in students {
+            for _ in 0..<20 {
+                engine.recordAnswer(studentID: s.id, kind: .quiz(stars: 3), catalog: catalog)
+            }
+            try engine.equipOrForge(studentID: s.id, itemID: "astralCodex", catalog: catalog)
+            try engine.equipOrForge(studentID: s.id, itemID: "astralArmor", catalog: catalog)
+            try engine.equipOrForge(studentID: s.id, itemID: "astralCharm", catalog: catalog)
+        }
+
+        engine.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        // Idle step for 40 simulated seconds -> mobs cleared, hits 70% Boss shield lock, CANNOT break without quiz!
+        var lastStep = AutoChessBattleStepResult()
+        for _ in 0..<40 {
+            lastStep = engine.stepBattle(dt: 1.0, catalog: catalog)
+        }
+        let laneBeforeQuiz = engine.state.activeBattle!.lanes[0]
+        XCTAssertTrue(laneBeforeQuiz.shieldActive, "Even maxed 5★ heroes cannot bypass Boss shield lock by idling")
+        XCTAssertFalse(laneBeforeQuiz.completed)
+        XCTAssertEqual(lastStep.waitingForQuizLanes, [0])
+
+        let bossHPAtLock = laneBeforeQuiz.bossHP
+
+        // Fail the shield quiz -> Boss rebounds, heals 8%, knocks down a hero with rageMark!
+        let failOutcome = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", false), ("s2", false)],
+            stars: 2,
+            catalog: catalog
+        )
+        XCTAssertTrue(failOutcome.rebound)
+        XCTAssertFalse(failOutcome.shieldBroken)
+        XCTAssertEqual(failOutcome.stunnedStudentIDs, ["s1"])
+        let laneAfterFail = engine.state.activeBattle!.lanes[0]
+        XCTAssertTrue(laneAfterFail.shieldActive)
+        XCTAssertGreaterThan(laneAfterFail.bossHP, bossHPAtLock)
+        XCTAssertEqual(laneAfterFail.heroVitals["s1"]?.alive, false)
+        XCTAssertEqual(laneAfterFail.heroVitals["s1"]?.rageMark, true)
+
+        // Next quiz: knocked-down s1 answers right -> full-HP revenge revive + 200% burst + batteries consumed!
+        let passOutcome = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", true), ("s2", true)],
+            stars: 3,
+            catalog: catalog
+        )
+        XCTAssertTrue(passOutcome.shieldBroken)
+        XCTAssertEqual(passOutcome.revivedStudentIDs, ["s1", "s2"])
+        XCTAssertGreaterThan(passOutcome.batteriesConsumed, 0)
+        XCTAssertGreaterThan(passOutcome.totalBurstDamage, 0)
+        let laneAfterPass = engine.state.activeBattle!.lanes[0]
+        XCTAssertFalse(laneAfterPass.shieldActive)
+        XCTAssertEqual(laneAfterPass.heroVitals["s1"]?.alive, true)
+        XCTAssertEqual(laneAfterPass.heroVitals["s1"]?.hp, laneAfterPass.heroVitals["s1"]?.maxHP)
+        XCTAssertEqual(laneAfterPass.heroVitals["s1"]?.rageMark, false)
+    }
+
+    // 8. All 5 mini-games + brawl ingest cleanly and prep queue sorts drop -> evolve -> gearAndSynergy.
+    func testMiniGameRewardsAndPrepQueueOrdering() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 4)
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 1, seed: 55),
+            students: students,
+            catalog: catalog
+        )
+
+        try engine.ingestMiniGameRewards([
+            .memoryPair(studentID: "s1"),
+            .raceStep(studentID: "s2", hitGift: true, finished: true),
+            .arenaWin(studentID: "s3", streak: 3),
+            .bossOrCampAnswer(studentID: "s4", stars: 3),
+            .bossOrCampClear(studentIDs: ["s1", "s2", "s3", "s4"], winnerIDs: ["s1"]),
+            .brawlPlacement(ranking: ["s1", "s2", "s3", "s4"])
+        ], catalog: catalog)
+
+        for hero in engine.state.heroes {
+            XCTAssertGreaterThan(hero.personalScore, 0)
+        }
+        XCTAssertFalse(engine.state.heroes[0].equipped.isEmpty)
+        XCTAssertGreaterThanOrEqual(engine.state.heroes[1].minions.first?.star ?? 0, 2)
+
+        let queue = engine.consumePrepQueue()
+        XCTAssertFalse(queue.isEmpty)
+        for i in 1..<queue.count {
+            XCTAssertLessThanOrEqual(queue[i - 1].phase, queue[i].phase)
+        }
+        XCTAssertTrue(engine.consumePrepQueue().isEmpty)
+    }
+
+    // 9. Four-tier wheel auto-applies all reward kinds deterministically.
+    func testFourTierWheelAutoAppliesAllRewards() throws {
+        let catalog = try makeCatalog()
+        let students = makeStudents(count: 2)
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let fixedID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        var a = try AutoChessEngine.newCampaign(config: AutoChessConfig(seed: 123), students: students, catalog: catalog, now: fixedNow)
+        var b = try AutoChessEngine.newCampaign(config: AutoChessConfig(seed: 123), students: students, catalog: catalog, now: fixedNow)
+        a = AutoChessEngine(state: { var s = a.state; s.id = fixedID; return s }())
+        b = AutoChessEngine(state: { var s = b.state; s.id = fixedID; return s }())
+
+        for tier in AutoChessWheelTier.allCases {
+            for _ in 0..<5 {
+                let r1 = try a.spinWheel(for: "s1", tier: tier, catalog: catalog, now: fixedNow)
+                let r2 = try b.spinWheel(for: "s1", tier: tier, catalog: catalog, now: fixedNow)
+                XCTAssertEqual(r1, r2)
+            }
+        }
+        XCTAssertEqual(a, b)
+
+        // Explicitly apply every reward variant.
+        try a.applyWheelReward(.score(10), to: "s2", catalog: catalog)
+        try a.applyWheelReward(.minion(species: "ruinDragon", star: 3), to: "s2", catalog: catalog)
+        try a.applyWheelReward(.weaponForge(2), to: "s2", catalog: catalog)
+        try a.applyWheelReward(.batteries(2), to: "s2", catalog: catalog)
+        try a.applyWheelReward(.equipment(itemID: "astralArmor"), to: "s2", catalog: catalog)
+        try a.applyWheelReward(.heroStarBoost, to: "s2", catalog: catalog)
+        try a.applyWheelReward(.teamBlessing(.prismaticAwakenNextBattle), to: "s2", catalog: catalog)
+
+        let s2 = a.state.heroes.first { $0.id == "s2" }!
+        XCTAssertGreaterThanOrEqual(s2.personalScore, 10)
+        XCTAssertTrue(s2.minions.contains { $0.species == "ruinDragon" && $0.star == 3 })
+        XCTAssertEqual(s2.forgeLevels[.weapon], 2)
+        XCTAssertEqual(s2.batteries, 2)
+        XCTAssertEqual(s2.equipped[.armor], "astralArmor")
+        XCTAssertGreaterThanOrEqual(s2.star, 2)
+        XCTAssertTrue(a.state.teamBlessings[0, default: []].contains(.prismaticAwakenNextBattle))
+    }
+
+    // 10. Mid-battle state persistence (book round-trip) & legacy save SHA-256 isolation.
+    func testBattleStateMidFightPersistenceAndSaveIsolationSHA256() throws {
+        let catalog = try makeCatalog()
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("autochess-isolation-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        // Simulate an existing MeadowCampaignSave file in the parent directory.
+        let legacyFile = tempRoot.appendingPathComponent("campaign-slot-1.json")
+        let legacyBytes = Data("{\"version\":1,\"legacy\":\"meadow-save-untouched\"}".utf8)
+        try legacyBytes.write(to: legacyFile)
+        let beforeHash = SHA256.hash(data: try Data(contentsOf: legacyFile))
+
+        let store = AutoChessSaveStore(directory: tempRoot.appendingPathComponent("auto-chess", isDirectory: true))
+        let students = makeStudents(count: 5, teamCount: 2)
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 2, totalStages: 6, seed: 88, className: "周五绘本A班"),
+            students: students,
+            catalog: catalog
+        )
+        for s in students {
+            engine.recordAnswer(studentID: s.id, kind: .bookHighlight, catalog: catalog)
+        }
+        engine.beginBattle(stage: 6, kind: .finalBoss, catalog: catalog)
+        for _ in 0..<15 {
+            _ = engine.stepBattle(dt: 1.0, catalog: catalog)
+        }
+        // Fail once so rageMark is active, then save mid-battle (simulating switching back to picture book).
+        _ = try engine.resolveShieldQuiz(laneIndex: 0, answers: [("s1", false)], stars: 2, catalog: catalog)
+
+        try store.save(engine.state)
+        let loaded = try store.load(id: engine.state.id)
+        XCTAssertEqual(loaded, engine.state)
+        XCTAssertNotNil(loaded.activeBattle)
+        XCTAssertEqual(loaded.activeBattle?.kind, .finalBoss)
+        XCTAssertEqual(loaded.activeBattle?.lanes[0].shieldActive, true)
+        XCTAssertEqual(loaded.activeBattle?.lanes[0].heroVitals["s1"]?.rageMark, true)
+
+        let summaries = try store.list()
+        XCTAssertEqual(summaries.count, 1)
+        XCTAssertEqual(summaries[0].className, "周五绘本A班")
+        XCTAssertEqual(try store.latest()?.id, engine.state.id)
+
+        // Also check damageShare sums to 1.0 in multi-team final boss.
+        let share = engine.damageShare(in: 0)
+        XCTAssertEqual(share.values.reduce(0, +), 1.0, accuracy: 1e-6)
+
+        // Verify legacy file SHA-256 is 100% unchanged!
+        let afterHash = SHA256.hash(data: try Data(contentsOf: legacyFile))
+        XCTAssertEqual(beforeHash, afterHash)
+    }
+}

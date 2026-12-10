@@ -1,0 +1,810 @@
+import Foundation
+import ClassroomGameCore
+
+// MARK: - Mode & Configuration
+
+/// Game mode for Auto-Chess mode: solo/class-wide fixed target score or 2–3 competing teams.
+public enum AutoChessMode: Codable, Equatable {
+    case soloTarget(goalScore: Int, perStudentGoal: Int)
+    case teams(count: Int)
+
+    public var isTeamMode: Bool {
+        if case .teams = self { return true }
+        return false
+    }
+
+    public var teamCount: Int {
+        switch self {
+        case .soloTarget: return 1
+        case .teams(let count): return min(3, max(2, count))
+        }
+    }
+}
+
+/// Lesson length presets driving default target score `T` and per-student goal.
+public enum AutoChessLessonPreset: String, Codable, CaseIterable, Equatable {
+    case short1h
+    case standard2h
+    case long2_5h
+
+    public var title: String {
+        switch self {
+        case .short1h: return "1 小时短课"
+        case .standard2h: return "1.5–2 小时标准大课"
+        case .long2_5h: return "2.5 小时超级大课"
+        }
+    }
+
+    public var defaultTargetScore: Int {
+        switch self {
+        case .short1h: return 100
+        case .standard2h: return 200
+        case .long2_5h: return 300
+        }
+    }
+
+    public var defaultPerStudentGoal: Int {
+        switch self {
+        case .short1h: return 20
+        case .standard2h: return 35
+        case .long2_5h: return 50
+        }
+    }
+}
+
+/// Immutable match configuration chosen at campaign creation.
+public struct AutoChessConfig: Codable, Equatable {
+    public var mode: AutoChessMode
+    public var targetScore: Int
+    public var difficulty: GameDifficulty
+    public var totalStages: Int
+    public var seed: UInt64
+    public var className: String?
+
+    public init(
+        mode: AutoChessMode = .soloTarget(goalScore: 200, perStudentGoal: 35),
+        targetScore: Int = 200,
+        difficulty: GameDifficulty = .normal,
+        totalStages: Int = 8,
+        seed: UInt64 = 1,
+        className: String? = nil
+    ) {
+        let clampedTarget = min(500, max(40, targetScore))
+        switch mode {
+        case .soloTarget(let goal, let perStudent):
+            self.mode = .soloTarget(
+                goalScore: min(500, max(40, goal)),
+                perStudentGoal: max(10, perStudent)
+            )
+            self.targetScore = min(500, max(40, goal))
+        case .teams(let count):
+            self.mode = .teams(count: min(3, max(2, count)))
+            self.targetScore = clampedTarget
+        }
+        self.difficulty = difficulty
+        self.totalStages = min(12, max(4, totalStages))
+        self.seed = seed == 0 ? 1 : seed
+        let trimmed = className?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.className = (trimmed?.isEmpty ?? true) ? nil : trimmed
+    }
+
+    public static func preset(
+        _ preset: AutoChessLessonPreset,
+        teamCount: Int = 1,
+        difficulty: GameDifficulty = .normal,
+        totalStages: Int = 8,
+        seed: UInt64 = 1,
+        className: String? = nil
+    ) -> AutoChessConfig {
+        let mode: AutoChessMode = teamCount >= 2
+            ? .teams(count: min(3, teamCount))
+            : .soloTarget(goalScore: preset.defaultTargetScore, perStudentGoal: preset.defaultPerStudentGoal)
+        return AutoChessConfig(
+            mode: mode,
+            targetScore: preset.defaultTargetScore,
+            difficulty: difficulty,
+            totalStages: totalStages,
+            seed: seed,
+            className: className
+        )
+    }
+}
+
+/// Student roster entry used to start a new Auto-Chess campaign.
+public struct AutoChessStudentSetup: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var classID: String
+    public var appearance: PlayerAppearance?
+    public var teamIndex: Int
+
+    public init(
+        id: String,
+        name: String,
+        classID: String,
+        appearance: PlayerAppearance? = nil,
+        teamIndex: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.classID = classID
+        self.appearance = appearance
+        self.teamIndex = max(0, teamIndex)
+    }
+}
+
+// MARK: - Factions, Synergies & Formation
+
+/// Five Auto-Chess factions covering all 14 hero classes and 22 monster species.
+public enum AutoChessFaction: String, Codable, CaseIterable, Equatable {
+    case forest
+    case beast
+    case flame
+    case bastion
+    case astral
+
+    public var title: String {
+        switch self {
+        case .forest: return "森林"
+        case .beast: return "野兽"
+        case .flame: return "烈焰"
+        case .bastion: return "铁壁"
+        case .astral: return "星穹"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .forest: return "🌿"
+        case .beast: return "🐺"
+        case .flame: return "🔥"
+        case .bastion: return "🛡️"
+        case .astral: return "✨"
+        }
+    }
+
+    public var heroClasses: [String] {
+        switch self {
+        case .forest: return ["druid", "ranger", "acolyte"]
+        case .beast: return ["adventurer", "scout", "windstalker"]
+        case .flame: return ["dragonKnight", "elementalist", "spellblade"]
+        case .bastion: return ["guardian", "paladin", "valkyrie"]
+        case .astral: return ["archmage", "bard"]
+        }
+    }
+
+    public var minionTiers: (t1: [String], t2: [String], t3: [String]) {
+        switch self {
+        case .forest:
+            return (["hopShroom", "brambleSprite"], ["stingWasp"], ["mushroomKing", "thornTreant"])
+        case .beast:
+            return (["slime", "acornBandit", "wolf"], ["bubbleCrab"], ["frostAlphaWolf", "caveTroll"])
+        case .flame:
+            return (["goblinArcher", "emberLizard"], ["goblinWarlord"], ["ruinDragon"])
+        case .bastion:
+            return (["stoneGuardian"], ["runeKnight"], ["crystalGolem"])
+        case .astral:
+            return (["goblinShaman", "shadowOwl"], ["frostPhoenix"], ["eclipseBehemoth"])
+        }
+    }
+
+    public var allMinionSpecies: [String] {
+        let t = minionTiers
+        return t.t1 + t.t2 + t.t3
+    }
+}
+
+/// Synergy tier unlocked by accumulating units + synergy charges of a faction (2 / 4 / 6 / 8).
+public enum AutoChessSynergyTier: Int, Codable, Comparable, CaseIterable {
+    case none = 0
+    case bronze = 1
+    case silver = 2
+    case gold = 3
+    case prismatic = 4
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    public var threshold: Int {
+        switch self {
+        case .none: return 0
+        case .bronze: return 2
+        case .silver: return 4
+        case .gold: return 6
+        case .prismatic: return 8
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .none: return "未激活"
+        case .bronze: return "铜阶"
+        case .silver: return "银阶"
+        case .gold: return "金阶"
+        case .prismatic: return "棱彩"
+        }
+    }
+
+    public static func forCount(_ count: Int) -> AutoChessSynergyTier {
+        if count >= 8 { return .prismatic }
+        if count >= 6 { return .gold }
+        if count >= 4 { return .silver }
+        if count >= 2 { return .bronze }
+        return .none
+    }
+}
+
+/// Snapshot of a team's active faction count and synergy tier.
+public struct AutoChessSynergySnapshot: Codable, Equatable {
+    public var faction: AutoChessFaction
+    public var unitCount: Int
+    public var virtualBonus: Int
+    public var totalCount: Int
+    public var tier: AutoChessSynergyTier
+    public var summary: String
+
+    public init(
+        faction: AutoChessFaction,
+        unitCount: Int,
+        virtualBonus: Int,
+        totalCount: Int,
+        tier: AutoChessSynergyTier,
+        summary: String
+    ) {
+        self.faction = faction
+        self.unitCount = unitCount
+        self.virtualBonus = virtualBonus
+        self.totalCount = totalCount
+        self.tier = tier
+        self.summary = summary
+    }
+}
+
+/// Automatic three-row battle formation (zero manual drag).
+public enum AutoChessFormationRow: String, Codable, CaseIterable, Equatable {
+    case front
+    case mid
+    case back
+}
+
+// MARK: - Heroes, Minions & Equipment
+
+/// A pixel minion owned by a student, occupying one of their 3 minion slots.
+public struct AutoChessMinion: Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var ownerID: String
+    public var species: String
+    public var faction: AutoChessFaction
+    public var tier: Int
+    public var star: Int
+    public var enhanceLevel: Int
+
+    public init(
+        id: UUID = UUID(),
+        ownerID: String,
+        species: String,
+        faction: AutoChessFaction,
+        tier: Int,
+        star: Int = 1,
+        enhanceLevel: Int = 0
+    ) {
+        self.id = id
+        self.ownerID = ownerID
+        self.species = species
+        self.faction = faction
+        self.tier = min(3, max(1, tier))
+        self.star = min(3, max(1, star))
+        self.enhanceLevel = max(0, enhanceLevel)
+    }
+
+    /// Relative strength score for choosing the top 2 visible minions in 3-team lanes.
+    public var powerRank: Int {
+        star * 100 + tier * 20 + enhanceLevel
+    }
+}
+
+/// One student's persistent Auto-Chess hero and minion squad.
+public struct AutoChessHero: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var classID: String
+    public var appearance: PlayerAppearance?
+    public var teamIndex: Int
+    public var personalScore: Int
+    public var xp: Int
+    public var xpFraction: Double
+    public var star: Int
+    public var resonance: Int
+    public var batteries: Int
+    public var eggProgress: Double
+    public var answerCount: Int
+    public var equipped: [ItemSlot: String]
+    public var forgeLevels: [ItemSlot: Int]
+    public var minions: [AutoChessMinion]
+    public var reachedPersonalGoal: Bool
+    public var rageMark: Bool
+
+    public init(
+        id: String,
+        name: String,
+        classID: String,
+        appearance: PlayerAppearance? = nil,
+        teamIndex: Int = 0,
+        personalScore: Int = 0,
+        xp: Int = 0,
+        xpFraction: Double = 0,
+        star: Int = 1,
+        resonance: Int = 0,
+        batteries: Int = 0,
+        eggProgress: Double = 0,
+        answerCount: Int = 0,
+        equipped: [ItemSlot: String] = [:],
+        forgeLevels: [ItemSlot: Int] = [:],
+        minions: [AutoChessMinion] = [],
+        reachedPersonalGoal: Bool = false,
+        rageMark: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.classID = classID
+        self.appearance = appearance
+        self.teamIndex = max(0, teamIndex)
+        self.personalScore = max(0, personalScore)
+        self.xp = max(0, xp)
+        self.xpFraction = max(0, xpFraction)
+        self.star = min(5, max(1, star))
+        self.resonance = max(0, resonance)
+        self.batteries = min(3, max(0, batteries))
+        self.eggProgress = max(0, eggProgress)
+        self.answerCount = max(0, answerCount)
+        self.equipped = equipped
+        self.forgeLevels = forgeLevels
+        self.minions = minions
+        self.reachedPersonalGoal = reachedPersonalGoal
+        self.rageMark = rageMark
+    }
+
+    /// Minions selected for visual rendering (`limit: 2` in 3-team mode, `limit: 3` otherwise).
+    public func visibleMinions(limit: Int = 3) -> [AutoChessMinion] {
+        guard limit > 0 else { return [] }
+        if minions.count <= limit { return minions }
+        return Array(minions.sorted {
+            if $0.powerRank != $1.powerRank { return $0.powerRank > $1.powerRank }
+            return $0.id.uuidString < $1.id.uuidString
+        }.prefix(limit))
+    }
+}
+
+/// Computed combat statistics for a student's hero in battle.
+public struct AutoChessHeroCombatStats: Equatable {
+    public var maxHP: Int
+    public var attack: Int
+    public var shieldBreakPower: Int
+    public var startShield: Int
+    public var activeSetIDs: [String]
+}
+
+/// Computed combat statistics for a pixel minion in battle.
+public struct AutoChessMinionCombatStats: Equatable {
+    public var maxHP: Int
+    public var attack: Int
+    public var shieldBreakPower: Int
+}
+
+// MARK: - Blessings, Prize Wheel & Prep Queue
+
+/// Team-wide blessings awarded by the silver/gold/astral intermission prize wheel.
+public enum AutoChessTeamBlessing: String, Codable, Equatable, CaseIterable {
+    case silverAttackSpeed
+    case silverShield
+    case goldLightningChain
+    case goldAnswerSlime
+    case goldCritSplash
+    case prismaticDoubleUlt
+    case prismaticAwakenNextBattle
+
+    public var title: String {
+        switch self {
+        case .silverAttackSpeed: return "银色祝福 · 疾风攻速+15%"
+        case .silverShield: return "银色祝福 · 圣盾护体+15%"
+        case .goldLightningChain: return "金色祝福 · 攻击附带闪电链"
+        case .goldAnswerSlime: return "金色祝福 · 答对召唤跟班加速"
+        case .goldCritSplash: return "金色祝福 · 暴击溅射"
+        case .prismaticDoubleUlt: return "棱彩祝福 · 全军双发大招"
+        case .prismaticAwakenNextBattle: return "棱彩祝福 · 全体满星觉醒 1 场"
+        }
+    }
+}
+
+/// Four-tier intermission prize wheel matching the existing shop wheel tiers.
+public enum AutoChessWheelTier: Int, Codable, CaseIterable, Equatable {
+    case bronze = 0
+    case silver = 1
+    case gold = 2
+    case astral = 3
+
+    public var title: String {
+        switch self {
+        case .bronze: return "铜档"
+        case .silver: return "银档"
+        case .gold: return "金档"
+        case .astral: return "星穹档"
+        }
+    }
+}
+
+/// Specific reward rolled from the four-tier Auto-Chess prize wheel.
+public enum AutoChessWheelRewardKind: Codable, Equatable {
+    case score(Int)
+    case minion(species: String, star: Int)
+    case weaponForge(Int)
+    case batteries(Int)
+    case equipment(itemID: String)
+    case heroStarBoost
+    case teamBlessing(AutoChessTeamBlessing)
+}
+
+/// Weighted entry in a wheel tier pool.
+public struct AutoChessWheelPoolEntry: Equatable {
+    public var title: String
+    public var weight: Int
+    public var kind: AutoChessWheelRewardKind
+
+    public init(title: String, weight: Int, kind: AutoChessWheelRewardKind) {
+        self.title = title
+        self.weight = weight
+        self.kind = kind
+    }
+}
+
+/// Deterministic outcome after spinning the intermission wheel for a specific student.
+public struct AutoChessWheelResult: Codable, Equatable {
+    public var studentID: String
+    public var tier: AutoChessWheelTier
+    public var title: String
+    public var reward: AutoChessWheelRewardKind
+    public var prepEvents: [AutoChessPrepEvent]
+
+    public init(
+        studentID: String,
+        tier: AutoChessWheelTier,
+        title: String,
+        reward: AutoChessWheelRewardKind,
+        prepEvents: [AutoChessPrepEvent]
+    ) {
+        self.studentID = studentID
+        self.tier = tier
+        self.title = title
+        self.reward = reward
+        self.prepEvents = prepEvents
+    }
+}
+
+/// Queued visual presentation events played during the 5-second pre-battle waterfall.
+public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
+    public enum PrepPhase: Int, Codable, Comparable {
+        case drop = 0
+        case evolve = 1
+        case gearAndSynergy = 2
+
+        public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    public enum Kind: String, Codable, Equatable {
+        case minionDropped
+        case minionMerged
+        case minionEnhanced
+        case overflowForgeAndSynergy
+        case heroStarUp
+        case heroResonanceUp
+        case gearEquipped
+        case gearForged
+        case setActivated
+        case synergyUpgraded
+        case wheelBlessing
+        case personalGoalCrown
+    }
+
+    public var id: UUID
+    public var phase: PrepPhase
+    public var studentID: String
+    public var teamIndex: Int
+    public var kind: Kind
+    public var summary: String
+
+    public init(
+        id: UUID = UUID(),
+        phase: PrepPhase,
+        studentID: String,
+        teamIndex: Int,
+        kind: Kind,
+        summary: String
+    ) {
+        self.id = id
+        self.phase = phase
+        self.studentID = studentID
+        self.teamIndex = teamIndex
+        self.kind = kind
+        self.summary = summary
+    }
+}
+
+// MARK: - Answers & Mini-Game Reward Ingestion
+
+/// Classroom answer source during picture-book lecture or battle quiz.
+public enum AutoChessAnswerKind: Codable, Equatable {
+    case bookPraise
+    case bookHighlight
+    case quiz(stars: Int)
+
+    public var scoreValue: Int {
+        switch self {
+        case .bookPraise: return 1
+        case .bookHighlight: return 2
+        case .quiz(let stars):
+            switch min(3, max(1, stars)) {
+            case 1: return 2
+            case 2: return 3
+            default: return 5
+            }
+        }
+    }
+
+    public var xpValue: Int {
+        switch self {
+        case .bookPraise: return 1
+        case .bookHighlight: return 2
+        case .quiz(let stars): return min(3, max(1, stars))
+        }
+    }
+
+    public var batteryGain: Int {
+        switch self {
+        case .bookPraise: return 0
+        case .bookHighlight: return 1
+        case .quiz(let stars): return stars >= 2 ? 1 : 0
+        }
+    }
+}
+
+/// Unified reward events emitted by the 5 existing mini-games (and Monster Brawl).
+public enum AutoChessMiniGameReward: Codable, Equatable {
+    case memoryPair(studentID: String)
+    case raceStep(studentID: String, hitGift: Bool, finished: Bool)
+    case arenaWin(studentID: String, streak: Int)
+    case bossOrCampAnswer(studentID: String, stars: Int)
+    case bossOrCampClear(studentIDs: [String], winnerIDs: [String])
+    case brawlPlacement(ranking: [String])
+}
+
+// MARK: - Battle State & Quiz Shield Resolution
+
+/// Three battle layouts supported by Auto-Chess stages.
+public enum AutoChessBattleKind: String, Codable, Equatable {
+    case standardWave
+    case teamShowdown
+    case finalBoss
+}
+
+/// Per-hero live vitals inside an Auto-Chess battle lane.
+public struct AutoChessHeroBattleVital: Codable, Equatable {
+    public var hp: Int
+    public var maxHP: Int
+    public var shield: Int
+    public var alive: Bool
+    public var rageMark: Bool
+
+    public init(hp: Int, maxHP: Int, shield: Int, alive: Bool = true, rageMark: Bool = false) {
+        self.hp = max(0, hp)
+        self.maxHP = max(1, maxHP)
+        self.shield = max(0, shield)
+        self.alive = alive && self.hp > 0
+        self.rageMark = rageMark
+    }
+}
+
+/// One battle lane (single lane in solo/showdown/finalBoss; 2–3 lanes in team wave stages).
+public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
+    public var id: Int { laneIndex }
+    public var laneIndex: Int
+    public var teamIndices: [Int]
+    public var waveIndex: Int
+    public var totalWaves: Int
+    public var mobHP: Int
+    public var mobMaxHP: Int
+    public var bossSpecies: String
+    public var bossName: String
+    public var bossHP: Int
+    public var bossMaxHP: Int
+    public var shieldThresholds: [Double]
+    public var triggeredShields: Int
+    public var shieldActive: Bool
+    public var shieldHP: Int
+    public var shieldMaxHP: Int
+    public var heroVitals: [String: AutoChessHeroBattleVital]
+    public var minionHP: [UUID: Int]
+    public var damageByTeam: [Int: Int]
+    public var highlightScoreAwarded: Int
+    public var completed: Bool
+    public var failed: Bool
+
+    public init(
+        laneIndex: Int,
+        teamIndices: [Int],
+        waveIndex: Int,
+        totalWaves: Int,
+        mobHP: Int,
+        mobMaxHP: Int,
+        bossSpecies: String,
+        bossName: String,
+        bossHP: Int,
+        bossMaxHP: Int,
+        shieldThresholds: [Double],
+        triggeredShields: Int = 0,
+        shieldActive: Bool = false,
+        shieldHP: Int = 0,
+        shieldMaxHP: Int = 0,
+        heroVitals: [String: AutoChessHeroBattleVital],
+        minionHP: [UUID: Int],
+        damageByTeam: [Int: Int] = [:],
+        highlightScoreAwarded: Int = 0,
+        completed: Bool = false,
+        failed: Bool = false
+    ) {
+        self.laneIndex = laneIndex
+        self.teamIndices = teamIndices
+        self.waveIndex = waveIndex
+        self.totalWaves = totalWaves
+        self.mobHP = mobHP
+        self.mobMaxHP = mobMaxHP
+        self.bossSpecies = bossSpecies
+        self.bossName = bossName
+        self.bossHP = bossHP
+        self.bossMaxHP = bossMaxHP
+        self.shieldThresholds = shieldThresholds
+        self.triggeredShields = triggeredShields
+        self.shieldActive = shieldActive
+        self.shieldHP = shieldHP
+        self.shieldMaxHP = shieldMaxHP
+        self.heroVitals = heroVitals
+        self.minionHP = minionHP
+        self.damageByTeam = damageByTeam
+        self.highlightScoreAwarded = highlightScoreAwarded
+        self.completed = completed
+        self.failed = failed
+    }
+}
+
+/// Complete active battle snapshot persisted across picture-book round-trips and saves.
+public struct AutoChessBattleState: Codable, Equatable {
+    public var stage: Int
+    public var kind: AutoChessBattleKind
+    public var elapsed: Double
+    public var lanes: [AutoChessLaneBattle]
+    public var finished: Bool
+    public var winningTeamIndex: Int?
+
+    public init(
+        stage: Int,
+        kind: AutoChessBattleKind,
+        elapsed: Double = 0,
+        lanes: [AutoChessLaneBattle],
+        finished: Bool = false,
+        winningTeamIndex: Int? = nil
+    ) {
+        self.stage = stage
+        self.kind = kind
+        self.elapsed = elapsed
+        self.lanes = lanes
+        self.finished = finished
+        self.winningTeamIndex = winningTeamIndex
+    }
+}
+
+/// Summary returned after advancing a battle tick.
+public struct AutoChessBattleStepResult: Equatable {
+    public var waitingForQuizLanes: [Int]
+    public var newlyCompletedLanes: [Int]
+    public var battleFinished: Bool
+
+    public init(
+        waitingForQuizLanes: [Int] = [],
+        newlyCompletedLanes: [Int] = [],
+        battleFinished: Bool = false
+    ) {
+        self.waitingForQuizLanes = waitingForQuizLanes
+        self.newlyCompletedLanes = newlyCompletedLanes
+        self.battleFinished = battleFinished
+    }
+}
+
+/// Result of resolving an in-battle shield-break quiz question.
+public struct AutoChessQuizOutcome: Equatable {
+    public var shieldBroken: Bool
+    public var rebound: Bool
+    public var totalBurstDamage: Int
+    public var batteriesConsumed: Int
+    public var revivedStudentIDs: [String]
+    public var stunnedStudentIDs: [String]
+    public var scoreAwards: [String: Int]
+
+    public init(
+        shieldBroken: Bool,
+        rebound: Bool,
+        totalBurstDamage: Int,
+        batteriesConsumed: Int,
+        revivedStudentIDs: [String],
+        stunnedStudentIDs: [String],
+        scoreAwards: [String: Int]
+    ) {
+        self.shieldBroken = shieldBroken
+        self.rebound = rebound
+        self.totalBurstDamage = totalBurstDamage
+        self.batteriesConsumed = batteriesConsumed
+        self.revivedStudentIDs = revivedStudentIDs
+        self.stunnedStudentIDs = stunnedStudentIDs
+        self.scoreAwards = scoreAwards
+    }
+}
+
+// MARK: - Top-Level Persistent State
+
+/// Root Auto-Chess state, stored completely separate from `MeadowCampaignSave`.
+public struct AutoChessState: Codable, Equatable, Identifiable {
+    public static let currentFormatVersion = 1
+
+    public var formatVersion: Int
+    public var id: UUID
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var config: AutoChessConfig
+    public var currentStage: Int
+    public var clearedStages: Int
+    public var heroes: [AutoChessHero]
+    public var teamBonusScores: [Int: Int]
+    public var teamScoreFractions: [Int: Double]
+    public var teamSynergyCharges: [Int: Int]
+    public var teamBlessings: [Int: [AutoChessTeamBlessing]]
+    public var teamSynergyHighWater: [Int: [AutoChessFaction: AutoChessSynergyTier]]
+    public var pendingPrepQueue: [AutoChessPrepEvent]
+    public var activeBattle: AutoChessBattleState?
+    public var totalAnswersRecorded: Int
+    public var rngState: UInt64
+
+    public init(
+        formatVersion: Int = AutoChessState.currentFormatVersion,
+        id: UUID = UUID(),
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        config: AutoChessConfig,
+        currentStage: Int = 1,
+        clearedStages: Int = 0,
+        heroes: [AutoChessHero],
+        teamBonusScores: [Int: Int] = [:],
+        teamScoreFractions: [Int: Double] = [:],
+        teamSynergyCharges: [Int: Int] = [:],
+        teamBlessings: [Int: [AutoChessTeamBlessing]] = [:],
+        teamSynergyHighWater: [Int: [AutoChessFaction: AutoChessSynergyTier]] = [:],
+        pendingPrepQueue: [AutoChessPrepEvent] = [],
+        activeBattle: AutoChessBattleState? = nil,
+        totalAnswersRecorded: Int = 0,
+        rngState: UInt64 = 1
+    ) {
+        self.formatVersion = formatVersion
+        self.id = id
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.config = config
+        self.currentStage = currentStage
+        self.clearedStages = clearedStages
+        self.heroes = heroes
+        self.teamBonusScores = teamBonusScores
+        self.teamScoreFractions = teamScoreFractions
+        self.teamSynergyCharges = teamSynergyCharges
+        self.teamBlessings = teamBlessings
+        self.teamSynergyHighWater = teamSynergyHighWater
+        self.pendingPrepQueue = pendingPrepQueue
+        self.activeBattle = activeBattle
+        self.totalAnswersRecorded = totalAnswersRecorded
+        self.rngState = rngState == 0 ? 1 : rngState
+    }
+}
