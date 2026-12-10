@@ -8,15 +8,28 @@ import MeadowWorldSupport
 /// real 3D Boss pixel shields, multi-mob waves, projectile rain, spring damage numbers, and world map marches.
 struct AutoChessStageView: View {
     @ObservedObject var autoChess: AutoChessCoordinator
+    var teacherPreview: Bool = false
+    var externalConnected: Bool = false
+    /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
+    var staticWorldBackdropOverride: UIImage? = nil
 
     var body: some View {
-        AutoChessStageObservedCanvas(autoChess: autoChess, choreographer: autoChess.choreographer)
+        AutoChessStageObservedCanvas(
+            autoChess: autoChess,
+            choreographer: autoChess.choreographer,
+            teacherPreview: teacherPreview,
+            externalConnected: externalConnected,
+            staticWorldBackdropOverride: staticWorldBackdropOverride
+        )
     }
 }
 
 private struct AutoChessStageObservedCanvas: View {
     @ObservedObject var autoChess: AutoChessCoordinator
     @ObservedObject var choreographer: AutoChessBattleChoreographer
+    let teacherPreview: Bool
+    let externalConnected: Bool
+    let staticWorldBackdropOverride: UIImage?
 
     var body: some View {
         ZStack {
@@ -26,8 +39,13 @@ private struct AutoChessStageObservedCanvas: View {
                 let showWorldSandbox = autoChess.marchActive || (battle == nil && !autoChess.showSettlement)
 
                 if showWorldSandbox {
-                    AutoChessWorldMapView(autoChess: autoChess)
-                        .transition(.opacity)
+                    AutoChessWorldMapView(
+                        autoChess: autoChess,
+                        teacherPreview: teacherPreview,
+                        externalConnected: externalConnected,
+                        staticBackdropOverride: staticWorldBackdropOverride
+                    )
+                    .transition(.opacity)
                 } else {
                     combatDioramaView(engine: eng, battle: battle)
                         .transition(.opacity)
@@ -95,7 +113,13 @@ private struct AutoChessStageObservedCanvas: View {
 
             ZStack {
                 // Layer 1 & 2: 4-Layer Parallax Meadow Plates or Sky Island Terrace / Arena
-                stageBackdropLayers(theme: theme, stage: battle?.stage ?? state.currentStage, kind: kind, teamCount: teamCount)
+                stageBackdropLayers(
+                    theme: theme,
+                    stage: battle?.stage ?? state.currentStage,
+                    kind: kind,
+                    teamCount: teamCount,
+                    parallelLanes: (isTeam && kind == .standardWave) ? (battle?.lanes.count ?? 1) : 1
+                )
 
                 // Natural lane dividers for 2-team / 3-team parallel tracks (zero black rounded boxes!)
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
@@ -172,8 +196,9 @@ private struct AutoChessStageObservedCanvas: View {
                         .zIndex(860)
                 }
 
-                // Foreground Parallax Leaves (Meadow only)
-                if theme == .meadow && kind != .teamShowdown {
+                // Foreground Parallax Leaves (Meadow single-arena only — omit in 2/3-lane parallel tracks so bottom lanes stay 100% unobstructed!)
+                let isParallelTrack = isTeam && kind == .standardWave && (battle?.lanes.count ?? 1) >= 2
+                if theme == .meadow && kind != .teamShowdown && !isParallelTrack {
                     if let fg = MeadowBattlePlateProcessor.image(named: "MeadowCampWideCleanForeground", role: .foreground) {
                         Image(uiImage: fg)
                             .resizable()
@@ -212,7 +237,11 @@ private struct AutoChessStageObservedCanvas: View {
     // MARK: - Stage Backdrop & Props
 
     @ViewBuilder
-    private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int) -> some View {
+    private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int, parallelLanes: Int) -> some View {
+        // For 2-lane / 3-lane parallel tracks, zoom smoothly anchored at `.bottom` (ZERO offset!) so
+        // the sunlit clearing / marble terrace expands upward with ZERO black bottom gap!
+        let groundScale: CGFloat = parallelLanes >= 3 ? 1.78 : (parallelLanes == 2 ? 1.38 : 1.0)
+
         if kind == .teamShowdown && teamCount >= 3 {
             backdropAsset("MiniGameSceneBrawl")
         } else if kind == .teamShowdown && theme == .meadow {
@@ -220,31 +249,29 @@ private struct AutoChessStageObservedCanvas: View {
         } else if theme == .skyIsland {
             ZStack {
                 backdropAsset("SkyBattleStageWide")
-                // Grounded Sky Island rear landmarks
-                rearProp("SkyTreeGold", x: 105, y: 245, width: 112)
-                rearProp("SkyMarblePillar", x: 255, y: 240, width: 58)
-                rearProp(kind == .finalBoss ? "SkyBossSanctum" : "SkyCombatTower", x: 1110, y: 250, width: kind == .finalBoss ? 220 : 120)
-                rearProp("SkyCrystalCluster", x: 910, y: 242, width: 76)
+                    .scaleEffect(groundScale, anchor: .bottom)
+                stageGradeTint(stage: stage, kind: kind)
             }
+            .frame(width: 1280, height: 720)
+            .clipped()
         } else {
+            // Exact MeadowPartyStageView 4-layer order: FarForest -> Ground -> Midground (CleanForeground is above units at zIndex 820!)
             ZStack {
                 if let far = MeadowBattlePlateProcessor.image(named: "MeadowCampWideFarForest", role: .farForest) {
                     Image(uiImage: far).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
                 }
-                if let mid = MeadowBattlePlateProcessor.image(named: "MeadowCampWideMidground", role: .midground) {
-                    Image(uiImage: mid).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
-                }
                 if let ground = MeadowBattlePlateProcessor.image(named: "MeadowCampWideGround", role: .ground) {
                     Image(uiImage: ground).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
                 }
+                if let mid = MeadowBattlePlateProcessor.image(named: "MeadowCampWideMidground", role: .midground) {
+                    Image(uiImage: mid).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
+                }
                 // Stage color mood wash (noon / amber dusk / moonlit / molten)
                 stageGradeTint(stage: stage, kind: kind)
-                // Grounded Meadow rear landmarks
-                rearProp("CampTent", x: 118, y: 258, width: 130)
-                rearProp(kind == .finalBoss ? "NodeBossSanctum" : "NodeCombatTower", x: 1115, y: 262, width: kind == .finalBoss ? 210 : 124)
-                rearProp("MiniGameBrazier", x: 880, y: 262, width: 48)
-                rearProp("MiniGameBrazier", x: 1190, y: 274, width: 48)
             }
+            .scaleEffect(groundScale, anchor: .bottom)
+            .frame(width: 1280, height: 720)
+            .clipped()
         }
     }
 
@@ -275,23 +302,10 @@ private struct AutoChessStageObservedCanvas: View {
         tint.allowsHitTesting(false)
     }
 
-    @ViewBuilder
-    private func rearProp(_ name: String, x: CGFloat, y: CGFloat, width: CGFloat) -> some View {
-        if let img = UIImage(named: name) {
-            let ratio = img.size.height / max(1, img.size.width)
-            Image(uiImage: img)
-                .resizable()
-                .interpolation(.none)
-                .frame(width: width, height: width * ratio)
-                .position(x: x, y: y - (width * ratio) * 0.35)
-                .zIndex(Double(y - 120))
-        }
-    }
-
     // MARK: - Natural Ground Lane Dividers (Zero Black Boxes)
 
     private func naturalLaneDividers(theme: MeadowMapTheme, laneCount: Int) -> some View {
-        let dividerYs: [CGFloat] = laneCount == 2 ? [425] : [335, 520]
+        let dividerYs: [CGFloat] = laneCount == 2 ? [486] : [344, 512]
         return ZStack {
             ForEach(Array(dividerYs.enumerated()), id: \.offset) { _, dy in
                 HStack(spacing: 14) {
@@ -329,8 +343,8 @@ private struct AutoChessStageObservedCanvas: View {
                 let teamColor = AutoChessTeamTheme.color(for: teamIdx)
                 let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
                 let yPos: CGFloat = battle.lanes.count == 2
-                    ? (lane.laneIndex == 0 ? 290 : 550)
-                    : [235, 425, 610][min(2, lane.laneIndex)]
+                    ? (lane.laneIndex == 0 ? 385 : 590)
+                    : [265, 428, 598][min(2, lane.laneIndex)]
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
@@ -393,33 +407,32 @@ private struct AutoChessStageObservedCanvas: View {
                     ZStack(alignment: .top) {
                         HStack(spacing: 3) {
                             if hero.reachedPersonalGoal || isMVP {
-                                Text("👑").font(.system(size: 16 * pose.scale))
+                                Text("👑").font(.system(size: 14 * pose.scale))
                             }
                             if rage {
                                 Text("🔥蓄怒")
-                                    .font(.system(size: 10 * pose.scale, weight: .black))
+                                    .font(.system(size: 9 * pose.scale, weight: .black))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(Color.red, in: Capsule())
                             }
-                            if hero.batteries > 0 {
-                                Text("⚡×\(hero.batteries)")
-                                    .font(.system(size: 10 * pose.scale, weight: .black))
-                                    .foregroundStyle(.black)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.yellow, in: Capsule())
-                            }
                         }
-                        .offset(y: -12 * pose.scale)
+                        .offset(y: -4 * pose.scale)
 
-                        HD2DBattleHero(
-                            student: student,
-                            height: 118 * pose.scale * starScale,
-                            mirrored: pose.facing < 0,
-                            action: alive ? pose.action : .hurt,
-                            actionAt: pose.actionAt,
-                            ringColor: hero.star >= 5 ? .yellow : teamColor
-                        )
+                        ZStack(alignment: .bottom) {
+                            Ellipse()
+                                .fill(Color.black.opacity(0.36))
+                                .frame(width: 72 * pose.scale, height: 18 * pose.scale)
+                                .offset(y: -2)
+                            HD2DBattleHero(
+                                student: student,
+                                height: 118 * pose.scale * starScale,
+                                mirrored: pose.facing < 0,
+                                action: alive ? pose.action : .hurt,
+                                actionAt: pose.actionAt,
+                                ringColor: hero.star >= 5 ? .yellow : teamColor
+                            )
+                        }
                         .opacity(alive ? 1.0 : 0.45)
                         .grayscale(alive ? 0 : 0.7)
                     }
@@ -441,6 +454,11 @@ private struct AutoChessStageObservedCanvas: View {
                             Text("★\(hero.personalScore)")
                                 .font(.system(size: 10 * pose.scale, weight: .black, design: .rounded))
                                 .foregroundStyle(MiniGamePalette.goldBright)
+                            if hero.batteries > 0 {
+                                Text("⚡\(hero.batteries)")
+                                    .font(.system(size: 9 * pose.scale, weight: .black))
+                                    .foregroundStyle(.yellow)
+                            }
                             if forgeTotal > 0 {
                                 Text("+\(forgeTotal)")
                                     .font(.system(size: 9 * pose.scale, weight: .black))
@@ -498,16 +516,24 @@ private struct AutoChessStageObservedCanvas: View {
                             .frame(width: max(0, 56 * laneScale * CGFloat(max(0, mob.hp)) / CGFloat(max(1, mob.maxHP))), height: 5)
                     }
                 }
-                HD2DMonster(
-                    id: mob.species,
-                    height: h,
-                    mirrored: false,
-                    hurtAt: mob.hurtAt,
-                    attackAt: mob.attackAt,
-                    deadAt: mob.deadAt,
-                    enteredAt: mob.enteredAt,
-                    dead: mob.dead
-                )
+                ZStack(alignment: .bottom) {
+                    if !mob.dead {
+                        Ellipse()
+                            .fill(Color.black.opacity(0.32))
+                            .frame(width: h * 0.72, height: h * 0.20)
+                            .offset(y: -2)
+                    }
+                    HD2DMonster(
+                        id: mob.species,
+                        height: h,
+                        mirrored: false,
+                        hurtAt: mob.hurtAt,
+                        attackAt: mob.attackAt,
+                        deadAt: mob.deadAt,
+                        enteredAt: mob.enteredAt,
+                        dead: mob.dead
+                    )
+                }
             }
             .position(x: mob.x, y: mob.y - h * 0.38)
             .zIndex(Double(mob.y))
@@ -518,11 +544,11 @@ private struct AutoChessStageObservedCanvas: View {
             if lane.mobHP <= 0 || battle.kind == .teamShowdown {
                 let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 970, y: 515)
                 let bossH: CGFloat = {
-                    if battle.kind == .finalBoss { return 390 }
+                    if battle.kind == .finalBoss { return 360 }
                     if battle.kind == .teamShowdown { return 185 }
                     if battle.lanes.count >= 3 { return 145 }
-                    if battle.lanes.count == 2 { return 195 }
-                    return 280
+                    if battle.lanes.count == 2 { return 185 }
+                    return 275
                 }()
                 let shieldTheme = AutoChessBossShieldTheme.forSpecies(lane.bossSpecies)
                 let shieldPhase = choreographer.shieldPhases[lane.laneIndex] ?? (lane.shieldActive ? .idle(now) : .none)
@@ -540,8 +566,20 @@ private struct AutoChessStageObservedCanvas: View {
                     .zIndex(Double(bPos.y - 2))
                 }
 
-                // Boss body & overhead bar
-                VStack(spacing: 4) {
+                // Boss body & overhead bar (shield prompt cleanly stacked ABOVE HP bar — zero overlap!)
+                VStack(spacing: 5) {
+                    if lane.shieldActive && !lane.completed {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bolt.shield.fill")
+                            Text("⚡ 答题破盾")
+                        }
+                        .font(.system(size: battle.lanes.count >= 3 ? 12 : 16, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .background(Color.purple.opacity(0.92), in: Capsule())
+                        .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.8))
+                        .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
+                    }
                     if lane.completed {
                         Label("已击穿！", systemImage: "checkmark.seal.fill")
                             .font(.system(size: 20, weight: .black, design: .rounded))
@@ -551,18 +589,26 @@ private struct AutoChessStageObservedCanvas: View {
                     } else {
                         bossVitalsBadge(lane: lane, compact: battle.lanes.count >= 2)
                     }
-                    HD2DMonster(
-                        id: lane.bossSpecies,
-                        height: bossH,
-                        mirrored: false,
-                        hurtAt: choreographer.bossHurtAt[lane.laneIndex],
-                        castAt: choreographer.bossCastAt[lane.laneIndex],
-                        deadAt: choreographer.bossCompletedAt[lane.laneIndex],
-                        enteredAt: choreographer.bossEnteredAt[lane.laneIndex],
-                        dead: lane.completed
-                    )
+                    ZStack(alignment: .bottom) {
+                        if !lane.completed {
+                            Ellipse()
+                                .fill(Color.black.opacity(0.42))
+                                .frame(width: bossH * 0.78, height: bossH * 0.16)
+                                .offset(y: -6)
+                        }
+                        HD2DMonster(
+                            id: lane.bossSpecies,
+                            height: bossH,
+                            mirrored: false,
+                            hurtAt: choreographer.bossHurtAt[lane.laneIndex],
+                            castAt: choreographer.bossCastAt[lane.laneIndex],
+                            deadAt: choreographer.bossCompletedAt[lane.laneIndex],
+                            enteredAt: choreographer.bossEnteredAt[lane.laneIndex],
+                            dead: lane.completed
+                        )
+                    }
                 }
-                .position(x: bPos.x, y: bPos.y - bossH * 0.44)
+                .position(x: bPos.x, y: bPos.y - bossH * 0.48)
                 .zIndex(Double(bPos.y))
 
                 // Front half of 3D shield
@@ -575,21 +621,6 @@ private struct AutoChessStageObservedCanvas: View {
                         layer: .front
                     )
                     .zIndex(Double(bPos.y + 2))
-                }
-
-                // Compact pulsing shield prompt badge
-                if lane.shieldActive && !lane.completed {
-                    HStack(spacing: 6) {
-                        Image(systemName: "bolt.shield.fill")
-                        Text("⚡ 答题破盾")
-                    }
-                    .font(.system(size: battle.lanes.count >= 3 ? 13 : 17, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(Color.purple.opacity(0.92), in: Capsule())
-                    .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.8))
-                    .position(x: bPos.x, y: max(96, bPos.y - bossH * 0.96))
-                    .zIndex(Double(bPos.y + 10))
                 }
             }
         }

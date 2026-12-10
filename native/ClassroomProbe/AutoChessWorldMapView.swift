@@ -1,9 +1,11 @@
 import SwiftUI
 import UIKit
+import MetalKit
+import SpriteKit
 import ClassroomGameCore
 import MeadowWorldSupport
 
-// MARK: - Auto-Chess Campaign Topology
+// MARK: - Auto-Chess Campaign Topology (Drives Real Metal + SpriteKit MeadowLoader)
 
 struct AutoChessWorldNode: Identifiable, Equatable {
     enum Role: Equatable {
@@ -20,23 +22,35 @@ struct AutoChessWorldNode: Identifiable, Equatable {
     let role: Role
     let title: String
     let asset: String
+    /// Road junction point in 1280×720 map coordinates (landmark building sits at `y - 26`, matching RandomMap.swift).
     let position: CGPoint
     let width: CGFloat
 }
 
 struct AutoChessWorldRoad: Identifiable, Equatable {
     let id: String
-    let from: CGPoint
-    let to: CGPoint
-    let hasBridge: Bool
+    let fromID: Int
+    let toID: Int
+    let fromStage: Int
+    let toStage: Int
+    let lane: Int
+    let points: [CGPoint]
 }
 
-struct AutoChessWorldTopology {
+struct AutoChessWorldTopology: Equatable {
     let theme: MeadowMapTheme
     let nodes: [AutoChessWorldNode]
     let roads: [AutoChessWorldRoad]
     let totalStages: Int
     let teamCount: Int
+
+    var signature: String {
+        "\(theme.rawValue):\(totalStages):\(teamCount)"
+    }
+
+    var nodeStageMap: [Int: Int] {
+        Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.stage) })
+    }
 
     static func build(config: AutoChessConfig) -> AutoChessWorldTopology {
         let theme = config.resolvedMapTheme
@@ -46,27 +60,29 @@ struct AutoChessWorldTopology {
         var nodes: [AutoChessWorldNode] = []
         var roads: [AutoChessWorldRoad] = []
 
-        func nodeAsset(role: AutoChessWorldNode.Role) -> String {
+        func assetSpec(role: AutoChessWorldNode.Role, step: Int) -> (asset: String, width: CGFloat) {
             switch (theme, role) {
-            case (.meadow, .camp): return "CampTent"
-            case (.meadow, .combat): return "NodeCombatOutpost"
-            case (.meadow, .elite): return "NodeCombatTower"
-            case (.meadow, .showdown): return "NodeBossAltar"
-            case (.meadow, .finalBoss): return "NodeBossSanctum"
-            case (.skyIsland, .camp): return "SkyCampDock"
-            case (.skyIsland, .combat): return "SkyCombatTower"
-            case (.skyIsland, .elite): return "SkyCombatBastion"
-            case (.skyIsland, .showdown): return "SkyBossAltar"
-            case (.skyIsland, .finalBoss): return "SkyBossSanctum"
+            case (.meadow, .camp): return ("CampTent", 105)
+            case (.meadow, .combat):
+                return step % 2 == 0 ? ("NodeCombatDen", 92) : ("NodeCombatOutpost", 90)
+            case (.meadow, .elite): return ("NodeCombatTower", 90)
+            case (.meadow, .showdown): return ("NodeBossAltar", 102)
+            case (.meadow, .finalBoss): return ("NodeBossSanctum", 104)
+            case (.skyIsland, .camp): return ("SkyCampDock", 116)
+            case (.skyIsland, .combat):
+                return step % 2 == 0 ? ("SkyCombatBastion", 100) : ("SkyCombatTower", 56)
+            case (.skyIsland, .elite): return ("SkyCombatBastion", 104)
+            case (.skyIsland, .showdown): return ("SkyBossAltar", 114)
+            case (.skyIsland, .finalBoss): return ("SkyBossSanctum", 122)
             }
         }
 
         func nodeTitle(stage: Int, role: AutoChessWorldNode.Role) -> String {
             switch (theme, role) {
             case (.meadow, .camp): return "林间大营"
-            case (.meadow, .combat): return "第\(stage)关 · 哨站"
-            case (.meadow, .elite): return "第\(stage)关 · 石塔"
-            case (.meadow, .showdown): return "第\(stage)关 · 竞技坛"
+            case (.meadow, .combat): return "第\(stage)关 · 林间哨站"
+            case (.meadow, .elite): return "第\(stage)关 · 精英石塔"
+            case (.meadow, .showdown): return "第\(stage)关 · 竞技祭坛"
             case (.meadow, .finalBoss): return "第\(stage)关 · 圣殿决战"
             case (.skyIsland, .camp): return "浮空营地"
             case (.skyIsland, .combat): return "第\(stage)关 · 云端哨塔"
@@ -76,80 +92,122 @@ struct AutoChessWorldTopology {
             }
         }
 
+        func sampledCurve(from a: CGPoint, to b: CGPoint, bend: CGFloat) -> [CGPoint] {
+            let mid = CGPoint(x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len = max(1, hypot(dx, dy))
+            let nx = -dy / len, ny = dx / len
+            let ctrl = CGPoint(x: mid.x + nx * bend, y: mid.y + ny * bend)
+            let steps = max(8, Int(len / 18))
+            return (0...steps).map { i in
+                let t = CGFloat(i) / CGFloat(steps)
+                let omt = 1 - t
+                let x = omt * omt * a.x + 2 * omt * t * ctrl.x + t * t * b.x
+                let y = omt * omt * a.y + 2 * omt * t * ctrl.y + t * t * b.y
+                return CGPoint(x: x, y: y)
+            }
+        }
+
         if teams == 1 {
-            // Solo S-curve golden path across 1280×720 world
+            // Solo scenic S-curve campaign across 1280×720 world, clear of top HUD & northern mountain rim
             let count = stages + 1
-            var prevPoint: CGPoint?
+            var prev: AutoChessWorldNode?
             for idx in 0..<count {
                 let t = CGFloat(idx) / CGFloat(max(1, count - 1))
-                let x = 135 + t * 980
-                let wave = sin(t * .pi * 2.15) * 145
-                let y = 390 + wave
+                let x = 148 + t * 984
+                let wave = sin(t * .pi * 2.05 - 0.15) * 140
+                let y = 408 + wave
                 let role: AutoChessWorldNode.Role = idx == 0 ? .camp : (idx == count - 1 ? .finalBoss : (idx % 3 == 0 ? .elite : .combat))
-                let pt = CGPoint(x: x, y: y)
-                nodes.append(AutoChessWorldNode(
-                    id: idx,
+                let spec = assetSpec(role: role, step: idx)
+                let node = AutoChessWorldNode(
+                    id: idx + 1,
                     stage: idx,
                     lane: 0,
                     role: role,
                     title: nodeTitle(stage: idx, role: role),
-                    asset: nodeAsset(role: role),
-                    position: pt,
-                    width: role == .finalBoss ? 154 : (role == .camp ? 130 : 108)
-                ))
-                if let prev = prevPoint {
-                    let bridge = idx == count / 2 || (theme == .skyIsland && idx % 2 == 1)
-                    roads.append(AutoChessWorldRoad(id: "0-\(idx)", from: prev, to: pt, hasBridge: bridge))
+                    asset: spec.asset,
+                    position: CGPoint(x: x, y: y),
+                    width: spec.width
+                )
+                nodes.append(node)
+                if let p = prev {
+                    let bend: CGFloat = idx % 2 == 0 ? 18 : -18
+                    roads.append(AutoChessWorldRoad(
+                        id: "0-\(idx)",
+                        fromID: p.id,
+                        toID: node.id,
+                        fromStage: p.stage,
+                        toStage: node.stage,
+                        lane: 0,
+                        points: sampledCurve(from: p.position, to: node.position, bend: bend)
+                    ))
                 }
-                prevPoint = pt
+                prev = node
             }
         } else {
-            // 2 or 3 parallel converging paths meeting at the Final Boss Sanctum on the right!
-            let laneYs: [CGFloat] = teams == 2 ? [255, 515] : [205, 395, 585]
-            let finalPt = CGPoint(x: 1120, y: 395)
-            let finalRole: AutoChessWorldNode.Role = .finalBoss
-            let finalID = 900
-            nodes.append(AutoChessWorldNode(
-                id: finalID,
+            // 2 or 3 parallel paths converging onto the Final Boss Sanctum on the right
+            let laneYs: [CGFloat] = teams == 2 ? [272, 528] : [224, 412, 588]
+            let finalPt = CGPoint(x: 1126, y: 408)
+            let finalSpec = assetSpec(role: .finalBoss, step: stages)
+            let finalNode = AutoChessWorldNode(
+                id: 900,
                 stage: stages,
                 lane: 0,
-                role: finalRole,
-                title: nodeTitle(stage: stages, role: finalRole),
-                asset: nodeAsset(role: finalRole),
+                role: .finalBoss,
+                title: nodeTitle(stage: stages, role: .finalBoss),
+                asset: finalSpec.asset,
                 position: finalPt,
-                width: 164
-            ))
+                width: finalSpec.width
+            )
 
             let midShowdownStage = max(2, stages / 2)
             for lane in 0..<teams {
-                var prevPt: CGPoint?
+                var prev: AutoChessWorldNode?
                 for step in 0..<stages {
                     let frac = CGFloat(step) / CGFloat(max(1, stages))
-                    let x = 125 + frac * 940
-                    let y = laneYs[lane] + sin(frac * .pi * 2.0 + CGFloat(lane)) * 22
+                    let x = 138 + frac * 918
+                    let sway = sin(frac * .pi * 2.0 + CGFloat(lane) * 1.1) * (teams == 2 ? 24 : 14)
+                    let y = laneYs[lane] + sway
                     let role: AutoChessWorldNode.Role = step == 0 ? .camp : (step == midShowdownStage ? .showdown : (step % 2 == 0 ? .elite : .combat))
-                    let pt = CGPoint(x: x, y: y)
-                    let id = lane * 100 + step
-                    nodes.append(AutoChessWorldNode(
-                        id: id,
+                    let spec = assetSpec(role: role, step: step + lane)
+                    let node = AutoChessWorldNode(
+                        id: (lane + 1) * 100 + step,
                         stage: step,
                         lane: lane,
                         role: role,
                         title: nodeTitle(stage: step, role: role),
-                        asset: nodeAsset(role: role),
-                        position: pt,
-                        width: role == .camp ? 116 : 92
-                    ))
-                    if let prev = prevPt {
-                        let bridge = (step == stages / 2) || (theme == .skyIsland && step % 2 == 1)
-                        roads.append(AutoChessWorldRoad(id: "\(lane)-\(step)", from: prev, to: pt, hasBridge: bridge))
+                        asset: spec.asset,
+                        position: CGPoint(x: x, y: y),
+                        width: spec.width * (teams == 3 && role != .camp ? 0.90 : 1.0)
+                    )
+                    nodes.append(node)
+                    if let p = prev {
+                        let bend: CGFloat = (step + lane) % 2 == 0 ? 14 : -14
+                        roads.append(AutoChessWorldRoad(
+                            id: "\(lane)-\(step)",
+                            fromID: p.id,
+                            toID: node.id,
+                            fromStage: p.stage,
+                            toStage: node.stage,
+                            lane: lane,
+                            points: sampledCurve(from: p.position, to: node.position, bend: bend)
+                        ))
                     }
-                    prevPt = pt
+                    prev = node
                 }
-                if let last = prevPt {
-                    roads.append(AutoChessWorldRoad(id: "\(lane)-final", from: last, to: finalPt, hasBridge: true))
+                if let last = prev {
+                    roads.append(AutoChessWorldRoad(
+                        id: "\(lane)-final",
+                        fromID: last.id,
+                        toID: finalNode.id,
+                        fromStage: last.stage,
+                        toStage: finalNode.stage,
+                        lane: lane,
+                        points: sampledCurve(from: last.position, to: finalNode.position, bend: lane == 0 ? -18 : 18)
+                    ))
                 }
             }
+            nodes.append(finalNode)
         }
 
         return AutoChessWorldTopology(
@@ -161,6 +219,64 @@ struct AutoChessWorldTopology {
         )
     }
 
+    /// Converts topology into a genuine `SceneDefinition` fed directly to `MeadowLoader`,
+    /// `MeadowRoadMask`, `LivingWorld`, and `MeadowShadowRenderer` (real Metal PCF shadows,
+    /// river/lake or floating sky archipelago, bridges, waterfalls, dense forests, ambient wildlife).
+    func makeSceneDefinition() -> SceneDefinition {
+        let baseSeed: UInt64 = theme == .skyIsland ? 739141 : 482917
+        let seed = baseSeed ^ (UInt64(totalStages) &* 2654435761) ^ (UInt64(teamCount) &* 40503)
+
+        let props: [SceneDefinition.Prop] = nodes.map { node in
+            SceneDefinition.Prop(
+                asset: node.asset,
+                x: node.position.x,
+                y: node.position.y - 26,
+                width: node.width,
+                mirror: false,
+                wind: 0,
+                nodeID: node.id
+            )
+        }
+
+        let sceneRoads: [SceneDefinition.Road] = roads.map { road in
+            SceneDefinition.Road(
+                from: road.fromID,
+                to: road.toID,
+                width: teamCount >= 3 ? 20 : 24,
+                points: road.points.map { MapPoint(x: $0.x, y: $0.y) },
+                sampled: true
+            )
+        }
+
+        let discoveries: [SceneDefinition.Discovery] = nodes
+            .filter { $0.role != .camp }
+            .map { node in
+                let kind: String = (node.role == .finalBoss || node.role == .showdown) ? "boss" : "combat"
+                return SceneDefinition.Discovery(
+                    x: node.position.x,
+                    y: node.position.y,
+                    title: node.title,
+                    kind: kind,
+                    nodeID: node.id
+                )
+            }
+
+        let startNode = nodes.first(where: { $0.role == .camp }) ?? nodes.first
+        let spawn = startNode.map { MapPoint(x: $0.position.x, y: $0.position.y) } ?? MapPoint(x: 160, y: 400)
+
+        return SceneDefinition(
+            seed: seed,
+            props: props,
+            roads: sceneRoads,
+            discoveries: discoveries,
+            textureBudgetMiB: 166.14,
+            spawn: spawn,
+            startNodeID: startNode?.id,
+            mapHeight: 720,
+            theme: theme
+        )
+    }
+
     func position(stage: Int, lane: Int) -> CGPoint {
         if stage >= totalStages, let finalNode = nodes.first(where: { $0.role == .finalBoss }) {
             return finalNode.position
@@ -168,7 +284,7 @@ struct AutoChessWorldTopology {
         if let hit = nodes.first(where: { $0.stage == stage && $0.lane == lane }) {
             return hit.position
         }
-        return nodes.first(where: { $0.stage == stage })?.position ?? CGPoint(x: 640, y: 390)
+        return nodes.first(where: { $0.stage == stage })?.position ?? CGPoint(x: 640, y: 400)
     }
 
     func node(forStage stage: Int, lane: Int = 0) -> AutoChessWorldNode? {
@@ -178,184 +294,456 @@ struct AutoChessWorldTopology {
         return nodes.first(where: { $0.stage == stage && $0.lane == lane })
             ?? nodes.first(where: { $0.stage == stage })
     }
+
+    /// Samples the exact road polyline between `fromStage` and `toStage` on `lane` so heroes walk along
+    /// the real dirt/marble roads and across real bridges instead of cutting straight across grass or rivers.
+    func sampleRoadPoint(fromStage: Int, toStage: Int, lane: Int, progress: CGFloat) -> CGPoint {
+        let clamped = max(0, min(1, progress))
+        if let road = roads.first(where: { $0.lane == lane && $0.fromStage == fromStage && $0.toStage == toStage })
+            ?? roads.first(where: { $0.fromStage == fromStage && $0.toStage == toStage }) {
+            return Self.interpolate(polyline: road.points, t: clamped)
+        }
+        // Fallback when jumping multiple stages: chain consecutive road segments along the lane
+        if fromStage < toStage {
+            var chain: [CGPoint] = []
+            for s in fromStage..<toStage {
+                if let seg = roads.first(where: { $0.lane == lane && $0.fromStage == s && $0.toStage == s + 1 })
+                    ?? roads.first(where: { $0.fromStage == s && $0.toStage == s + 1 }) {
+                    if chain.isEmpty { chain.append(contentsOf: seg.points) }
+                    else { chain.append(contentsOf: seg.points.dropFirst()) }
+                }
+            }
+            if chain.count >= 2 {
+                return Self.interpolate(polyline: chain, t: clamped)
+            }
+        }
+        let a = position(stage: fromStage, lane: lane)
+        let b = position(stage: toStage, lane: lane)
+        return CGPoint(x: a.x + (b.x - a.x) * clamped, y: a.y + (b.y - a.y) * clamped)
+    }
+
+    private static func interpolate(polyline: [CGPoint], t: CGFloat) -> CGPoint {
+        guard polyline.count >= 2 else { return polyline.first ?? CGPoint(x: 640, y: 400) }
+        var lengths: [CGFloat] = [0]
+        var total: CGFloat = 0
+        for i in 1..<polyline.count {
+            total += hypot(polyline[i].x - polyline[i - 1].x, polyline[i].y - polyline[i - 1].y)
+            lengths.append(total)
+        }
+        guard total > 0.01 else { return polyline[0] }
+        let target = t * total
+        for i in 1..<lengths.count where lengths[i] >= target {
+            let segLen = max(0.001, lengths[i] - lengths[i - 1])
+            let f = (target - lengths[i - 1]) / segLen
+            let p0 = polyline[i - 1], p1 = polyline[i]
+            return CGPoint(x: p0.x + (p1.x - p0.x) * f, y: p0.y + (p1.y - p0.y) * f)
+        }
+        return polyline.last!
+    }
 }
 
-// MARK: - Baked World Sandbox Backdrop (Zero-Stutter NSCache)
+// MARK: - Real Metal + SpriteKit World Map Controller (Single Shared GPU Instance)
 
-private enum AutoChessWorldBackdropCache {
-    private static let cache = NSCache<NSString, UIImage>()
+@MainActor
+final class AutoChessWorldMapController: UIViewController {
+    private var groundView: MTKView?
+    private var renderer: MeadowShadowRenderer?
+    private var scene: GameScene?
+    private var loadedSignature = ""
+    private var loadingSignature = ""
+    private var loadGeneration = 0
+    private var pendingProgress: (cleared: Int, current: Int, nodeStages: [Int: Int]) = (0, 1, [:])
+    private var isMapPaused = false
 
-    static func image(topology: AutoChessWorldTopology) -> UIImage {
-        let key = "ac-map:\(topology.theme.rawValue):\(topology.totalStages):\(topology.teamCount)" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
+    private let loadingBackdrop = UIView()
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+    private let loadingLabel = UILabel()
 
-        let size = CGSize(width: 1280, height: 720)
-        let rendered = UIGraphicsImageRenderer(size: size).image { ctx in
-            let cg = ctx.cgContext
-            switch topology.theme {
-            case .meadow:
-                drawMeadowBackdrop(cg: cg, size: size, topology: topology)
-            case .skyIsland:
-                drawSkyIslandBackdrop(cg: cg, size: size, topology: topology)
+    var isReady: Bool { renderer != nil && scene != nil && loadingBackdrop.isHidden }
+
+    override func loadView() {
+        let root = UIView(frame: CGRect(origin: .zero, size: CGSize(width: 1280, height: 720)))
+        root.backgroundColor = UIColor(red: 0.16, green: 0.25, blue: 0.14, alpha: 1)
+        root.clipsToBounds = true
+        root.isUserInteractionEnabled = false
+        view = root
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        if let device = MTLCreateSystemDefaultDevice() {
+            let mtk = MTKView(frame: view.bounds, device: device)
+            mtk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            mtk.colorPixelFormat = .bgra8Unorm
+            mtk.framebufferOnly = false
+            mtk.enableSetNeedsDisplay = false
+            mtk.isPaused = true
+            mtk.contentScaleFactor = 1
+            mtk.drawableSize = CGSize(width: 1280, height: 720)
+            mtk.isUserInteractionEnabled = false
+            view.addSubview(mtk)
+            groundView = mtk
+        }
+
+        loadingBackdrop.frame = view.bounds
+        loadingBackdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        loadingBackdrop.backgroundColor = UIColor(red: 0.15, green: 0.23, blue: 0.14, alpha: 1)
+        view.addSubview(loadingBackdrop)
+
+        loadingIndicator.color = .white
+        loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+        loadingLabel.font = .systemFont(ofSize: 16, weight: .bold)
+        loadingLabel.textColor = UIColor(white: 0.96, alpha: 0.92)
+        loadingLabel.text = "正在生成 HD-2D 战役大地图…"
+        loadingLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(arrangedSubviews: [loadingIndicator, loadingLabel])
+        stack.axis = .horizontal
+        stack.spacing = 10
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        loadingBackdrop.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: loadingBackdrop.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: loadingBackdrop.centerYAnchor)
+        ])
+        loadingIndicator.startAnimating()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let canvas = CGSize(width: 1280, height: 720)
+        if let mtk = groundView {
+            mtk.frame = view.bounds
+            mtk.contentScaleFactor = 1
+            if mtk.drawableSize != canvas { mtk.drawableSize = canvas }
+        }
+        if let scene, scene.size != canvas {
+            scene.resizeMapViewport(to: canvas, referenceSize: canvas)
+        }
+    }
+
+    func configure(topology: AutoChessWorldTopology, clearedStages: Int, currentStage: Int) {
+        loadViewIfNeeded()
+        pendingProgress = (clearedStages, currentStage, topology.nodeStageMap)
+
+        let bgColor = topology.theme == .skyIsland
+            ? UIColor(red: 0.44, green: 0.74, blue: 0.96, alpha: 1)
+            : UIColor(red: 0.16, green: 0.25, blue: 0.14, alpha: 1)
+        view.backgroundColor = bgColor
+        loadingBackdrop.backgroundColor = bgColor
+
+        let sig = topology.signature
+        if loadedSignature == sig, let scene {
+            scene.syncAutoChessProgress(clearedStages: clearedStages, currentStage: currentStage, nodeStages: topology.nodeStageMap)
+            return
+        }
+        guard loadingSignature != sig else { return }
+
+        loadingSignature = sig
+        loadGeneration += 1
+        let gen = loadGeneration
+        let definition = topology.makeSceneDefinition()
+
+        groundView?.isPaused = true
+        loadingBackdrop.isHidden = false
+        loadingBackdrop.alpha = 1
+        loadingIndicator.startAnimating()
+        loadingLabel.text = topology.theme == .skyIsland ? "正在生成天空岛战役群岛…" : "正在生成林地战役大地图…"
+
+        MeadowLoader.load(
+            device: groundView?.device,
+            definition: definition,
+            diagnosticSize: nil,
+            progress: { [weak self] _, text in
+                guard let self, self.loadGeneration == gen else { return }
+                self.loadingLabel.text = text
+            }
+        ) { [weak self] result in
+            guard let self, self.loadGeneration == gen else { return }
+            switch result {
+            case .success(let prepared):
+                let newScene = GameScene(size: CGSize(width: 1280, height: 720))
+                newScene.autoChessSandboxMode = true
+                newScene.prepare(prepared, progress: { _ in }) { [weak self] in
+                    guard let self, self.loadGeneration == gen else { return }
+                    guard let mtk = self.groundView, let preparedRenderer = prepared.renderer else { return }
+                    newScene.activateForMetalRenderer()
+                    newScene.syncAutoChessProgress(
+                        clearedStages: self.pendingProgress.cleared,
+                        currentStage: self.pendingProgress.current,
+                        nodeStages: self.pendingProgress.nodeStages
+                    )
+                    preparedRenderer.onFirstFrameCompleted = { [weak self] in
+                        guard let self, self.loadGeneration == gen else { return }
+                        self.loadingIndicator.stopAnimating()
+                        UIView.animate(withDuration: 0.22) {
+                            self.loadingBackdrop.alpha = 0
+                        } completion: { _ in
+                            self.loadingBackdrop.isHidden = true
+                        }
+                    }
+                    self.scene = newScene
+                    self.renderer = preparedRenderer
+                    self.loadedSignature = sig
+                    preparedRenderer.start(in: mtk, scene: newScene)
+                    mtk.isPaused = self.isMapPaused
+                }
+            case .failure(let error):
+                self.loadingLabel.text = "地图加载失败：\(error.localizedDescription)"
             }
         }
-        cache.setObject(rendered, forKey: key)
-        return rendered
     }
 
-    private static func drawMeadowBackdrop(cg: CGContext, size: CGSize, topology: AutoChessWorldTopology) {
-        if let ground = UIImage(named: "MeadowGround") {
-            ground.draw(in: CGRect(origin: .zero, size: size))
-        } else {
-            UIColor(red: 0.36, green: 0.56, blue: 0.30, alpha: 1).setFill()
-            cg.fill(CGRect(origin: .zero, size: size))
+    func setPaused(_ paused: Bool) {
+        isMapPaused = paused
+        guard loadedSignature != "" else { return }
+        groundView?.isPaused = paused
+    }
+
+    func reset() {
+        loadGeneration += 1
+        groundView?.isPaused = true
+        groundView?.delegate = nil
+        renderer = nil
+        scene = nil
+        loadedSignature = ""
+        loadingSignature = ""
+        loadingBackdrop.isHidden = false
+        loadingBackdrop.alpha = 1
+    }
+
+    /// Renders a single real GPU Metal + SpriteKit frame offscreen (1280×720) for silent visual verification.
+    static func renderOffscreenSnapshot(
+        topology: AutoChessWorldTopology,
+        clearedStages: Int = 0,
+        currentStage: Int = 1,
+        completion: @escaping (UIImage?) -> Void
+    ) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else {
+            completion(nil)
+            return
         }
+        let definition = topology.makeSceneDefinition()
+        MeadowLoader.load(
+            device: device,
+            definition: definition,
+            diagnosticSize: nil,
+            progress: { _, _ in }
+        ) { result in
+            guard case .success(let prepared) = result, let renderer = prepared.renderer else {
+                completion(nil)
+                return
+            }
+            let size = CGSize(width: 1280, height: 720)
+            let scene = GameScene(size: size)
+            scene.autoChessSandboxMode = true
+            scene.prepare(prepared, progress: { _ in }) {
+                scene.activateForMetalRenderer()
+                scene.syncAutoChessProgress(
+                    clearedStages: clearedStages,
+                    currentStage: currentStage,
+                    nodeStages: topology.nodeStageMap
+                )
+                let foreground = SKRenderer(device: device)
+                foreground.scene = scene
+                foreground.update(atTime: CACurrentMediaTime())
+                // Advance one beat so ambient water/lighting & initial SpriteKit layout settle
+                foreground.update(atTime: CACurrentMediaTime() + 0.05)
 
-        // Gentle river cutting vertically near center so stone/wood bridges feel natural
-        let riverPath = UIBezierPath()
-        riverPath.move(to: CGPoint(x: 635, y: -20))
-        riverPath.addCurve(to: CGPoint(x: 655, y: 740), controlPoint1: CGPoint(x: 575, y: 240), controlPoint2: CGPoint(x: 710, y: 480))
-        UIColor(red: 0.22, green: 0.54, blue: 0.72, alpha: 0.88).setStroke()
-        riverPath.lineWidth = 44
-        riverPath.lineCapStyle = .round
-        riverPath.stroke()
-        UIColor(red: 0.42, green: 0.76, blue: 0.88, alpha: 0.55).setStroke()
-        riverPath.lineWidth = 22
-        riverPath.stroke()
+                guard let frame = scene.metalFrame(viewSize: size) else {
+                    completion(nil)
+                    return
+                }
+                let width = 1280, height = 720
+                let texDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+                texDesc.storageMode = .shared
+                texDesc.usage = [.renderTarget, .shaderRead]
+                guard let targetTex = device.makeTexture(descriptor: texDesc),
+                      let cmd = queue.makeCommandBuffer() else {
+                    completion(nil)
+                    return
+                }
+                let pass = MTLRenderPassDescriptor()
+                pass.colorAttachments[0].texture = targetTex
+                pass.colorAttachments[0].loadAction = .clear
+                pass.colorAttachments[0].storeAction = .store
 
-        // Stone/dirt campaign trails
-        for road in topology.roads {
-            let p = UIBezierPath()
-            p.move(to: road.from)
-            p.addLine(to: road.to)
-            UIColor(red: 0.45, green: 0.36, blue: 0.24, alpha: 0.52).setStroke()
-            p.lineWidth = 26
-            p.lineCapStyle = .round
-            p.stroke()
-            UIColor(red: 0.78, green: 0.67, blue: 0.48, alpha: 0.88).setStroke()
-            p.lineWidth = 14
-            p.stroke()
+                do {
+                    try renderer.encodeComposite(command: cmd, target: pass, frame: frame, foreground: foreground, forceBackground: true)
+                    cmd.commit()
+                    cmd.waitUntilCompleted()
 
-            if road.hasBridge, let bridge = UIImage(named: "MapBridgeHoriz") {
-                let mid = CGPoint(x: (road.from.x + road.to.x) / 2, y: (road.from.y + road.to.y) / 2)
-                bridge.draw(in: CGRect(x: mid.x - 42, y: mid.y - 26, width: 84, height: 52))
+                    let bytesPerRow = width * 4
+                    var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
+                    targetTex.getBytes(&bytes, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+                    let data = Data(bytes)
+                    guard let provider = CGDataProvider(data: data as CFData),
+                          let cg = CGImage(
+                              width: width,
+                              height: height,
+                              bitsPerComponent: 8,
+                              bitsPerPixel: 32,
+                              bytesPerRow: bytesPerRow,
+                              space: CGColorSpaceCreateDeviceRGB(),
+                              bitmapInfo: CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)),
+                              provider: provider,
+                              decode: nil,
+                              shouldInterpolate: true,
+                              intent: .defaultIntent
+                          ) else {
+                        completion(nil)
+                        return
+                    }
+                    completion(UIImage(cgImage: cg))
+                } catch {
+                    completion(nil)
+                }
             }
         }
+    }
+}
 
-        // Scatter real meadow trees & flowers away from node footprints
-        let decorPoints: [(String, CGPoint, CGFloat)] = [
-            ("OakA", CGPoint(x: 85, y: 120), 96),
-            ("MapTreeBirch", CGPoint(x: 280, y: 112), 82),
-            ("MapTreeWillow", CGPoint(x: 520, y: 120), 92),
-            ("OakA", CGPoint(x: 920, y: 115), 96),
-            ("MapTreeBirch", CGPoint(x: 1180, y: 125), 86),
-            ("MapTreeWillow", CGPoint(x: 190, y: 655), 88),
-            ("OakA", CGPoint(x: 820, y: 660), 94),
-            ("MapWildflowerBed", CGPoint(x: 420, y: 645), 62),
-            ("MapWildflowerBed", CGPoint(x: 1030, y: 640), 62)
-        ]
-        for (name, pt, w) in decorPoints {
-            drawCenteredSprite(name: name, at: pt, width: w)
-        }
+// MARK: - Dual-Window Safe Metal Map Host & GPU Live Mirror
+
+private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
+    let controller: AutoChessWorldMapController
+    let topology: AutoChessWorldTopology
+    let clearedStages: Int
+    let currentStage: Int
+
+    func makeUIViewController(context: Context) -> AutoChessMetalMapContainer {
+        AutoChessMetalMapContainer()
     }
 
-    private static func drawSkyIslandBackdrop(cg: CGContext, size: CGSize, topology: AutoChessWorldTopology) {
-        // Clear sunlit sky gradient
-        let colors = [
-            UIColor(red: 0.34, green: 0.68, blue: 0.96, alpha: 1).cgColor,
-            UIColor(red: 0.64, green: 0.86, blue: 0.98, alpha: 1).cgColor,
-            UIColor(red: 0.85, green: 0.94, blue: 1.0, alpha: 1).cgColor
-        ] as CFArray
-        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1]) {
-            cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
-        }
+    func updateUIViewController(_ container: AutoChessMetalMapContainer, context: Context) {
+        controller.configure(topology: topology, clearedStages: clearedStages, currentStage: currentStage)
+        controller.setPaused(false)
+        container.install(controller)
+    }
+}
 
-        // Soft drifting cloud sea banks
-        UIColor.white.withAlphaComponent(0.55).setFill()
-        for i in 0..<14 {
-            let cx = CGFloat(i) * 110 - 30
-            let cy = CGFloat(140 + (i % 4) * 145)
-            UIBezierPath(ovalIn: CGRect(x: cx, y: cy, width: 220, height: 64)).fill()
-        }
+private final class AutoChessMetalMapContainer: UIViewController {
+    private weak var installed: AutoChessWorldMapController?
 
-        // Floating limestone cones + emerald highlands beneath each node cluster
-        for node in topology.nodes {
-            let rx: CGFloat = node.role == .finalBoss ? 128 : 88
-            let ry: CGFloat = node.role == .finalBoss ? 52 : 36
-            let c = node.position
-
-            // Limestone tapered cliff underside
-            let cliff = UIBezierPath()
-            cliff.move(to: CGPoint(x: c.x - rx * 0.88, y: c.y + 8))
-            cliff.addLine(to: CGPoint(x: c.x + rx * 0.88, y: c.y + 8))
-            cliff.addLine(to: CGPoint(x: c.x + rx * 0.16, y: c.y + ry * 1.9))
-            cliff.addLine(to: CGPoint(x: c.x - rx * 0.18, y: c.y + ry * 1.9))
-            cliff.close()
-            UIColor(red: 0.72, green: 0.76, blue: 0.82, alpha: 1).setFill()
-            cliff.fill()
-
-            // Warm sunlit highland grass top
-            let islandRect = CGRect(x: c.x - rx, y: c.y - ry * 0.55, width: rx * 2, height: ry * 1.45)
-            UIColor(red: 0.45, green: 0.76, blue: 0.36, alpha: 1).setFill()
-            UIBezierPath(ovalIn: islandRect).fill()
-            UIColor(red: 0.64, green: 0.86, blue: 0.44, alpha: 0.9).setFill()
-            UIBezierPath(ovalIn: islandRect.insetBy(dx: 8, dy: 5)).fill()
-        }
-
-        // White marble sky roads & SkyBridgeHoriz spans across the clouds
-        for road in topology.roads {
-            let p = UIBezierPath()
-            p.move(to: road.from)
-            p.addLine(to: road.to)
-            UIColor(red: 0.94, green: 0.92, blue: 0.86, alpha: 0.92).setStroke()
-            p.lineWidth = 14
-            p.lineCapStyle = .round
-            p.stroke()
-            UIColor(red: 0.92, green: 0.76, blue: 0.34, alpha: 0.75).setStroke()
-            p.lineWidth = 3
-            p.stroke()
-
-            if road.hasBridge, let bridge = UIImage(named: "SkyBridgeHoriz") {
-                let mid = CGPoint(x: (road.from.x + road.to.x) / 2, y: (road.from.y + road.to.y) / 2)
-                bridge.draw(in: CGRect(x: mid.x - 44, y: mid.y - 28, width: 88, height: 56))
-            }
-        }
-
-        let skyDecors: [(String, CGPoint, CGFloat)] = [
-            ("SkyTreeGold", CGPoint(x: 90, y: 120), 86),
-            ("SkyTreeBlossom", CGPoint(x: 1180, y: 135), 88),
-            ("SkyCrystalCluster", CGPoint(x: 640, y: 145), 68),
-            ("SkyMarblePillar", CGPoint(x: 1030, y: 635), 54)
-        ]
-        for (name, pt, w) in skyDecors {
-            drawCenteredSprite(name: name, at: pt, width: w)
-        }
+    override func loadView() {
+        view = UIView(frame: CGRect(origin: .zero, size: CGSize(width: 1280, height: 720)))
+        view.backgroundColor = .clear
+        view.clipsToBounds = true
+        view.isUserInteractionEnabled = false
     }
 
-    private static func drawCenteredSprite(name: String, at point: CGPoint, width: CGFloat) {
-        guard let img = UIImage(named: name) else { return }
-        let ratio = img.size.height / max(1, img.size.width)
-        let h = width * ratio
-        img.draw(in: CGRect(x: point.x - width / 2, y: point.y - h * 0.85, width: width, height: h))
+    func install(_ child: AutoChessWorldMapController) {
+        guard installed !== child || child.parent !== self else { return }
+        if let old = installed, old.parent === self {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+        }
+        installed = child
+        if child.parent != nil {
+            child.willMove(toParent: nil)
+            child.view.removeFromSuperview()
+            child.removeFromParent()
+        }
+        addChild(child)
+        child.view.frame = view.bounds
+        child.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(child.view)
+        child.didMove(toParent: self)
     }
+}
+
+private struct AutoChessMetalMapMirror: UIViewRepresentable {
+    let controller: AutoChessWorldMapController
+
+    func makeUIView(context: Context) -> AutoChessMetalMapMirrorView {
+        let v = AutoChessMetalMapMirrorView()
+        v.sourceController = controller
+        return v
+    }
+
+    func updateUIView(_ view: AutoChessMetalMapMirrorView, context: Context) {
+        view.sourceController = controller
+    }
+
+    static func dismantleUIView(_ view: AutoChessMetalMapMirrorView, coordinator: ()) {
+        view.stop()
+    }
+}
+
+private final class AutoChessMetalMapMirrorView: UIView {
+    weak var sourceController: AutoChessWorldMapController?
+    private var link: CADisplayLink?
+    private var current: UIView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop(); return }
+        guard link == nil else { return }
+        let dl = CADisplayLink(target: AutoChessMapMirrorTarget(self), selector: #selector(AutoChessMapMirrorTarget.tick))
+        #if targetEnvironment(macCatalyst)
+        dl.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 20, preferred: 20)
+        #else
+        dl.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        #endif
+        dl.add(to: .main, forMode: .common)
+        link = dl
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        current?.removeFromSuperview()
+        current = nil
+    }
+
+    fileprivate func tick() {
+        guard let source = sourceController?.view, source.window != nil else { return }
+        guard let snap = source.snapshotView(afterScreenUpdates: false) else { return }
+        snap.frame = bounds
+        snap.isUserInteractionEnabled = false
+        addSubview(snap)
+        current?.removeFromSuperview()
+        current = snap
+    }
+}
+
+private final class AutoChessMapMirrorTarget: NSObject {
+    weak var view: AutoChessMetalMapMirrorView?
+    init(_ view: AutoChessMetalMapMirrorView) { self.view = view }
+    @objc func tick() { view?.tick() }
 }
 
 // MARK: - Live Campaign Sandbox & Auto-March Overlays
 
 struct AutoChessWorldMapView: View {
     @ObservedObject var autoChess: AutoChessCoordinator
+    var teacherPreview: Bool = false
+    var externalConnected: Bool = false
+    /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
+    var staticBackdropOverride: UIImage? = nil
 
     var body: some View {
         if let eng = autoChess.engine {
             let state = eng.state
             let topology = AutoChessWorldTopology.build(config: state.config)
-            let backdrop = AutoChessWorldBackdropCache.image(topology: topology)
 
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
                 let now = ctx.date
                 let marchElapsed = autoChess.marchActive ? now.timeIntervalSince(autoChess.marchStartedAt) : 0
                 let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 1.85)) : 0
-                // Zoom gently from 1.0 -> 1.28 in the last 0.6s of the march
+                // Gentle zoom-in 1.0 -> 1.28 during the final 0.6s of the march into the target node
                 let zoomScale: CGFloat = autoChess.marchActive && marchProgress > 0.68
                     ? 1.0 + 0.28 * CGFloat((marchProgress - 0.68) / 0.32)
                     : 1.0
@@ -364,141 +752,410 @@ struct AutoChessWorldMapView: View {
                 let offsetY = (360 - focusPt.y) * (zoomScale - 1.0)
 
                 ZStack {
-                    Image(uiImage: backdrop)
-                        .resizable()
-                        .frame(width: 1280, height: 720)
-
-                    // Landmarks & cleared team banners
-                    ForEach(topology.nodes) { node in
-                        landmarkNodeView(node: node, clearedStages: state.clearedStages, state: state, topology: topology)
-                    }
-
-                    // Heroes & leading minions camped or marching along the roads!
-                    ForEach(Array(state.heroes.enumerated()), id: \.element.id) { idx, hero in
-                        let teamIdx = state.config.mode.isTeamMode ? hero.teamIndex : 0
-                        let pos = heroMapPosition(
-                            heroIndex: idx,
-                            hero: hero,
-                            teamIndex: teamIdx,
+                    // 1. REAL Metal + SpriteKit Meadow / Sky Island HD-2D World (zero fake CoreGraphics!)
+                    if let staticImg = staticBackdropOverride {
+                        Image(uiImage: staticImg)
+                            .resizable()
+                            .frame(width: 1280, height: 720)
+                    } else if teacherPreview && externalConnected {
+                        AutoChessMetalMapMirror(controller: autoChess.worldMapController)
+                            .frame(width: 1280, height: 720)
+                    } else {
+                        AutoChessMetalMapHost(
+                            controller: autoChess.worldMapController,
                             topology: topology,
-                            state: state,
-                            marchProgress: marchProgress,
-                            time: now.timeIntervalSinceReferenceDate
+                            clearedStages: state.clearedStages,
+                            currentStage: state.currentStage
                         )
-                        let student = autoChess.heroStudent(for: hero, index: idx)
-                        VStack(spacing: 1) {
-                            HD2DBattleHero(
-                                student: student,
-                                height: 64,
-                                action: autoChess.marchActive ? .attack : .ready,
-                                ringColor: state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: teamIdx) : MiniGamePalette.side(idx)
-                            )
-                            Text(hero.name)
-                                .font(.system(size: 10, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(.black.opacity(0.68), in: Capsule())
-                        }
-                        .position(pos)
-                        .zIndex(Double(pos.y))
+                        .frame(width: 1280, height: 720)
                     }
 
-                    // Compact node arrival banner during march
+                    // 2. Cleanly Spaced Heroes Camped Around Node or Marching Along the Real Curved Roads
+                    AutoChessWorldSquadOverlay(
+                        autoChess: autoChess,
+                        topology: topology,
+                        state: state,
+                        marchProgress: marchProgress,
+                        time: now.timeIntervalSinceReferenceDate
+                    )
+                }
+                .frame(width: 1280, height: 720)
+                .scaleEffect(zoomScale)
+                .offset(x: offsetX, y: offsetY)
+                .overlay(alignment: .top) {
+                    // 3. Screen-Fixed Node Arrival Banner During March (never collides with top HUD during zoom!)
                     if autoChess.marchActive, marchProgress > 0.55,
                        let destNode = topology.node(forStage: autoChess.marchToStage, lane: 0) {
                         HStack(spacing: 8) {
                             Text("⚔️")
                             Text(destNode.title)
-                                .font(.system(size: 22, weight: .black, design: .rounded))
+                                .font(.system(size: 20, weight: .black, design: .rounded))
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 20).padding(.vertical, 8)
-                        .background(.black.opacity(0.75), in: Capsule())
+                        .padding(.horizontal, 20).padding(.vertical, 7)
+                        .background(.black.opacity(0.76), in: Capsule())
                         .overlay(Capsule().stroke(MiniGamePalette.goldBright, lineWidth: 2))
-                        .position(x: 640, y: 120)
+                        .padding(.top, 78)
                         .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .frame(width: 1280, height: 720)
-                .scaleEffect(zoomScale)
-                .offset(x: offsetX, y: offsetY)
             }
         }
-    }
-
-    private func landmarkNodeView(
-        node: AutoChessWorldNode,
-        clearedStages: Int,
-        state: AutoChessState,
-        topology: AutoChessWorldTopology
-    ) -> some View {
-        let cleared = node.stage > 0 && node.stage <= clearedStages
-        let isCurrent = node.stage == state.currentStage
-        let img = UIImage(named: node.asset)
-
-        return ZStack(alignment: .top) {
-            if let img {
-                let ratio = img.size.height / max(1, img.size.width)
-                Image(uiImage: img)
-                    .resizable()
-                    .interpolation(.none)
-                    .frame(width: node.width, height: node.width * ratio)
-            }
-            if cleared {
-                HStack(spacing: 3) {
-                    if let banner = UIImage(named: "MapPropVictoryBanner") {
-                        Image(uiImage: banner).resizable().frame(width: 22, height: 28)
-                    } else {
-                        Text("🚩").font(.caption)
-                    }
-                }
-                .offset(y: -18)
-            } else if isCurrent && node.role != .camp {
-                Text("⚔️")
-                    .font(.system(size: 18))
-                    .padding(4)
-                    .background(Color.orange.opacity(0.9), in: Circle())
-                    .offset(y: -20)
-            }
-        }
-        .position(x: node.position.x, y: node.position.y - 16)
-        .zIndex(Double(node.position.y - 40))
     }
 
     private func focusPoint(topology: AutoChessWorldTopology, state: AutoChessState, marchProgress: Double) -> CGPoint {
         if autoChess.marchActive {
-            let fromPt = topology.position(stage: autoChess.marchFromStage, lane: 0)
-            let toPt = topology.position(stage: autoChess.marchToStage, lane: 0)
-            let k = CGFloat(min(1.0, marchProgress / 0.68))
-            return CGPoint(x: fromPt.x + (toPt.x - fromPt.x) * k, y: fromPt.y + (toPt.y - fromPt.y) * k)
+            let walkK = CGFloat(min(1.0, marchProgress / 0.68))
+            return topology.sampleRoadPoint(
+                fromStage: autoChess.marchFromStage,
+                toStage: autoChess.marchToStage,
+                lane: 0,
+                progress: walkK
+            )
         }
         return topology.position(stage: state.clearedStages, lane: 0)
     }
+}
 
-    private func heroMapPosition(
-        heroIndex: Int,
-        hero: AutoChessHero,
-        teamIndex: Int,
-        topology: AutoChessWorldTopology,
-        state: AutoChessState,
-        marchProgress: Double,
-        time: Double
-    ) -> CGPoint {
-        let spreadX = CGFloat((heroIndex % 3) * 28 - 28)
-        let spreadY = CGFloat((heroIndex / 3) * 26 + 18)
+/// Renders the Auto-Chess heroes (and their leading star minion) cleanly around the active landmark
+/// or marching in staggered RPG column formation along the sampled road — ZERO overlapping sprites or labels!
+struct AutoChessWorldSquadOverlay: View {
+    @ObservedObject var autoChess: AutoChessCoordinator
+    let topology: AutoChessWorldTopology
+    let state: AutoChessState
+    let marchProgress: Double
+    let time: Double
+
+    var body: some View {
+        let grouped = groupedByLane()
+        ZStack {
+            ForEach(Array(grouped.keys.sorted()), id: \.self) { lane in
+                let laneHeroes = grouped[lane] ?? []
+                ForEach(Array(laneHeroes.enumerated()), id: \.element.hero.id) { localIdx, entry in
+                    let pos = heroPosition(
+                        localIndex: localIdx,
+                        laneCount: laneHeroes.count,
+                        lane: lane,
+                        globalIndex: entry.globalIndex
+                    )
+                    let student = autoChess.heroStudent(for: entry.hero, index: entry.globalIndex)
+                    let teamColor = state.config.mode.isTeamMode
+                        ? AutoChessTeamTheme.color(for: lane)
+                        : MiniGamePalette.side(entry.globalIndex)
+                    let heroH: CGFloat = laneHeroes.count >= 5 ? 48 : 54
+
+                    ZStack(alignment: .bottom) {
+                        // Crisp elliptical ground contact shadow
+                        Ellipse()
+                            .fill(Color.black.opacity(0.36))
+                            .frame(width: heroH * 0.62, height: heroH * 0.18)
+                            .offset(y: -14)
+
+                        VStack(spacing: 1) {
+                            HD2DBattleHero(
+                                student: student,
+                                height: heroH,
+                                action: autoChess.marchActive ? .attack : .ready,
+                                ringColor: entry.hero.star >= 5 ? .yellow : teamColor
+                            )
+                            Text(entry.hero.name)
+                                .font(.system(size: 10, weight: .heavy, design: .rounded))
+                                .lineLimit(1)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                .background(Color.black.opacity(0.76), in: Capsule())
+                                .overlay(Capsule().stroke(teamColor.opacity(0.85), lineWidth: 1))
+                        }
+                    }
+                    .position(x: pos.x, y: pos.y - heroH * 0.35)
+                    .zIndex(Double(pos.y))
+                }
+            }
+        }
+        .frame(width: 1280, height: 720)
+        .allowsHitTesting(false)
+    }
+
+    private func groupedByLane() -> [Int: [(globalIndex: Int, hero: AutoChessHero)]] {
+        var dict: [Int: [(Int, AutoChessHero)]] = [:]
+        for (idx, h) in state.heroes.enumerated() {
+            let lane = state.config.mode.isTeamMode ? h.teamIndex : 0
+            dict[lane, default: []].append((idx, h))
+        }
+        return dict
+    }
+
+    private func heroPosition(localIndex: Int, laneCount: Int, lane: Int, globalIndex: Int) -> CGPoint {
         if autoChess.marchActive {
-            let fromPt = topology.position(stage: autoChess.marchFromStage, lane: teamIndex)
-            let toPt = topology.position(stage: autoChess.marchToStage, lane: teamIndex)
-            let walkK = CGFloat(min(1.0, marchProgress / 0.65))
-            let bob = abs(sin(time * 12 + Double(heroIndex))) * 5
+            // Staggered marching caravan along the actual road polyline (zero overlapping nameplates!)
+            let leadProgress = CGFloat(min(1.0, marchProgress / 0.68))
+            let trailGap = CGFloat(localIndex) * 0.22
+            let progress = max(0, min(1, leadProgress - trailGap))
+            let roadPt = topology.sampleRoadPoint(
+                fromStage: autoChess.marchFromStage,
+                toStage: autoChess.marchToStage,
+                lane: lane,
+                progress: progress
+            )
+            let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 18 : 0)
+            let bob = abs(sin(time * 13 + Double(globalIndex))) * 5
             return CGPoint(
-                x: fromPt.x + (toPt.x - fromPt.x) * walkK + spreadX,
-                y: fromPt.y + (toPt.y - fromPt.y) * walkK + spreadY - CGFloat(bob)
+                x: min(1224, max(56, roadPt.x)),
+                y: min(656, max(108, roadPt.y + lateral - CGFloat(bob)))
             )
         }
+
+        // Camped tightly around the active plaza so everyone stays squarely on island turf with zero overlap!
         let campStage = max(0, state.clearedStages)
-        let base = topology.position(stage: campStage, lane: teamIndex)
-        let sway = sin(time * 1.6 + Double(heroIndex)) * 4
-        return CGPoint(x: base.x + spreadX + CGFloat(sway), y: base.y + spreadY)
+        let base = topology.position(stage: campStage, lane: lane)
+        let perRow = min(laneCount, laneCount <= 3 ? laneCount : (laneCount == 4 ? 2 : 3))
+        let row = localIndex / max(1, perRow)
+        let col = localIndex % max(1, perRow)
+        let colsInRow = min(perRow, laneCount - row * perRow)
+        let spacingX: CGFloat = laneCount <= 4 ? 62 : 56
+        let spacingY: CGFloat = 42
+        let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
+        let offsetY: CGFloat = 6 + CGFloat(row) * spacingY
+        let sway = sin(time * 1.4 + Double(globalIndex)) * 2.0
+        return CGPoint(
+            x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
+            y: min(648, max(125, base.y + offsetY))
+        )
     }
 }
+
+// MARK: - Silent Offscreen Visual Verification Harness (`-autoChessVisualReview <dir>`)
+
+@MainActor
+enum AutoChessVisualAudit {
+    static func runAndExit(outputDirectory: String) {
+        let outURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let tempStoreDir = outURL.appendingPathComponent(".tmp-store", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempStoreDir, withIntermediateDirectories: true)
+
+        let coord = AutoChessCoordinator(storeDirectory: tempStoreDir)
+        let catalog = coord.catalog
+
+        func savePNG(_ image: UIImage?, name: String) {
+            guard let image, let data = image.pngData() else {
+                fputs("[AutoChessVisualAudit] FAILED to render \(name)\n", stderr)
+                return
+            }
+            let fileURL = outURL.appendingPathComponent(name)
+            try? data.write(to: fileURL)
+            fputs("[AutoChessVisualAudit] Wrote \(fileURL.path) (\(Int(image.size.width))x\(Int(image.size.height)))\n", stderr)
+        }
+
+        func renderStageImage(staticBackdrop: UIImage? = nil) -> UIImage? {
+            let root = AutoChessStageView(
+                autoChess: coord,
+                teacherPreview: false,
+                externalConnected: false,
+                staticWorldBackdropOverride: staticBackdrop
+            )
+            .frame(width: 1280, height: 720)
+            let renderer = ImageRenderer(content: root)
+            renderer.scale = 1.0
+            renderer.isOpaque = true
+            return renderer.uiImage
+        }
+
+        func startOrLog(config: AutoChessConfig, students: [AutoChessStudentSetup]) {
+            do {
+                try coord.startNew(config: config, students: students)
+            } catch {
+                fputs("[AutoChessVisualAudit] startNew ERROR: \(error)\n", stderr)
+            }
+        }
+
+        func waitMetalSnapshot(topology: AutoChessWorldTopology, cleared: Int, current: Int) -> UIImage? {
+            var done = false
+            var result: UIImage?
+            AutoChessWorldMapController.renderOffscreenSnapshot(topology: topology, clearedStages: cleared, currentStage: current) { img in
+                result = img
+                done = true
+            }
+            let deadline = Date().addingTimeInterval(25)
+            while !done && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.03))
+            }
+            if result == nil {
+                fputs("[AutoChessVisualAudit] Metal snapshot returned nil for \(topology.signature)\n", stderr)
+            }
+            return result
+        }
+
+        func warmSync() {
+            coord.warmSprites()
+            let end = Date().addingTimeInterval(0.6)
+            while Date() < end {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.03))
+            }
+        }
+
+        let soloStudents = [
+            AutoChessStudentSetup(id: "s1", name: "小明", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "s2", name: "小红", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "s3", name: "小华", classID: "archmage", teamIndex: 0),
+            AutoChessStudentSetup(id: "s4", name: "小芳", classID: "paladin", teamIndex: 0)
+        ]
+
+        // 1. Meadow World Map (Solo, idle at CampTent)
+        let cfg1 = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 8, mapTheme: .meadow)
+        startOrLog(config: cfg1, students: soloStudents)
+        warmSync()
+        let topo1 = AutoChessWorldTopology.build(config: cfg1)
+        let snap1 = waitMetalSnapshot(topology: topo1, cleared: 0, current: 1)
+        savePNG(snap1, name: "00_raw_metal_meadow.png")
+        savePNG(renderStageImage(staticBackdrop: snap1), name: "01_world_meadow_solo.png")
+
+        // 2. Sky Island World Map (Solo, cleared 2 stages)
+        let cfg2 = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 8, mapTheme: .skyIsland)
+        startOrLog(config: cfg2, students: soloStudents)
+        if let eng = coord.engine {
+            var st = eng.state
+            st.clearedStages = 2
+            st.currentStage = 3
+            coord.replaceEngineForAudit(AutoChessEngine(state: st))
+        }
+        warmSync()
+        let topo2 = AutoChessWorldTopology.build(config: cfg2)
+        let snap2 = waitMetalSnapshot(topology: topo2, cleared: 2, current: 3)
+        savePNG(snap2, name: "00_raw_metal_sky.png")
+        savePNG(renderStageImage(staticBackdrop: snap2), name: "02_world_sky_solo.png")
+
+        // 3. Meadow World Map (2-team parallel converging, mid-march!)
+        let twoTeamStudents = [
+            AutoChessStudentSetup(id: "r1", name: "红一", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "r2", name: "红二", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "b1", name: "蓝一", classID: "paladin", teamIndex: 1),
+            AutoChessStudentSetup(id: "b2", name: "蓝二", classID: "archmage", teamIndex: 1)
+        ]
+        let cfg3 = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 6, mapTheme: .meadow)
+        startOrLog(config: cfg3, students: twoTeamStudents)
+        coord.marchFromStage = 0
+        coord.marchToStage = 1
+        coord.marchStartedAt = Date().addingTimeInterval(-0.65)
+        coord.marchActive = true
+        warmSync()
+        let topo3 = AutoChessWorldTopology.build(config: cfg3)
+        let snap3 = waitMetalSnapshot(topology: topo3, cleared: 0, current: 1)
+        savePNG(snap3, name: "00_raw_metal_meadow_2team.png")
+        savePNG(renderStageImage(staticBackdrop: snap3), name: "03_world_meadow_2team_march.png")
+        coord.marchActive = false
+
+        // 4. Meadow Combat Stage (Solo, Boss + Real 3D Shield + Grounded Heroes & Minions)
+        startOrLog(config: cfg1, students: soloStudents)
+        for s in soloStudents {
+            coord.highlight(studentID: s.id)
+            coord.praise(studentID: s.id)
+            coord.praise(studentID: s.id)
+        }
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 3, catalog: catalog)
+            var st = eng.state
+            if var battle = st.activeBattle, !battle.lanes.isEmpty {
+                battle.lanes[0].mobHP = 0
+                battle.lanes[0].shieldActive = true
+                battle.lanes[0].bossSpecies = "thornTreant"
+                battle.lanes[0].bossName = "荆棘树人王"
+                st.activeBattle = battle
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.shieldPhases[0] = .idle(Date().addingTimeInterval(-0.5))
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "04_combat_meadow_solo_boss_shield.png")
+
+        // 5. Sky Island Combat Stage (Solo, Boss + Real 3D Astral Shield on Marble Terrace)
+        startOrLog(config: cfg2, students: soloStudents)
+        for s in soloStudents {
+            coord.highlight(studentID: s.id)
+            coord.praise(studentID: s.id)
+        }
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 4, catalog: catalog)
+            var st = eng.state
+            if var battle = st.activeBattle, !battle.lanes.isEmpty {
+                battle.lanes[0].mobHP = 0
+                battle.lanes[0].shieldActive = true
+                battle.lanes[0].bossSpecies = "eclipseBehemoth"
+                battle.lanes[0].bossName = "星蚀巨兽"
+                st.activeBattle = battle
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.shieldPhases[0] = .idle(Date().addingTimeInterval(-0.5))
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "05_combat_sky_boss_shield.png")
+
+        // 6. 2-Team Parallel Lanes on Grounded Meadow
+        startOrLog(config: cfg3, students: twoTeamStudents)
+        for s in twoTeamStudents {
+            coord.praise(studentID: s.id)
+            coord.praise(studentID: s.id)
+        }
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 2, catalog: catalog)
+            coord.replaceEngineForAudit(eng)
+            coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "06_combat_meadow_2team_parallel.png")
+
+        // 7. 3-Team Parallel Lanes on Grounded Meadow
+        let threeTeamStudents = [
+            AutoChessStudentSetup(id: "t0a", name: "红一", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "t0b", name: "红二", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "t1a", name: "蓝一", classID: "paladin", teamIndex: 1),
+            AutoChessStudentSetup(id: "t1b", name: "蓝二", classID: "archmage", teamIndex: 1),
+            AutoChessStudentSetup(id: "t2a", name: "黄一", classID: "dragonKnight", teamIndex: 2),
+            AutoChessStudentSetup(id: "t2b", name: "黄二", classID: "elementalist", teamIndex: 2)
+        ]
+        let cfg4 = AutoChessConfig.preset(.standard2h, teamCount: 3, totalStages: 6, mapTheme: .meadow)
+        startOrLog(config: cfg4, students: threeTeamStudents)
+        for s in threeTeamStudents {
+            coord.praise(studentID: s.id)
+        }
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 2, catalog: catalog)
+            coord.replaceEngineForAudit(eng)
+            coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "07_combat_meadow_3team_parallel.png")
+
+        // 8. Final Boss Colossal Tug-of-War (2-Team)
+        startOrLog(config: cfg3, students: twoTeamStudents)
+        for s in twoTeamStudents {
+            coord.highlight(studentID: s.id)
+            coord.praise(studentID: s.id)
+        }
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: cfg3.totalStages, kind: .finalBoss, catalog: catalog)
+            var st = eng.state
+            if var battle = st.activeBattle, !battle.lanes.isEmpty {
+                battle.lanes[0].mobHP = 0
+                battle.lanes[0].bossSpecies = "ruinDragon"
+                battle.lanes[0].bossName = "灭世古龙"
+                battle.lanes[0].damageByTeam = [0: 1450, 1: 1120]
+                st.activeBattle = battle
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")
+
+        try? FileManager.default.removeItem(at: tempStoreDir)
+        exit(0)
+    }
+}
+

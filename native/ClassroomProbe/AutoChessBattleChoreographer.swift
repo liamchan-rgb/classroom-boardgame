@@ -870,7 +870,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
             for (i, hero) in rowHeroes.enumerated() {
                 let frac = Double(i + 1) / Double(count + 1)
                 let hy = bounds.minY + (bounds.maxY - bounds.minY) * CGFloat(frac)
-                let hx = xBase + CGFloat((i % 2) * 26 - 13)
+                // Diagonal isometric stagger (like MeadowBattleFormation) so lower-row heads never collide with upper-row nameplates
+                let staggerX: CGFloat = count <= 1 ? 0 : CGFloat(i) * 42 - CGFloat(count - 1) * 21
+                let hx = xBase + staggerX
                 let isMelee = AutoChessEngine.formationRow(forClass: hero.classID) == .front
                 result.append(AutoChessUnitPose(
                     id: hero.id,
@@ -894,8 +896,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 let minions = engine.visibleMinions(for: hero)
                 for (mIdx, m) in minions.enumerated() {
                     let mRow = AutoChessEngine.formationRow(forMinion: m.species)
-                    let mX: CGFloat = mRow == .front ? max(hx + 88, 495) : (mRow == .mid ? max(hx + 52, 370) : max(145, hx - 48))
-                    let mY = min(bounds.maxY - 8, max(bounds.minY + 8, hy + CGFloat((mIdx - 1) * 32)))
+                    let mX: CGFloat = mRow == .front ? max(hx + 86, 515) : (mRow == .mid ? max(hx + 58, 395) : max(145, hx - 52))
+                    let mSpreadY: CGFloat = minions.count == 1 ? 14 : CGFloat((mIdx - (minions.count - 1) / 2) * 34)
+                    let mY = min(bounds.maxY - 6, max(bounds.minY + 6, hy + mSpreadY))
                     result.append(AutoChessUnitPose(
                         id: m.id.uuidString,
                         laneIndex: lane.laneIndex,
@@ -905,9 +908,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         species: m.species,
                         classID: hero.classID,
                         star: m.star,
-                        x: mX + CGFloat(mIdx * 18),
+                        x: mX + CGFloat(mIdx * 20),
                         y: mY,
-                        scale: scale * (m.star == 3 ? 0.96 : (m.star == 2 ? 0.80 : 0.64)),
+                        scale: scale * (m.star == 3 ? 0.94 : (m.star == 2 ? 0.80 : 0.66)),
                         facing: 1,
                         isMelee: mRow == .front,
                         projectileClip: projectileForMinion(m.species),
@@ -918,9 +921,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
             }
         }
 
-        placeRow(backHeroes, xBase: 195)
+        placeRow(backHeroes, xBase: 190)
         placeRow(midHeroes, xBase: 325)
-        placeRow(frontHeroes, xBase: 455)
+        placeRow(frontHeroes, xBase: 460)
         return result
     }
 
@@ -930,8 +933,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let count = max(1, heroes.count)
         for (i, hero) in heroes.enumerated() {
             let row = AutoChessEngine.formationRow(forClass: hero.classID)
-            let x: CGFloat = row == .front ? 445 : (row == .mid ? 320 : 195)
-            let y: CGFloat = 290 + CGFloat(i + 1) * (350 / CGFloat(count + 1))
+            let x: CGFloat = row == .front ? 455 : (row == .mid ? 325 : 190)
+            let y: CGFloat = 435 + CGFloat(i + 1) * (215 / CGFloat(count + 1))
             map[hero.id] = CGPoint(x: x, y: y)
         }
         return map
@@ -939,36 +942,37 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
     private func laneYBounds(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (minY: CGFloat, maxY: CGFloat) {
         if kind == .finalBoss || kind == .teamShowdown || laneCount <= 1 {
-            return (270, 650)
+            // Strictly anchored on the sunlit clearing / marble terrace, cleanly above foreground meadow rocks!
+            return (392, 576)
         }
         if laneCount == 2 {
-            return laneIndex == 0 ? (210, 395) : (465, 655)
+            return laneIndex == 0 ? (315, 448) : (522, 650)
         }
         switch laneIndex {
-        case 0: return (180, 310)
-        case 1: return (365, 500)
-        default: return (545, 675)
+        case 0: return (215, 312)
+        case 1: return (378, 478)
+        default: return (545, 652)
         }
     }
 
     private func bossAnchor(lane: AutoChessLaneBattle, battle: AutoChessBattleState, teamCount: Int) -> CGPoint {
         if battle.kind == .teamShowdown && teamCount >= 3 {
-            return CGPoint(x: 640, y: 400)
+            return CGPoint(x: 640, y: 465)
         }
         if battle.kind == .teamShowdown {
-            return CGPoint(x: 640, y: 430)
+            return CGPoint(x: 640, y: 500)
         }
         if battle.kind == .finalBoss {
-            return CGPoint(x: 980, y: 540)
+            return CGPoint(x: 955, y: 585)
         }
         if battle.lanes.count == 2 {
-            return lane.laneIndex == 0 ? CGPoint(x: 980, y: 345) : CGPoint(x: 980, y: 610)
+            return lane.laneIndex == 0 ? CGPoint(x: 965, y: 425) : CGPoint(x: 965, y: 632)
         }
         if battle.lanes.count >= 3 {
-            let ys: [CGFloat] = [265, 455, 645]
-            return CGPoint(x: 980, y: ys[min(2, lane.laneIndex)])
+            let ys: [CGFloat] = [302, 464, 636]
+            return CGPoint(x: 970, y: ys[min(2, lane.laneIndex)])
         }
-        return CGPoint(x: 970, y: 515)
+        return CGPoint(x: 960, y: 565)
     }
 
     private func projectileForClass(_ classID: String) -> String {

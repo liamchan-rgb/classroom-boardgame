@@ -309,6 +309,14 @@ final class TeacherHostController: UIViewController {
 
 /// iPadOS before 27: a connected TV asks the app delegate for its scene; it shows the public screen.
 final class ClassroomAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-autoChessVisualReview"), idx + 1 < args.count {
+            AutoChessVisualAudit.runAndExit(outputDirectory: args[idx + 1])
+        }
+        return true
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         if session.role == .windowExternalDisplayNonInteractive {
             let configuration = UISceneConfiguration(name: "Public", sessionRole: session.role)

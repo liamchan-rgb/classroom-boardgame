@@ -114,7 +114,8 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var wheelFlyingRewardAt: Date?
 
     let choreographer = AutoChessBattleChoreographer()
-    let store = AutoChessSaveStore()
+    let worldMapController = AutoChessWorldMapController()
+    let store: AutoChessSaveStore
     let catalog: GameCatalog = (try? GameCatalog.initial()) ?? (try! GameCatalog.initial())
 
     private var battleTimer: Timer?
@@ -127,8 +128,13 @@ final class AutoChessCoordinator: ObservableObject {
     private var studentSpriteCache: [String: MiniGameModel.Student] = [:]
     private var wheelSeedState: UInt64 = 0xA170_C4E5_2026_1210
 
-    init() {
+    init(storeDirectory: URL? = nil) {
+        self.store = storeDirectory.map { AutoChessSaveStore(directory: $0) } ?? AutoChessSaveStore()
         refreshSaves()
+    }
+
+    func replaceEngineForAudit(_ eng: AutoChessEngine) {
+        engine = eng
     }
 
     // MARK: - Persistence & Lifecycle
@@ -210,6 +216,7 @@ final class AutoChessCoordinator: ObservableObject {
         miniGameQuestion = nil
         showSettlement = false
         active = false
+        worldMapController.reset()
         statusMessage = "已保存并退出自走棋测试模式"
     }
 
@@ -488,6 +495,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     func pauseBattleForBook() {
         battlePausedForBook = true
+        worldMapController.setPaused(true)
         battleTimer?.invalidate()
         battleTimer = nil
         choreographerTimer?.invalidate()
@@ -497,7 +505,12 @@ final class AutoChessCoordinator: ObservableObject {
 
     func returnFromBook() {
         battlePausedForBook = false
-        guard active, let eng = engine, let battle = eng.state.activeBattle, !battle.finished else { return }
+        guard active, let eng = engine else { return }
+        guard let battle = eng.state.activeBattle, !battle.finished else {
+            worldMapController.setPaused(false)
+            return
+        }
+        worldMapController.setPaused(true)
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         if let waiting = battle.lanes.first(where: \.shieldActive) {
             activeQuizLane = waiting.laneIndex
@@ -508,6 +521,7 @@ final class AutoChessCoordinator: ObservableObject {
     }
 
     private func startBattleLoops() {
+        worldMapController.setPaused(true)
         startChoreographerLoop()
         battleTimer?.invalidate()
         lastStepTime = ProcessInfo.processInfo.systemUptime

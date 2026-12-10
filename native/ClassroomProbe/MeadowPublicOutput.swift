@@ -27,7 +27,7 @@ struct PublicSurface:View {
                     let showCompactPlayers = !game.autoChess.active && !gamePlayers.isEmpty && game.surface != .results && game.campaign?.engine.state.battle == nil && game.miniGame == nil
                     ZStack {
                     if teacherPreview && game.externalConnected && !game.autoChess.active {MeadowLiveMirror(game:game)}
-                    else if game.autoChess.active {AutoChessStageView(autoChess:game.autoChess)}
+                    else if game.autoChess.active {AutoChessStageView(autoChess:game.autoChess,teacherPreview:teacherPreview,externalConnected:game.externalConnected)}
                     else if game.renderer != nil {MeadowRendererHost(game:game,teacherPreview:teacherPreview)}
                     else{Color(red:0.07,green:0.12,blue:0.08);Text("林间旅程 · 等待教师开始").font(.largeTitle.bold()).foregroundStyle(.white)}
                     if game.surface == .results,let c=game.campaign,let result=c.snapshot.completion {

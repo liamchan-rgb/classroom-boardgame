@@ -12,6 +12,9 @@ final class GameScene: SKScene {
     var onCampaignEncounterSelected:((Int?)->Void)?
     private var lastCampaignUIUpdate:TimeInterval=0
     var campaign:MeadowCampaignSession?
+    /// Opt-in flag for Auto-Chess campaign world sandbox: hides legacy demo travellers so Auto-Chess
+    /// squads & banners render cleanly over the real Metal/SpriteKit Meadow or Sky Island world.
+    var autoChessSandboxMode = false
     var onCampaignChanged:(()->Void)?
     var onCampaignError:((String)->Void)?
     var selectedCampaignPlayerID:String {guard let campaign else{return "p1"};return campaign.selectedPlayerID}
@@ -237,6 +240,43 @@ final class GameScene: SKScene {
     }
 
     func refreshDiagnostics() { publishDiagnostics() }
+
+    /// Synchronizes Auto-Chess cleared flags & landmark badges on the real LivingWorld.
+    func syncAutoChessProgress(clearedStages: Int, currentStage: Int, nodeStages: [Int: Int]) {
+        guard world != nil else { return }
+        for (index, d) in world.definition.discoveries.enumerated() where index < discoveryNodes.count {
+            guard let id = d.nodeID, let stage = nodeStages[id] else {
+                discoveryNodes[index].isHidden = true
+                continue
+            }
+            discoveryNodes[index].isHidden = false
+            let cleared = stage > 0 && stage <= clearedStages
+            let symbol = cleared ? "✓" : (d.kind == "boss" ? "首" : "战")
+            discoveryNodes[index].children.compactMap { $0 as? SKLabelNode }.first?.text = symbol
+            discoveryNodes[index].setPixelMarker(MeadowPixelMarker(symbol: symbol))
+            if stage == currentStage && !cleared {
+                if discoveryNodes[index].action(forKey: "acPulse") == nil {
+                    let pulse = SKAction.repeatForever(.sequence([
+                        .scale(to: 1.16, duration: 0.55),
+                        .scale(to: 0.96, duration: 0.55)
+                    ]))
+                    discoveryNodes[index].run(pulse, withKey: "acPulse")
+                }
+            } else {
+                discoveryNodes[index].removeAction(forKey: "acPulse")
+                discoveryNodes[index].setScale(1.0)
+            }
+            if let banner = victoryBanners[id] {
+                let wasHidden = banner.isHidden
+                banner.isHidden = !cleared
+                if cleared && wasHidden && victoryBannersInitialized {
+                    banner.setScale(0.2)
+                    banner.run(.sequence([.scale(to: 1.15, duration: 0.22), .scale(to: 1.0, duration: 0.14)]))
+                }
+            }
+        }
+        victoryBannersInitialized = true
+    }
 
     private func installWorld(_ prepared: LivingWorld, heroes: [[[SKTexture]]]? = nil) {
         world = prepared
@@ -696,7 +736,12 @@ final class GameScene: SKScene {
 
     func metalFrame(viewSize: CGSize) -> MeadowFrameState? {
         guard let world, simulation != nil else { return nil }
-        let heroIndices = campaign != nil ? Array(0..<campaign!.playerIDs.count):(layeredPreview ? [0, 1] : Array(actors.indices))
+        let heroIndices: [Int]
+        if autoChessSandboxMode {
+            heroIndices = []
+        } else {
+            heroIndices = campaign != nil ? Array(0..<campaign!.playerIDs.count):(layeredPreview ? [0, 1] : Array(actors.indices))
+        }
         let heroes = heroIndices.map { index -> MeadowHeroCaster in
             let pose = actorPose(index)
             let u=profileUnit(index),look=u?.appearance
@@ -744,6 +789,15 @@ final class GameScene: SKScene {
     }
 
     private func updateActors(before: [CGPoint]?, seconds: TimeInterval = 0) {
+        if autoChessSandboxMode {
+            for index in actors.indices {
+                actors[index].isHidden = true
+                actorLabels[index].isHidden = true
+            }
+            selectionRing.isHidden = true
+            destinationRing.isHidden = true
+            return
+        }
         for index in actors.indices {
             let point = actorPoint(index)
             if gaitTest == nil, let before {

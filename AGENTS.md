@@ -1,3 +1,11 @@
+## 课堂自走棋大地图接入真实 Metal/SpriteKit 渲染管线与全舞台离线实拍视觉精修（2026-12-10，基于 `495cef8`，未改版本号、未存档）
+
+响应用户实机截图反馈「这画面能玩？」，彻底拆除首版临时 CoreGraphics 伪地图，改由项目原生 HD-2D Metal + SpriteKit 管线驱动，并通过无弹窗、隔离 `HOME` 的离线实机渲染审图（`-autoChessVisualReview`）完成两轮全场景视觉精修，零修改原有 `MeadowCampaignSave` 逻辑与用户本机课堂数据：
+- **大地图切回真实 Metal + SpriteKit 引擎**（`AutoChessWorldMapView.swift`、`GameScene.swift`、`AutoChessCoordinator.swift`、`MeadowPublicOutput.swift`）：移除 `AutoChessWorldBackdropCache` 伪贴图与手画蓝线河道；`AutoChessWorldTopology.makeSceneDefinition()` 直接生成标准 `SceneDefinition`（严格对齐 `RandomMap.swift` 地标宽度与 `y - 26` 路网锚点）交由 `MeadowLoader` → `MeadowRoadMask` → `LivingWorld` → `MeadowShadowRenderer` 渲染，获得真实瀑布/彩虹/蜿蜒河流/湖泊/桥梁/天空岛云海浮岛/天空桥、2048px 实时 PCF 投影、HD-2D 景深泛光及原版像素标牌与飘动胜利旗帜；`GameScene` 新增默认关闭的 `autoChessSandboxMode` 钩子隐藏旧版演示旅人，战斗中自动暂停 `MTKView`（零 GPU 空耗），双屏公开窗口使用 `AutoChessMetalMapMirror` 同步快照无冲突。
+- **行军与驻扎编队去重叠**（`AutoChessWorldMapView.swift`）：英雄按真实采样道路折线纵队行军、驻扎时在广场周边均匀展开（附着地接触阴影），行军抵达横幅移至缩放容器外固定屏顶，彻底消除名牌堆叠与顶栏碰撞。
+- **战斗舞台 4 层顺序、地面站位与平行跑道精修**（`AutoChessStageView.swift`、`AutoChessBattleChoreographer.swift`）：修正林地 4 层景深顺序与 `MeadowPartyStageView` 一致（`FarForest → Ground → Midground → 角色与特效 → CleanForeground`），移除贴在天空/树冠上的多余平贴地标；收紧单场站位至草地/大理石露台安全区间并采用对角错位排布与脚底椭圆接触阴影，避免底排英雄被前景草遮挡或名牌互撞；`⚡ 答题破盾` 胶囊改为垂直叠放在 Boss 血条正上方；2/3 组平行跑道取消底边前景草并改用 `scaleEffect(anchor: .bottom)` 零偏移铺满草地（消除 3 组模式底部黑条与黄队遮挡）。
+- **离线实机视觉核验与全量构建测试**（`App.swift`、`AutoChessWorldMapView.swift`）：新增 `-autoChessVisualReview <dir>` 静默离屏审查入口（在 `didFinishLaunchingWithOptions` 完成 GPU 合成后立即退出、零弹窗、零触碰 `~/Library/Application Support/ClassroomMeadow`），逐张目视核验 `01`–`08` 共 8 组 1280×720 实机画面（青草林地/天空岛真实 Metal 大地图、双组行军、林地与天空岛 3D 护盾 Boss 战、2/3 组平行跑道、终极古龙伤害拔河）。最后一次源码编辑后运行 `MAC_OPEN=0 scripts/local-build.sh mac`（22s）+ `codesign --verify --deep --strict artifacts/ClassroomProbe.app` 全通过，再跑 `scripts/local-build.sh test` 全绿（配置/外观校验、`ProbeCore` 11/11、`GameCore` 全绿含 `AutoChessTests` 11/11 及 `ClassroomGameCoreTests` 73/73）。**未实测边界**：未在可见桌面窗口或真机 iPad + 外接 TV 双屏上交互跑完一整堂课动态动画（实机交互手感与双屏同步待用户打开最新 `artifacts/ClassroomProbe.app` 核验）。
+
 ## 课堂自走棋视觉与演武升级 v2（V2-A + V2-B + V2-C 全量落地，基于 `e19d9dc`，未改版本号、未存档）
 
 响应用户要求「按 v2 企划改进」，对照 `design/课堂自走棋视觉与演武升级企划_v2.txt` 完成全部三个阶段（V2-A / V2-B / V2-C）视觉与演武改造，保持 `auto-chess/` 独立隔离、零修改原有 `MeadowCampaignSave` 逻辑：
