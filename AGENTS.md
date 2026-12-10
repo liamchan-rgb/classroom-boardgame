@@ -1,3 +1,13 @@
+## 课堂自走棋实机体验大改：战斗节奏与计时加分、左右镜像跨队互动、大体型归属跟班、小游戏级破盾出题与战后确认结算（2026-12-10，基于 `c89b672`，未改版本号、未存档）
+
+响应用户实机试用后的 6 项核心痛点反馈，并单开独立隔离测试副本供直接上手验收，零修改原有 `MeadowCampaignSave` 与用户真实课堂数据：
+- **战斗节奏、倒计时与剩余时间加分判定**（`AutoChessModels.swift`、`AutoChessEngine.swift`、`AutoChessCoordinator.swift`、`AutoChessTests.swift`）：取消硬编码 `2.4×` 加速、上调杂兵波次与 Boss 血量系数并新增教师端 `1× / 1.5× / 2×` 倍速切换，让每场战斗持续饱满可读；新增全场倒计时（普通 60s / 中场 75s / 终极 90s，破盾答题时自动暂停计时）及按剩余时间比例评定的 `S (+5分) / A (+3分) / B (+2分) / C (+1分)` 速通时间加分，同步写入个人分与团队总分。
+- **取消迷惑的上下分屏，改为左右镜像对称舞台与真实跨队互动**（`AutoChessBattleChoreographer.swift`、`AutoChessStageView.swift`、`AutoChessEngine.swift`）：2 组对抗改用单张完整 4 层地平线的**左右镜像对称演武场**（左红向右、右蓝镜像向左、中线 `VS` 竞速能量柱与顶部实时进度条），3 组对抗改为左/中/右三列并列战区；新增「先手清场狂暴 +30% + 向对手 Boss 注入 8% 护盾干扰」与「率先破盾 +2 团队分 + 跨中线雷电冲击波」真实对抗机制。
+- **放大跟班体型并清晰标注归属与战力**（`AutoChessStageView.swift`、`AutoChessBattleChoreographer.swift`）：跟班基础高度大幅提升（1★ ~92pt / 2★ ~110pt 双色光环 / 3★ ~132pt 璀璨金双环+王冠），脚底直显 `主人名 + 实心星级 + ⚔战力` 铭牌，一眼区分归属与强弱。
+- **破盾答题控制台对齐其他小游戏 `ClassQuizPanel` 逻辑**（`AutoChessCoordinator.swift`、`AutoChessStageView.swift`）：护盾触发即自动按 `QuizDrawSettings` 抽题投屏；教师端直接展示题干与绿色正确答案、支持一键「换一题 / 题库选题列表 / 口头出题」、选择题自动切换每生 `A/B/C/D/不会` 选项网格（闪卡/口答为 `✓ 对 / ✗ 错`）与一键全员对错，点击主按钮先在 TV 揭晓答案 0.85s 再触发 3D 碎盾。
+- **战后确认结算卡与独立测试 App**（`AutoChessStageView.swift`、`AutoChessCoordinator.swift`）：每场战斗结束立刻弹出含速通评级、剩余时间加分、跨队亮点与积分榜的 `AutoChessBattleSummaryOverlay`，底栏提供「✅ 确认并返回大地图 / 📖 确认并回绘本 / ⚔️ 直接进下一关」明确确认感。
+- **验证与独立测试副本**：新增 `testBattleTimerBonusPausesOnQuizAndTriggersCrossTeamInterference` 后 `AutoChessTests` 12/12 全绿；完成离屏审图 `audit-v5` 复核（左右镜像舞台、大体型归属跟班、3 列战区与战后 S 级结算卡）；运行 `MAC_OPEN=0 scripts/local-build.sh mac`（28s）+ `codesign --verify` 与 `scripts/local-build.sh test` 全通过（`ProbeCore` 11/11、`GameCore` 全绿含 `AutoChessTests` 12/12 与 `ClassroomGameCoreTests` 73/73）；另外打出独立 Bundle ID（`org.personal.classroom.autochess-test`）+ 隔离 `HOME` 的测试副本 `artifacts/ClassroomProbe-AutoChessTest.app` 供用户直接实机测试。**未实测边界**：未在真机 iPad + 外接 TV 双屏跑完完整 2 小时课堂，待用户在独立测试副本实机验收。
+
 ## 课堂自走棋大地图接入真实 Metal/SpriteKit 渲染管线与全舞台离线实拍视觉精修（2026-12-10，基于 `495cef8`，未改版本号、未存档）
 
 响应用户实机截图反馈「这画面能玩？」，彻底拆除首版临时 CoreGraphics 伪地图，改由项目原生 HD-2D Metal + SpriteKit 管线驱动，并通过无弹窗、隔离 `HOME` 的离线实机渲染审图（`-autoChessVisualReview`）完成两轮全场景视觉精修，零修改原有 `MeadowCampaignSave` 逻辑与用户本机课堂数据：

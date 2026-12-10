@@ -1078,11 +1078,11 @@ public struct AutoChessEngine: Codable, Equatable {
             }
 
             let diffHPScale = Double(state.config.configDifficultyHealthPercent) / 100.0
-            let totalWaves = resolvedKind == .teamShowdown ? 1 : min(3, max(1, 1 + totalPower / 240))
-            let mobMaxHP = max(45, Int((Double(max(40, totalPower)) * 0.95 * diffHPScale).rounded()))
-            let stageScale = 1.0 + Double(stage - 1) * 0.18
-            let bossMultiplier = resolvedKind == .finalBoss ? 3.2 : (resolvedKind == .teamShowdown ? 2.1 : 1.7)
-            let bossMaxHP = max(120, Int((Double(max(80, totalPower)) * bossMultiplier * stageScale * diffHPScale).rounded()))
+            let totalWaves = resolvedKind == .teamShowdown ? 1 : (stage >= 5 ? 3 : 2)
+            let mobMaxHP = max(95, Int((Double(max(50, totalPower)) * 1.85 * diffHPScale).rounded()))
+            let stageScale = 1.0 + Double(stage - 1) * 0.16
+            let bossMultiplier = resolvedKind == .finalBoss ? 5.0 : (resolvedKind == .teamShowdown ? 3.2 : 3.0)
+            let bossMaxHP = max(210, Int((Double(max(90, totalPower)) * bossMultiplier * stageScale * diffHPScale).rounded()))
 
             lanes.append(AutoChessLaneBattle(
                 laneIndex: laneIdx,
@@ -1106,7 +1106,14 @@ public struct AutoChessEngine: Codable, Equatable {
             state.teamBlessings[team]?.removeAll { $0 == .prismaticAwakenNextBattle }
         }
 
-        let battle = AutoChessBattleState(stage: stage, kind: resolvedKind, lanes: lanes)
+        let timeLimit: Double = resolvedKind == .finalBoss ? 90 : (resolvedKind == .teamShowdown ? 75 : 60)
+        let battle = AutoChessBattleState(
+            stage: stage,
+            kind: resolvedKind,
+            lanes: lanes,
+            timeLimit: timeLimit,
+            timeRemaining: timeLimit
+        )
         state.activeBattle = battle
         state.updatedAt = now
         return battle
@@ -1122,15 +1129,28 @@ public struct AutoChessEngine: Codable, Equatable {
             return AutoChessBattleStepResult(battleFinished: state.activeBattle?.finished ?? false)
         }
         battle.elapsed += dt
+        // Freeze the battle countdown while any lane is waiting for a shield-break quiz!
+        let anyShieldWaiting = battle.lanes.contains { !$0.completed && !$0.failed && $0.shieldActive }
+        if !anyShieldWaiting {
+            battle.timeRemaining = max(0, battle.timeRemaining - dt)
+        }
+
         var waiting: [Int] = []
         var newlyCompleted: [Int] = []
+        var interTeamBanner: String? = nil
+        var interferenceFromLane: Int? = nil
+        var interferenceToLane: Int? = nil
 
         for idx in battle.lanes.indices {
             var lane = battle.lanes[idx]
             if lane.completed || lane.failed { continue }
+            if lane.moraleBoostRemaining > 0 {
+                lane.moraleBoostRemaining = max(0, lane.moraleBoostRemaining - dt)
+            }
 
             let lanePowerByTeam = computeLaneDPSByTeam(lane: lane, catalog: catalog)
-            let totalDPS = max(1.0, lanePowerByTeam.values.reduce(0, +))
+            let moraleMult = lane.moraleBoostRemaining > 0 ? 1.30 : 1.0
+            let totalDPS = max(1.0, lanePowerByTeam.values.reduce(0, +) * moraleMult)
 
             if lane.mobHP > 0 {
                 let rawDamage = Int((totalDPS * dt).rounded(.up))
@@ -1143,6 +1163,28 @@ public struct AutoChessEngine: Codable, Equatable {
                         lane.mobHP = lane.mobMaxHP
                     } else {
                         lane.mobHP = 0
+                        lane.clearedMobs = true
+                        // First team to clear mobs in team mode triggers Morale Surge + Cross-Team Interference!
+                        if battle.lanes.count >= 2 && battle.firstMobClearTeam == nil,
+                           let leadTeam = lane.teamIndices.first {
+                            battle.firstMobClearTeam = leadTeam
+                            lane.moraleBoostRemaining = max(lane.moraleBoostRemaining, 10.0)
+                            let tName = Self.teamLabel(leadTeam)
+                            let msg = "⚡ \(tName)率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！"
+                            battle.interTeamEvents.append(msg)
+                            interTeamBanner = msg
+                            interferenceFromLane = lane.laneIndex
+                            // Award +1 lead point to the leading team's heroes
+                            for hero in state.heroes where hero.teamIndex == leadTeam {
+                                _ = grantScore(to: hero.id, amount: 1)
+                            }
+                            // Reinforce trailing lanes' Boss by +8% HP
+                            for rIdx in battle.lanes.indices where rIdx != idx && !battle.lanes[rIdx].completed {
+                                let bonusHP = max(12, (battle.lanes[rIdx].bossMaxHP * 8) / 100)
+                                battle.lanes[rIdx].bossHP = min(battle.lanes[rIdx].bossMaxHP, battle.lanes[rIdx].bossHP + bonusHP)
+                                if interferenceToLane == nil { interferenceToLane = battle.lanes[rIdx].laneIndex }
+                            }
+                        }
                     }
                 }
             } else if lane.shieldActive {
@@ -1177,6 +1219,9 @@ public struct AutoChessEngine: Codable, Equatable {
                         lane.bossHP = 0
                         lane.completed = true
                         newlyCompleted.append(lane.laneIndex)
+                        if battle.firstFinishTeam == nil, let winTeam = lane.teamIndices.first {
+                            battle.firstFinishTeam = winTeam
+                        }
                         markLaneCleared(&lane, battleKind: battle.kind)
                     }
                 }
@@ -1186,12 +1231,9 @@ public struct AutoChessEngine: Codable, Equatable {
         }
 
         if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
-            battle.finished = true
-            battle.winningTeamIndex = battle.lanes.first(where: \.completed)?.damageByTeam.max(by: { $0.value < $1.value })?.key
-            state.clearedStages = max(state.clearedStages, battle.stage)
-            if state.currentStage < state.config.totalStages {
-                state.currentStage = battle.stage + 1
-            }
+            finalizeBattle(&battle, timedOut: false)
+        } else if !anyShieldWaiting && battle.timeRemaining <= 0 {
+            finalizeBattle(&battle, timedOut: true)
         }
 
         state.activeBattle = battle
@@ -1199,7 +1241,10 @@ public struct AutoChessEngine: Codable, Equatable {
         return AutoChessBattleStepResult(
             waitingForQuizLanes: waiting,
             newlyCompletedLanes: newlyCompleted,
-            battleFinished: battle.finished
+            battleFinished: battle.finished,
+            interTeamBanner: interTeamBanner,
+            interferenceFromLane: interferenceFromLane,
+            interferenceToLane: interferenceToLane
         )
     }
 
@@ -1303,19 +1348,38 @@ public struct AutoChessEngine: Codable, Equatable {
                 lane.highlightScoreAwarded += 2
             }
 
+            var interTeamBanner: String? = nil
+            var interferenceToLane: Int? = nil
+
+            // First team to break shield in team mode earns +2 First-Break Lead Bonus & Cross-Arena Surge!
+            if battle.lanes.count >= 2 && battle.firstShieldBreakTeam == nil,
+               let leadTeam = lane.teamIndices.first {
+                battle.firstShieldBreakTeam = leadTeam
+                lane.moraleBoostRemaining = max(lane.moraleBoostRemaining, 10.0)
+                for hero in state.heroes where hero.teamIndex == leadTeam {
+                    _ = grantScore(to: hero.id, amount: 2)
+                    scoreAwards[hero.id, default: 0] += 2
+                }
+                let tName = Self.teamLabel(leadTeam)
+                let msg = "🔥 \(tName)率先破盾！团队 +2 分并触发狂暴压制！"
+                battle.interTeamEvents.append(msg)
+                interTeamBanner = msg
+                for rIdx in battle.lanes.indices where rIdx != laneIdx && !battle.lanes[rIdx].completed {
+                    if interferenceToLane == nil { interferenceToLane = battle.lanes[rIdx].laneIndex }
+                }
+            }
+
             if lane.bossHP == 0 {
                 lane.completed = true
+                if battle.firstFinishTeam == nil, let winTeam = lane.teamIndices.first {
+                    battle.firstFinishTeam = winTeam
+                }
                 markLaneCleared(&lane, battleKind: battle.kind)
             }
 
             battle.lanes[laneIdx] = lane
             if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
-                battle.finished = true
-                battle.winningTeamIndex = battle.lanes.first(where: \.completed)?.damageByTeam.max(by: { $0.value < $1.value })?.key
-                state.clearedStages = max(state.clearedStages, battle.stage)
-                if state.currentStage < state.config.totalStages {
-                    state.currentStage = battle.stage + 1
-                }
+                finalizeBattle(&battle, timedOut: false)
             }
             state.activeBattle = battle
             state.updatedAt = now
@@ -1326,7 +1390,9 @@ public struct AutoChessEngine: Codable, Equatable {
                 batteriesConsumed: batteriesConsumed,
                 revivedStudentIDs: revived,
                 stunnedStudentIDs: [],
-                scoreAwards: scoreAwards
+                scoreAwards: scoreAwards,
+                interTeamBanner: interTeamBanner,
+                interferenceToLane: interferenceToLane
             )
         } else {
             // Quiz failed -> Boss shield rebound knocks down an alive frontline hero (with rageMark) and heals 8%.
@@ -1443,6 +1509,71 @@ public struct AutoChessEngine: Codable, Equatable {
             for hero in state.heroes where lane.heroVitals[hero.id] != nil {
                 _ = grantScore(to: hero.id, amount: 5)
             }
+        }
+    }
+
+    /// Preview speed clear grade (`S`/`A`/`B`/`C`) and time-bonus points for a given remaining ratio.
+    public static func timeGradeAndBonus(remaining: Double, limit: Double, timedOut: Bool = false) -> (grade: String, bonus: Int) {
+        if timedOut || remaining <= 0.01 { return ("C", 0) }
+        let ratio = limit > 0 ? remaining / limit : 0
+        if ratio >= 0.45 { return ("S", 5) }
+        if ratio >= 0.25 { return ("A", 3) }
+        if ratio >= 0.10 { return ("B", 2) }
+        return ("C", 1)
+    }
+
+    private static func teamLabel(_ index: Int) -> String {
+        switch index {
+        case 0: return "红队"
+        case 1: return "蓝队"
+        default: return "黄队"
+        }
+    }
+
+    private mutating func finalizeBattle(_ battle: inout AutoChessBattleState, timedOut: Bool) {
+        guard !battle.finished else { return }
+        battle.finished = true
+        battle.timedOut = timedOut
+
+        let eval = Self.timeGradeAndBonus(remaining: battle.timeRemaining, limit: battle.timeLimit, timedOut: timedOut)
+        battle.clearGrade = eval.grade
+
+        let winnerTeam: Int?
+        if let firstFin = battle.firstFinishTeam {
+            winnerTeam = firstFin
+        } else if battle.lanes.count == 1 {
+            winnerTeam = battle.lanes[0].damageByTeam.max(by: { $0.value < $1.value })?.key ?? battle.lanes[0].teamIndices.first
+        } else {
+            winnerTeam = battle.lanes
+                .max(by: { $0.progressFraction < $1.progressFraction })?
+                .teamIndices.first
+        }
+        battle.winningTeamIndex = winnerTeam
+
+        // Award remaining-time speed bonus points directly to heroes & team totals!
+        var bonusByTeam: [Int: Int] = [:]
+        if eval.bonus > 0 {
+            if state.config.mode.isTeamMode {
+                for t in activeTeamIndices {
+                    let teamPts = (t == winnerTeam) ? eval.bonus : max(1, eval.bonus / 2)
+                    bonusByTeam[t] = teamPts
+                    state.teamBonusScores[t, default: 0] += teamPts
+                    for hero in state.heroes where hero.teamIndex == t {
+                        _ = grantScore(to: hero.id, amount: max(1, teamPts / 2))
+                    }
+                }
+            } else {
+                bonusByTeam[0] = eval.bonus
+                for hero in state.heroes {
+                    _ = grantScore(to: hero.id, amount: eval.bonus)
+                }
+            }
+        }
+        battle.timeBonusPoints = bonusByTeam
+
+        state.clearedStages = max(state.clearedStages, battle.stage)
+        if state.currentStage < state.config.totalStages {
+            state.currentStage = battle.stage + 1
         }
     }
 

@@ -633,6 +633,24 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
     public var highlightScoreAwarded: Int
     public var completed: Bool
     public var failed: Bool
+    public var moraleBoostRemaining: Double
+    public var clearedMobs: Bool
+
+    /// Combined completion fraction (`0.0...1.0`) across mob waves (40%) and Boss HP (60%) for live team race bars.
+    public var progressFraction: Double {
+        if completed { return 1.0 }
+        let mobPart: Double
+        if clearedMobs || mobHP <= 0 {
+            mobPart = 1.0
+        } else {
+            let waves = Double(max(1, totalWaves))
+            let completedWaves = Double(max(0, waveIndex - 1))
+            let curFrac = 1.0 - Double(max(0, mobHP)) / Double(max(1, mobMaxHP))
+            mobPart = min(1.0, max(0.0, (completedWaves + curFrac) / waves))
+        }
+        let bossPart = 1.0 - Double(max(0, bossHP)) / Double(max(1, bossMaxHP))
+        return min(1.0, max(0.0, mobPart * 0.40 + bossPart * 0.60))
+    }
 
     public init(
         laneIndex: Int,
@@ -655,7 +673,9 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         damageByTeam: [Int: Int] = [:],
         highlightScoreAwarded: Int = 0,
         completed: Bool = false,
-        failed: Bool = false
+        failed: Bool = false,
+        moraleBoostRemaining: Double = 0,
+        clearedMobs: Bool = false
     ) {
         self.laneIndex = laneIndex
         self.teamIndices = teamIndices
@@ -678,6 +698,43 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         self.highlightScoreAwarded = highlightScoreAwarded
         self.completed = completed
         self.failed = failed
+        self.moraleBoostRemaining = moraleBoostRemaining
+        self.clearedMobs = clearedMobs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case laneIndex, teamIndices, waveIndex, totalWaves, mobHP, mobMaxHP
+        case bossSpecies, bossName, bossHP, bossMaxHP, shieldThresholds
+        case triggeredShields, shieldActive, shieldHP, shieldMaxHP
+        case heroVitals, minionHP, damageByTeam, highlightScoreAwarded
+        case completed, failed, moraleBoostRemaining, clearedMobs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        laneIndex = try c.decode(Int.self, forKey: .laneIndex)
+        teamIndices = try c.decode([Int].self, forKey: .teamIndices)
+        waveIndex = try c.decode(Int.self, forKey: .waveIndex)
+        totalWaves = try c.decode(Int.self, forKey: .totalWaves)
+        mobHP = try c.decode(Int.self, forKey: .mobHP)
+        mobMaxHP = try c.decode(Int.self, forKey: .mobMaxHP)
+        bossSpecies = try c.decode(String.self, forKey: .bossSpecies)
+        bossName = try c.decode(String.self, forKey: .bossName)
+        bossHP = try c.decode(Int.self, forKey: .bossHP)
+        bossMaxHP = try c.decode(Int.self, forKey: .bossMaxHP)
+        shieldThresholds = try c.decode([Double].self, forKey: .shieldThresholds)
+        triggeredShields = try c.decode(Int.self, forKey: .triggeredShields)
+        shieldActive = try c.decode(Bool.self, forKey: .shieldActive)
+        shieldHP = try c.decode(Int.self, forKey: .shieldHP)
+        shieldMaxHP = try c.decode(Int.self, forKey: .shieldMaxHP)
+        heroVitals = try c.decode([String: AutoChessHeroBattleVital].self, forKey: .heroVitals)
+        minionHP = try c.decode([UUID: Int].self, forKey: .minionHP)
+        damageByTeam = try c.decode([Int: Int].self, forKey: .damageByTeam)
+        highlightScoreAwarded = try c.decode(Int.self, forKey: .highlightScoreAwarded)
+        completed = try c.decode(Bool.self, forKey: .completed)
+        failed = try c.decode(Bool.self, forKey: .failed)
+        moraleBoostRemaining = try c.decodeIfPresent(Double.self, forKey: .moraleBoostRemaining) ?? 0
+        clearedMobs = try c.decodeIfPresent(Bool.self, forKey: .clearedMobs) ?? (mobHP <= 0)
     }
 }
 
@@ -689,6 +746,15 @@ public struct AutoChessBattleState: Codable, Equatable {
     public var lanes: [AutoChessLaneBattle]
     public var finished: Bool
     public var winningTeamIndex: Int?
+    public var timeLimit: Double
+    public var timeRemaining: Double
+    public var clearGrade: String?
+    public var timeBonusPoints: [Int: Int]
+    public var firstMobClearTeam: Int?
+    public var firstShieldBreakTeam: Int?
+    public var firstFinishTeam: Int?
+    public var interTeamEvents: [String]
+    public var timedOut: Bool
 
     public init(
         stage: Int,
@@ -696,7 +762,16 @@ public struct AutoChessBattleState: Codable, Equatable {
         elapsed: Double = 0,
         lanes: [AutoChessLaneBattle],
         finished: Bool = false,
-        winningTeamIndex: Int? = nil
+        winningTeamIndex: Int? = nil,
+        timeLimit: Double = 60,
+        timeRemaining: Double? = nil,
+        clearGrade: String? = nil,
+        timeBonusPoints: [Int: Int] = [:],
+        firstMobClearTeam: Int? = nil,
+        firstShieldBreakTeam: Int? = nil,
+        firstFinishTeam: Int? = nil,
+        interTeamEvents: [String] = [],
+        timedOut: Bool = false
     ) {
         self.stage = stage
         self.kind = kind
@@ -704,6 +779,42 @@ public struct AutoChessBattleState: Codable, Equatable {
         self.lanes = lanes
         self.finished = finished
         self.winningTeamIndex = winningTeamIndex
+        self.timeLimit = timeLimit
+        self.timeRemaining = timeRemaining ?? timeLimit
+        self.clearGrade = clearGrade
+        self.timeBonusPoints = timeBonusPoints
+        self.firstMobClearTeam = firstMobClearTeam
+        self.firstShieldBreakTeam = firstShieldBreakTeam
+        self.firstFinishTeam = firstFinishTeam
+        self.interTeamEvents = interTeamEvents
+        self.timedOut = timedOut
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stage, kind, elapsed, lanes, finished, winningTeamIndex
+        case timeLimit, timeRemaining, clearGrade, timeBonusPoints
+        case firstMobClearTeam, firstShieldBreakTeam, firstFinishTeam
+        case interTeamEvents, timedOut
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage = try c.decode(Int.self, forKey: .stage)
+        kind = try c.decode(AutoChessBattleKind.self, forKey: .kind)
+        elapsed = try c.decode(Double.self, forKey: .elapsed)
+        lanes = try c.decode([AutoChessLaneBattle].self, forKey: .lanes)
+        finished = try c.decode(Bool.self, forKey: .finished)
+        winningTeamIndex = try c.decodeIfPresent(Int.self, forKey: .winningTeamIndex)
+        let lim = try c.decodeIfPresent(Double.self, forKey: .timeLimit) ?? 60
+        timeLimit = lim
+        timeRemaining = try c.decodeIfPresent(Double.self, forKey: .timeRemaining) ?? max(0, lim - elapsed)
+        clearGrade = try c.decodeIfPresent(String.self, forKey: .clearGrade)
+        timeBonusPoints = try c.decodeIfPresent([Int: Int].self, forKey: .timeBonusPoints) ?? [:]
+        firstMobClearTeam = try c.decodeIfPresent(Int.self, forKey: .firstMobClearTeam)
+        firstShieldBreakTeam = try c.decodeIfPresent(Int.self, forKey: .firstShieldBreakTeam)
+        firstFinishTeam = try c.decodeIfPresent(Int.self, forKey: .firstFinishTeam)
+        interTeamEvents = try c.decodeIfPresent([String].self, forKey: .interTeamEvents) ?? []
+        timedOut = try c.decodeIfPresent(Bool.self, forKey: .timedOut) ?? false
     }
 }
 
@@ -712,15 +823,24 @@ public struct AutoChessBattleStepResult: Equatable {
     public var waitingForQuizLanes: [Int]
     public var newlyCompletedLanes: [Int]
     public var battleFinished: Bool
+    public var interTeamBanner: String?
+    public var interferenceFromLane: Int?
+    public var interferenceToLane: Int?
 
     public init(
         waitingForQuizLanes: [Int] = [],
         newlyCompletedLanes: [Int] = [],
-        battleFinished: Bool = false
+        battleFinished: Bool = false,
+        interTeamBanner: String? = nil,
+        interferenceFromLane: Int? = nil,
+        interferenceToLane: Int? = nil
     ) {
         self.waitingForQuizLanes = waitingForQuizLanes
         self.newlyCompletedLanes = newlyCompletedLanes
         self.battleFinished = battleFinished
+        self.interTeamBanner = interTeamBanner
+        self.interferenceFromLane = interferenceFromLane
+        self.interferenceToLane = interferenceToLane
     }
 }
 
@@ -733,6 +853,8 @@ public struct AutoChessQuizOutcome: Equatable {
     public var revivedStudentIDs: [String]
     public var stunnedStudentIDs: [String]
     public var scoreAwards: [String: Int]
+    public var interTeamBanner: String?
+    public var interferenceToLane: Int?
 
     public init(
         shieldBroken: Bool,
@@ -741,7 +863,9 @@ public struct AutoChessQuizOutcome: Equatable {
         batteriesConsumed: Int,
         revivedStudentIDs: [String],
         stunnedStudentIDs: [String],
-        scoreAwards: [String: Int]
+        scoreAwards: [String: Int],
+        interTeamBanner: String? = nil,
+        interferenceToLane: Int? = nil
     ) {
         self.shieldBroken = shieldBroken
         self.rebound = rebound
@@ -750,6 +874,8 @@ public struct AutoChessQuizOutcome: Equatable {
         self.revivedStudentIDs = revivedStudentIDs
         self.stunnedStudentIDs = stunnedStudentIDs
         self.scoreAwards = scoreAwards
+        self.interTeamBanner = interTeamBanner
+        self.interferenceToLane = interferenceToLane
     }
 }
 

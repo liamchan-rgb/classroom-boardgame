@@ -59,6 +59,7 @@ struct AutoChessMobActor: Identifiable, Equatable {
     var x: CGFloat
     var y: CGFloat
     var targetX: CGFloat
+    var facing: CGFloat // -1 facing left (standard), +1 facing right (2-team right half mirror)
     var hp: Int
     var maxHP: Int
     var enteredAt: Date
@@ -73,10 +74,12 @@ struct AutoChessUnitPose: Identifiable, Equatable {
     let laneIndex: Int
     let teamIndex: Int
     let ownerID: String
+    let ownerName: String
     let isHero: Bool
     let species: String
     let classID: String
     let star: Int
+    let power: Int
     var x: CGFloat
     var y: CGFloat
     var scale: CGFloat
@@ -175,6 +178,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
     @Published var bossCastAt: [Int: Date] = [:]
     @Published var bossCompletedAt: [Int: Date] = [:]
     @Published var showdownChestOpen = false
+    @Published var activeInterTeamBanner: (text: String, at: Date)? = nil
 
     // Ground 4-second waterfall show
     @Published var groundPrep: AutoChessGroundPrepState?
@@ -223,6 +227,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
         bossCompletedAt = [:]
         groundPrep = nil
         showdownChestOpen = false
+        activeInterTeamBanner = nil
         lastSyncedBattleKey = ""
     }
 
@@ -444,11 +449,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
 
-            // Advance active mobs toward frontline
+            // Advance active mobs toward frontline (supports left-moving and right-moving mirrored mobs!)
             for idx in mobs.indices where mobs[idx].laneIndex == lane.laneIndex {
                 if mobs[idx].dead { continue }
-                if mobs[idx].x > mobs[idx].targetX {
-                    mobs[idx].x = max(mobs[idx].targetX, mobs[idx].x - CGFloat(46.0 * dt))
+                let dx = mobs[idx].targetX - mobs[idx].x
+                if abs(dx) > 2 {
+                    let step = CGFloat(46.0 * dt)
+                    mobs[idx].x += dx > 0 ? min(step, dx) : max(-step, dx)
                 } else if randUnit() < 0.025 {
                     mobs[idx].attackAt = now
                 }
@@ -463,8 +470,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
 
-            // Drive hero & minion attacks / projectiles
-            let speedFactor = beastTier >= .silver ? 0.72 : (beastTier >= .bronze ? 0.85 : 1.0)
+            // Drive hero & minion attacks / projectiles (accelerated when Morale Surge is active!)
+            let moraleFactor = lane.moraleBoostRemaining > 0 ? 0.72 : 1.0
+            let speedFactor = (beastTier >= .silver ? 0.72 : (beastTier >= .bronze ? 0.85 : 1.0)) * moraleFactor
             let laneUnitIndices = units.indices.filter { units[$0].laneIndex == lane.laneIndex }
             for idx in laneUnitIndices {
                 var u = units[idx]
@@ -479,13 +487,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 if u.isMelee {
                     u.lungeAt = now
                     if beastTier >= .bronze {
-                        appendFX(clipID: "wind_dash_step", anchor: CGPoint(x: u.x + 22, y: u.y), scale: 1.2 * u.scale, now: now)
+                        appendFX(clipID: "wind_dash_step", anchor: CGPoint(x: u.x + u.facing * 22, y: u.y), scale: 1.2 * u.scale, direction: u.facing, now: now)
                     }
                 }
 
                 // Choose target point (nearest alive mob or Boss)
                 let targetInfo = pickTarget(in: lane, battle: battle)
-                let shooterChest = CGPoint(x: u.x + 26 * u.scale, y: u.y - 44 * u.scale)
+                let shooterChest = CGPoint(x: u.x + u.facing * 26 * u.scale, y: u.y - 44 * u.scale)
 
                 if !u.isMelee {
                     // Spread fan volley for 3★/5★ heroes
@@ -736,6 +744,38 @@ final class AutoChessBattleChoreographer: ObservableObject {
         }
     }
 
+    func triggerCrossTeamInterference(fromLane: Int, toLane: Int?, banner: String) {
+        let now = Date()
+        activeInterTeamBanner = (banner, now)
+        triggerShake(amplitude: 5.5, now: now)
+        triggerFlash(color: Color.orange, alpha: 0.24, now: now)
+
+        let src = units.first(where: { $0.laneIndex == fromLane && $0.isHero }).map { CGPoint(x: $0.x, y: $0.y - 52) }
+            ?? CGPoint(x: fromLane == 0 ? 240 : 1040, y: 470)
+        if let toLane, let dstBoss = bossPositions[toLane] {
+            let dst = CGPoint(x: dstBoss.x, y: dstBoss.y - 70)
+            for k in 0..<3 {
+                appendProjectile(
+                    clipID: k == 1 ? "skybreaker_lance" : "wind_thunder_bolt",
+                    from: src,
+                    to: dst,
+                    scale: 2.0,
+                    delay: Double(k) * 0.08,
+                    flight: 0.36,
+                    arc: 46,
+                    now: now
+                )
+            }
+            appendFX(clipID: "holy_sunburst_39", anchor: dst, scale: 2.1, delay: 0.32, now: now)
+            spawnNumber("护盾强化!", at: CGPoint(x: dst.x, y: dst.y - 48), kind: .shield, rank: 1, now: now)
+        }
+        // Highlight leading lane with morale aura!
+        for u in units where u.laneIndex == fromLane && u.isHero {
+            appendFX(clipID: "holy_blessing_17", anchor: CGPoint(x: u.x, y: u.y), scale: 1.7, now: now)
+            spawnNumber("狂暴+30%!", at: CGPoint(x: u.x, y: u.y - 82), kind: .buff, rank: 1, now: now)
+        }
+    }
+
     // MARK: - Helpers & Spawners
 
     private func desiredMobCount(battle: AutoChessBattleState, engine: AutoChessEngine) -> Int {
@@ -753,16 +793,31 @@ final class AutoChessBattleChoreographer: ObservableObject {
     ) {
         let pool = battle.stage >= 4 ? Self.eliteMobPool : Self.forestMobPool
         let laneBounds = laneYBounds(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
-        let startX: CGFloat = battle.lanes.count >= 3 ? 860 : 810
-        let endX: CGFloat = 1130
+        let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
+        let mobFacing: CGFloat = isRightMirror ? 1 : -1
+
+        let xRange: (CGFloat, CGFloat) = {
+            if battle.kind == .standardWave && battle.lanes.count == 2 {
+                return lane.laneIndex == 0 ? (435, 585) : (695, 845)
+            }
+            if battle.kind == .standardWave && battle.lanes.count >= 3 {
+                switch lane.laneIndex {
+                case 0: return (290, 395)
+                case 1: return (705, 810)
+                default: return (1120, 1225)
+                }
+            }
+            return (780, 1120)
+        }()
 
         for i in 0..<max(0, count) {
             let species = pool[Int(nextRand() % UInt64(pool.count))]
-            let fracY = CGFloat(0.20 + 0.65 * randUnit())
+            let fracY = CGFloat(0.18 + 0.68 * randUnit())
             let y = laneBounds.minY + (laneBounds.maxY - laneBounds.minY) * fracY
-            let targetX = startX + CGFloat(randUnit()) * (endX - startX)
-            let spawnX = targetX + (stagger ? 90 : 140)
-            let mobHP = max(14, (lane.mobMaxHP / max(3, desiredMobCount(battle: battle, engine: engine))))
+            let targetX = xRange.0 + CGFloat(randUnit()) * (xRange.1 - xRange.0)
+            let spawnOffset: CGFloat = (stagger ? 65 : 105) * (isRightMirror ? -1 : 1)
+            let spawnX = min(1240, max(40, targetX + spawnOffset))
+            let mobHP = max(18, (lane.mobMaxHP / max(3, desiredMobCount(battle: battle, engine: engine))))
             let delay = stagger ? Double(i) * 0.10 : Double(i) * 0.14
             mobs.append(AutoChessMobActor(
                 id: UUID(),
@@ -771,6 +826,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 x: spawnX,
                 y: y,
                 targetX: targetX,
+                facing: mobFacing,
                 hp: mobHP,
                 maxHP: mobHP,
                 enteredAt: now.addingTimeInterval(delay),
@@ -792,12 +848,17 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let state = engine.state
         let laneHeroes = state.heroes.filter { !state.config.mode.isTeamMode || lane.teamIndices.contains($0.teamIndex) }
         let bounds = laneYBounds(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        let isTwoTeamMirror = battle.kind == .standardWave && battle.lanes.count == 2
+        let isThreeTeamCols = battle.kind == .standardWave && battle.lanes.count >= 3
+        let isRightMirror = isTwoTeamMirror && lane.laneIndex == 1
+        let facing: CGFloat = isRightMirror ? -1 : 1
         let scale: CGFloat = {
-            if battle.kind == .teamShowdown || battle.kind == .finalBoss { return 0.78 }
-            if battle.lanes.count >= 3 { return 0.72 }
-            if battle.lanes.count == 2 { return 0.84 }
+            if battle.kind == .teamShowdown || battle.kind == .finalBoss { return 0.86 }
+            if isThreeTeamCols { return 0.78 }
+            if isTwoTeamMirror { return 0.90 }
             return 0.96
         }()
+        let catalog = (try? GameCatalog.initial()) ?? (try! GameCatalog.initial())
 
         // Showdown positions teams at left/right or triangle corners!
         if battle.kind == .teamShowdown && state.config.mode.isTeamMode {
@@ -805,31 +866,34 @@ final class AutoChessBattleChoreographer: ObservableObject {
             for (hIdx, hero) in laneHeroes.enumerated() {
                 let teamPosIndex = teams.firstIndex(of: hero.teamIndex) ?? 0
                 let basePt: CGPoint
-                let facing: CGFloat
+                let unitFacing: CGFloat
                 if teams.count >= 3 {
-                    let centers = [CGPoint(x: 240, y: 310), CGPoint(x: 1020, y: 310), CGPoint(x: 640, y: 580)]
+                    let centers = [CGPoint(x: 240, y: 360), CGPoint(x: 1020, y: 360), CGPoint(x: 640, y: 560)]
                     let c = centers[teamPosIndex % 3]
                     basePt = CGPoint(x: c.x + CGFloat((hIdx % 2) * 70 - 35), y: c.y + CGFloat((hIdx / 2) * 55))
-                    facing = teamPosIndex == 1 ? -1 : 1
+                    unitFacing = teamPosIndex == 1 ? -1 : 1
                 } else {
                     let isLeft = teamPosIndex == 0
-                    basePt = CGPoint(x: isLeft ? 220 + CGFloat((hIdx % 2) * 80) : 1050 - CGFloat((hIdx % 2) * 80), y: 340 + CGFloat(hIdx) * 68)
-                    facing = isLeft ? 1 : -1
+                    basePt = CGPoint(x: isLeft ? 210 + CGFloat((hIdx % 2) * 80) : 1070 - CGFloat((hIdx % 2) * 80), y: 400 + CGFloat(hIdx % 3) * 65)
+                    unitFacing = isLeft ? 1 : -1
                 }
                 let row = AutoChessEngine.formationRow(forClass: hero.classID)
+                let hStats = engine.heroCombatStats(for: hero, synergies: engine.activeSynergies(forTeam: hero.teamIndex), catalog: catalog)
                 result.append(AutoChessUnitPose(
                     id: hero.id,
                     laneIndex: lane.laneIndex,
                     teamIndex: hero.teamIndex,
                     ownerID: hero.id,
+                    ownerName: hero.name,
                     isHero: true,
                     species: hero.classID,
                     classID: hero.classID,
                     star: hero.star,
+                    power: hStats.attack + hStats.maxHP / 5,
                     x: basePt.x,
                     y: basePt.y,
                     scale: scale,
-                    facing: facing,
+                    facing: unitFacing,
                     isMelee: row == .front,
                     projectileClip: projectileForClass(hero.classID),
                     nextActAt: now.addingTimeInterval(0.3 + Double(hIdx) * 0.16),
@@ -837,19 +901,22 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 ))
                 for (mIdx, m) in engine.visibleMinions(for: hero).enumerated() {
                     let mRow = AutoChessEngine.formationRow(forMinion: m.species)
+                    let mStats = engine.minionCombatStats(for: m, catalog: catalog)
                     result.append(AutoChessUnitPose(
                         id: m.id.uuidString,
                         laneIndex: lane.laneIndex,
                         teamIndex: hero.teamIndex,
                         ownerID: hero.id,
+                        ownerName: hero.name,
                         isHero: false,
                         species: m.species,
                         classID: hero.classID,
                         star: m.star,
-                        x: basePt.x + facing * CGFloat(55 + mIdx * 24),
-                        y: basePt.y + CGFloat((mIdx % 2 == 0) ? 26 : -24),
-                        scale: scale * (m.star == 3 ? 0.92 : (m.star == 2 ? 0.78 : 0.64)),
-                        facing: facing,
+                        power: mStats.attack + mStats.maxHP / 5,
+                        x: basePt.x + unitFacing * CGFloat(74 + mIdx * 36),
+                        y: basePt.y + CGFloat((mIdx % 2 == 0) ? 28 : -24),
+                        scale: scale * (m.star >= 3 ? 1.24 : (m.star == 2 ? 1.06 : 0.88)),
+                        facing: unitFacing,
                         isMelee: mRow == .front,
                         projectileClip: projectileForMinion(m.species),
                         nextActAt: now.addingTimeInterval(0.45 + Double(mIdx) * 0.2),
@@ -860,33 +927,50 @@ final class AutoChessBattleChoreographer: ObservableObject {
             return result
         }
 
-        // Standard / Parallel / FinalBoss 2.5D ground placement
+        // Standard Solo / 2-Team Left-Right Mirror / 3-Team Side-by-Side Columns / FinalBoss
         let backHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .back }
         let midHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .mid }
         let frontHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .front }
+
+        let rowXs: (back: CGFloat, mid: CGFloat, front: CGFloat) = {
+            if isTwoTeamMirror {
+                return isRightMirror ? (1165, 1085, 1015) : (115, 195, 265)
+            }
+            if isThreeTeamCols {
+                switch lane.laneIndex {
+                case 0: return (84, 128, 170)
+                case 1: return (502, 546, 588)
+                default: return (922, 966, 1008)
+                }
+            }
+            return (175, 300, 425)
+        }()
 
         func placeRow(_ rowHeroes: [AutoChessHero], xBase: CGFloat) {
             let count = max(1, rowHeroes.count)
             for (i, hero) in rowHeroes.enumerated() {
                 let frac = Double(i + 1) / Double(count + 1)
                 let hy = bounds.minY + (bounds.maxY - bounds.minY) * CGFloat(frac)
-                // Diagonal isometric stagger (like MeadowBattleFormation) so lower-row heads never collide with upper-row nameplates
-                let staggerX: CGFloat = count <= 1 ? 0 : CGFloat(i) * 42 - CGFloat(count - 1) * 21
+                let stepX: CGFloat = isThreeTeamCols ? 18 : (isTwoTeamMirror ? 26 : 38)
+                let staggerX: CGFloat = (count <= 1 ? 0 : CGFloat(i) * stepX - CGFloat(count - 1) * stepX * 0.5) * facing
                 let hx = xBase + staggerX
                 let isMelee = AutoChessEngine.formationRow(forClass: hero.classID) == .front
+                let hStats = engine.heroCombatStats(for: hero, synergies: engine.activeSynergies(forTeam: hero.teamIndex), catalog: catalog)
                 result.append(AutoChessUnitPose(
                     id: hero.id,
                     laneIndex: lane.laneIndex,
                     teamIndex: hero.teamIndex,
                     ownerID: hero.id,
+                    ownerName: hero.name,
                     isHero: true,
                     species: hero.classID,
                     classID: hero.classID,
                     star: hero.star,
+                    power: hStats.attack + hStats.maxHP / 5,
                     x: hx,
                     y: hy,
                     scale: scale,
-                    facing: 1,
+                    facing: facing,
                     isMelee: isMelee,
                     projectileClip: projectileForClass(hero.classID),
                     nextActAt: now.addingTimeInterval(0.25 + Double(result.count) * 0.14),
@@ -896,22 +980,29 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 let minions = engine.visibleMinions(for: hero)
                 for (mIdx, m) in minions.enumerated() {
                     let mRow = AutoChessEngine.formationRow(forMinion: m.species)
-                    let mX: CGFloat = mRow == .front ? max(hx + 86, 515) : (mRow == .mid ? max(hx + 58, 395) : max(145, hx - 52))
-                    let mSpreadY: CGFloat = minions.count == 1 ? 14 : CGFloat((mIdx - (minions.count - 1) / 2) * 34)
-                    let mY = min(bounds.maxY - 6, max(bounds.minY + 6, hy + mSpreadY))
+                    let mStats = engine.minionCombatStats(for: m, catalog: catalog)
+                    let advance: CGFloat = isThreeTeamCols
+                        ? (mRow == .front ? 86 : 62)
+                        : (isTwoTeamMirror ? (mRow == .front ? 128 : 96) : (mRow == .front ? 148 : 108))
+                    let mX = hx + facing * (advance + CGFloat(mIdx) * (isThreeTeamCols ? 24 : 34))
+                    let mSpreadY: CGFloat = minions.count == 1 ? 16 : CGFloat((mIdx - (minions.count - 1) / 2) * 42)
+                    let mY = min(bounds.maxY + 8, max(bounds.minY - 8, hy + mSpreadY))
                     result.append(AutoChessUnitPose(
                         id: m.id.uuidString,
                         laneIndex: lane.laneIndex,
                         teamIndex: hero.teamIndex,
                         ownerID: hero.id,
+                        ownerName: hero.name,
                         isHero: false,
                         species: m.species,
                         classID: hero.classID,
                         star: m.star,
-                        x: mX + CGFloat(mIdx * 20),
+                        power: mStats.attack + mStats.maxHP / 5,
+                        x: mX,
                         y: mY,
-                        scale: scale * (m.star == 3 ? 0.94 : (m.star == 2 ? 0.80 : 0.66)),
-                        facing: 1,
+                        // Dramatically larger star scaling: 1★ clear, 2★ hero-sized, 3★ towering beast!
+                        scale: scale * (m.star >= 3 ? 1.32 : (m.star == 2 ? 1.10 : 0.92)),
+                        facing: facing,
                         isMelee: mRow == .front,
                         projectileClip: projectileForMinion(m.species),
                         nextActAt: now.addingTimeInterval(0.35 + Double(mIdx) * 0.22),
@@ -921,9 +1012,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
             }
         }
 
-        placeRow(backHeroes, xBase: 190)
-        placeRow(midHeroes, xBase: 325)
-        placeRow(frontHeroes, xBase: 460)
+        placeRow(backHeroes, xBase: rowXs.back)
+        placeRow(midHeroes, xBase: rowXs.mid)
+        placeRow(frontHeroes, xBase: rowXs.front)
         return result
     }
 
@@ -933,26 +1024,19 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let count = max(1, heroes.count)
         for (i, hero) in heroes.enumerated() {
             let row = AutoChessEngine.formationRow(forClass: hero.classID)
-            let x: CGFloat = row == .front ? 455 : (row == .mid ? 325 : 190)
-            let y: CGFloat = 435 + CGFloat(i + 1) * (215 / CGFloat(count + 1))
+            let x: CGFloat = row == .front ? 430 : (row == .mid ? 305 : 180)
+            let y: CGFloat = 415 + CGFloat(i + 1) * (175 / CGFloat(count + 1))
             map[hero.id] = CGPoint(x: x, y: y)
         }
         return map
     }
 
     private func laneYBounds(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (minY: CGFloat, maxY: CGFloat) {
-        if kind == .finalBoss || kind == .teamShowdown || laneCount <= 1 {
-            // Strictly anchored on the sunlit clearing / marble terrace, cleanly above foreground meadow rocks!
-            return (392, 576)
+        // ALL modes (Solo, 2-Team Left-Right Mirror, 3-Team Side-by-Side, FinalBoss) stand on ONE natural ground plane!
+        if kind == .standardWave && laneCount >= 2 {
+            return (410, 588)
         }
-        if laneCount == 2 {
-            return laneIndex == 0 ? (315, 448) : (522, 650)
-        }
-        switch laneIndex {
-        case 0: return (215, 312)
-        case 1: return (378, 478)
-        default: return (545, 652)
-        }
+        return (392, 576)
     }
 
     private func bossAnchor(lane: AutoChessLaneBattle, battle: AutoChessBattleState, teamCount: Int) -> CGPoint {
@@ -966,11 +1050,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
             return CGPoint(x: 955, y: 585)
         }
         if battle.lanes.count == 2 {
-            return lane.laneIndex == 0 ? CGPoint(x: 965, y: 425) : CGPoint(x: 965, y: 632)
+            // Left-Right Mirror Arena: Red's Boss at center-left, Blue's Boss at center-right!
+            return lane.laneIndex == 0 ? CGPoint(x: 515, y: 562) : CGPoint(x: 765, y: 562)
         }
         if battle.lanes.count >= 3 {
-            let ys: [CGFloat] = [302, 464, 636]
-            return CGPoint(x: 970, y: ys[min(2, lane.laneIndex)])
+            // 3-Column Arena: Left / Center / Right on one unified horizon!
+            let xs: [CGFloat] = [342, 758, 1176]
+            return CGPoint(x: xs[min(2, lane.laneIndex)], y: 560)
         }
         return CGPoint(x: 960, y: 565)
     }
@@ -1056,6 +1142,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
         fxList.removeAll { now.timeIntervalSince($0.playedAt) > 1.3 }
         floatNumbers.removeAll { now.timeIntervalSince($0.createdAt) > MeadowBattleNumber.life }
         goldStars.removeAll { now.timeIntervalSince($0.startedAt) > $0.duration + 0.1 }
+        if let banner = activeInterTeamBanner, now.timeIntervalSince(banner.at) > 4.2 {
+            activeInterTeamBanner = nil
+        }
         mobs.removeAll { $0.dead && ($0.deadAt.map { now.timeIntervalSince($0) > MonsterVisualSpec.deathDuration + 0.2 } ?? true) }
     }
 }

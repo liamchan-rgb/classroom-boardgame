@@ -1095,21 +1095,34 @@ enum AutoChessVisualAudit {
         warmSync()
         savePNG(renderStageImage(), name: "05_combat_sky_boss_shield.png")
 
-        // 6. 2-Team Parallel Lanes on Grounded Meadow
+        // 6. 2-Team Left-Right Mirror Arena with BIG Owned Minions, Timer & Cross-Team Interference!
         startOrLog(config: cfg3, students: twoTeamStudents)
         for s in twoTeamStudents {
-            coord.praise(studentID: s.id)
-            coord.praise(studentID: s.id)
+            for _ in 0..<5 { coord.highlight(studentID: s.id) }
         }
         if var eng = coord.engine {
             _ = eng.beginBattle(stage: 2, catalog: catalog)
-            coord.replaceEngineForAudit(eng)
-            coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+            var st = eng.state
+            if var battle = st.activeBattle, battle.lanes.count == 2 {
+                battle.timeRemaining = 41
+                battle.lanes[0].mobHP = 0
+                battle.lanes[0].clearedMobs = true
+                battle.lanes[0].bossSpecies = "caveTroll"
+                battle.lanes[0].bossName = "洞穴巨魔"
+                battle.lanes[0].bossHP = battle.lanes[0].bossMaxHP * 6 / 10
+                battle.lanes[0].moraleBoostRemaining = 8.0
+                battle.lanes[1].mobHP = battle.lanes[1].mobMaxHP / 2
+                st.activeBattle = battle
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.activeInterTeamBanner = ("⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", Date())
         }
         warmSync()
-        savePNG(renderStageImage(), name: "06_combat_meadow_2team_parallel.png")
+        savePNG(renderStageImage(), name: "06_combat_meadow_2team_mirror.png")
 
-        // 7. 3-Team Parallel Lanes on Grounded Meadow
+        // 7. 3-Team Side-by-Side 3-Column Arena on ONE Natural Horizon!
         let threeTeamStudents = [
             AutoChessStudentSetup(id: "t0a", name: "红一", classID: "guardian", teamIndex: 0),
             AutoChessStudentSetup(id: "t0b", name: "红二", classID: "ranger", teamIndex: 0),
@@ -1121,6 +1134,7 @@ enum AutoChessVisualAudit {
         let cfg4 = AutoChessConfig.preset(.standard2h, teamCount: 3, totalStages: 6, mapTheme: .meadow)
         startOrLog(config: cfg4, students: threeTeamStudents)
         for s in threeTeamStudents {
+            coord.highlight(studentID: s.id)
             coord.praise(studentID: s.id)
         }
         if var eng = coord.engine {
@@ -1129,7 +1143,7 @@ enum AutoChessVisualAudit {
             coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         }
         warmSync()
-        savePNG(renderStageImage(), name: "07_combat_meadow_3team_parallel.png")
+        savePNG(renderStageImage(), name: "07_combat_meadow_3team_columns.png")
 
         // 8. Final Boss Colossal Tug-of-War (2-Team)
         startOrLog(config: cfg3, students: twoTeamStudents)
@@ -1153,6 +1167,23 @@ enum AutoChessVisualAudit {
         }
         warmSync()
         savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")
+
+        // 9. Post-Battle Victory & Remaining-Time Speed Bonus Settlement Popup!
+        coord.pendingBattleSummary = AutoChessBattleSummary(
+            stage: 2,
+            totalStages: 6,
+            kind: .standardWave,
+            clearGrade: "S",
+            timeRemaining: 34,
+            timeLimit: 60,
+            timedOut: false,
+            winningTeamIndex: 0,
+            timeBonusPoints: [0: 5, 1: 2],
+            interTeamEvents: ["⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", "🔥 红队率先破盾！团队 +2 分并触发狂暴压制！"],
+            isFinalStage: false
+        )
+        savePNG(renderStageImage(), name: "09_battle_victory_summary.png")
+        coord.pendingBattleSummary = nil
 
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)

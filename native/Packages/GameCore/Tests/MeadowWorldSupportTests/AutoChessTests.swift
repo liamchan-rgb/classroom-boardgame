@@ -431,8 +431,9 @@ final class AutoChessTests: XCTestCase {
             engine.recordAnswer(studentID: s.id, kind: .bookHighlight, catalog: catalog)
         }
         engine.beginBattle(stage: 6, kind: .finalBoss, catalog: catalog)
-        for _ in 0..<15 {
-            _ = engine.stepBattle(dt: 1.0, catalog: catalog)
+        for _ in 0..<45 {
+            let step = engine.stepBattle(dt: 1.0, catalog: catalog)
+            if !step.waitingForQuizLanes.isEmpty { break }
         }
         // Fail once so rageMark is active, then save mid-battle (simulating switching back to picture book).
         _ = try engine.resolveShieldQuiz(laneIndex: 0, answers: [("s1", false)], stars: 2, catalog: catalog)
@@ -490,5 +491,70 @@ final class AutoChessTests: XCTestCase {
         let loaded = try store.load(id: engine.state.id)
         XCTAssertEqual(loaded.config.mapTheme, .skyIsland)
         XCTAssertEqual(loaded.config.resolvedMapTheme, .skyIsland)
+    }
+
+    // 12. Battle countdown timer pauses on shield lock, grants speed-clear time bonus, and triggers cross-team interference.
+    func testBattleTimerBonusPausesOnQuizAndTriggersCrossTeamInterference() throws {
+        let catalog = try makeCatalog()
+        let students: [AutoChessStudentSetup] = [
+            AutoChessStudentSetup(id: "r1", name: "红一", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "r2", name: "红二", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "b1", name: "蓝一", classID: "paladin", teamIndex: 1),
+            AutoChessStudentSetup(id: "b2", name: "蓝二", classID: "archmage", teamIndex: 1)
+        ]
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 2, seed: 42),
+            students: students,
+            catalog: catalog
+        )
+        // Boost Red team significantly more than Blue so Red clears mobs first and triggers cross-team interference!
+        for _ in 0..<12 {
+            engine.recordAnswer(studentID: "r1", kind: .bookHighlight, catalog: catalog)
+            engine.recordAnswer(studentID: "r2", kind: .bookHighlight, catalog: catalog)
+        }
+        for _ in 0..<2 {
+            engine.recordAnswer(studentID: "b1", kind: .bookPraise, catalog: catalog)
+        }
+
+        let startBattle = engine.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        XCTAssertEqual(startBattle.timeLimit, 60)
+        XCTAssertEqual(startBattle.timeRemaining, 60)
+
+        var sawInterference = false
+        for _ in 0..<40 {
+            let step = engine.stepBattle(dt: 1.0, catalog: catalog)
+            if step.interTeamBanner != nil { sawInterference = true }
+            if !step.waitingForQuizLanes.isEmpty { break }
+        }
+        XCTAssertTrue(sawInterference, "Leading team should trigger first-mob-clear cross-team interference")
+        XCTAssertEqual(engine.state.activeBattle?.firstMobClearTeam, 0)
+
+        // While Red's shield is active, stepping should freeze timeRemaining!
+        let remainingBeforeLock = engine.state.activeBattle!.timeRemaining
+        _ = engine.stepBattle(dt: 5.0, catalog: catalog)
+        XCTAssertEqual(engine.state.activeBattle!.timeRemaining, remainingBeforeLock, accuracy: 0.001)
+
+        // Resolve shields and finish battle -> verify speed grade & remaining-time bonus points awarded!
+        let scoreBefore = engine.teamScore(for: 0)
+        for _ in 0..<90 {
+            guard let b = engine.state.activeBattle, !b.finished else { break }
+            if let qLane = b.lanes.first(where: \.shieldActive) {
+                let ids = qLane.laneIndex == 0 ? ["r1", "r2"] : ["b1", "b2"]
+                _ = try engine.resolveShieldQuiz(
+                    laneIndex: qLane.laneIndex,
+                    answers: ids.map { ($0, true) },
+                    stars: 2,
+                    catalog: catalog
+                )
+            } else {
+                _ = engine.stepBattle(dt: 1.0, catalog: catalog)
+            }
+        }
+        let finishedBattle = try XCTUnwrap(engine.state.activeBattle)
+        XCTAssertTrue(finishedBattle.finished)
+        XCTAssertNotNil(finishedBattle.clearGrade)
+        XCTAssertEqual(finishedBattle.firstShieldBreakTeam, 0)
+        XCTAssertGreaterThan(finishedBattle.timeBonusPoints[0] ?? 0, 0)
+        XCTAssertGreaterThan(engine.teamScore(for: 0), scoreBefore)
     }
 }

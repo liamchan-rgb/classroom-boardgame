@@ -70,21 +70,28 @@ private struct AutoChessStageObservedCanvas: View {
                     )
                 }
 
+                // End-of-battle Victory & Speed-Bonus Settlement Card (blocks until teacher confirms!)
+                if let summary = autoChess.pendingBattleSummary {
+                    AutoChessBattleSummaryOverlay(engine: eng, summary: summary)
+                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                }
+
                 // End-of-lesson Championship & MVP Settlement Podium
                 if autoChess.showSettlement {
                     AutoChessSettlementOverlay(engine: eng)
                 }
 
-                // Floating micro toast
-                if let toast = autoChess.recentToast {
+                // Floating micro toast (shifts cleanly below team race strip & yields to interference banner!)
+                if let toast = autoChess.recentToast, choreographer.activeInterTeamBanner == nil {
+                    let hasTeamRaceBar = state.config.mode.isTeamMode && battle?.kind == .standardWave && (battle?.lanes.count ?? 0) >= 2
                     VStack {
                         Text(toast.text)
-                            .font(.system(size: 18, weight: .heavy, design: .rounded))
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 8)
+                            .padding(.horizontal, 18).padding(.vertical, 6)
                             .background(toast.tint.opacity(0.92), in: Capsule())
                             .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-                            .padding(.top, 74)
+                            .padding(.top, hasTeamRaceBar ? 114 : 74)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -112,30 +119,45 @@ private struct AutoChessStageObservedCanvas: View {
             let flashOpacity = computeFlashOpacity(at: now)
 
             ZStack {
-                // Layer 1 & 2: 4-Layer Parallax Meadow Plates or Sky Island Terrace / Arena
+                // Layer 1 & 2: Full Uncropped 4-Layer Meadow Plates or Sky Island Terrace (ZERO top/bottom split!)
                 stageBackdropLayers(
                     theme: theme,
                     stage: battle?.stage ?? state.currentStage,
                     kind: kind,
-                    teamCount: teamCount,
-                    parallelLanes: (isTeam && kind == .standardWave) ? (battle?.lanes.count ?? 1) : 1
+                    teamCount: teamCount
                 )
 
-                // Natural lane dividers for 2-team / 3-team parallel tracks (zero black rounded boxes!)
+                // Vertical Team Arena Dividers + Live Team Race & Synergy Headers (Left-Right Mirror for 2-Team, 3 Columns for 3-Team!)
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
-                    naturalLaneDividers(theme: theme, laneCount: battle.lanes.count)
-                }
-
-                // Left Synergy Rail (Solo mode) or per-lane synergy badges (Team parallel)
-                if !isTeam {
+                    teamArenaDividersAndHeaders(engine: eng, battle: battle, now: now)
+                } else if !isTeam {
                     HStack {
                         synergyRail(synergies: eng.activeSynergies(forTeam: 0))
                             .padding(.leading, 14)
                         Spacer()
                     }
                     .padding(.top, 74)
-                } else if let battle, battle.kind == .standardWave {
-                    teamParallelLaneSidebars(engine: eng, battle: battle)
+                }
+
+                // Live Cross-Team Interference Drama Banner
+                if let banner = choreographer.activeInterTeamBanner,
+                   now.timeIntervalSince(banner.at) < 4.0 {
+                    VStack {
+                        Text(banner.text)
+                            .font(.system(size: 18, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22).padding(.vertical, 8)
+                            .background(
+                                LinearGradient(colors: [Color.orange.opacity(0.94), Color.red.opacity(0.92)], startPoint: .leading, endPoint: .trailing),
+                                in: Capsule()
+                            )
+                            .overlay(Capsule().stroke(Color.yellow, lineWidth: 2))
+                            .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
+                            .padding(.top, 114)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .zIndex(890)
                 }
 
                 // Showdown Central Gold Chest (3-team floating island)
@@ -196,9 +218,8 @@ private struct AutoChessStageObservedCanvas: View {
                         .zIndex(860)
                 }
 
-                // Foreground Parallax Leaves (Meadow single-arena only — omit in 2/3-lane parallel tracks so bottom lanes stay 100% unobstructed!)
-                let isParallelTrack = isTeam && kind == .standardWave && (battle?.lanes.count ?? 1) >= 2
-                if theme == .meadow && kind != .teamShowdown && !isParallelTrack {
+                // Foreground Parallax Leaves (Meadow single-horizon scenes — sits cleanly below our y <= 588 units!)
+                if theme == .meadow && kind != .teamShowdown {
                     if let fg = MeadowBattlePlateProcessor.image(named: "MeadowCampWideCleanForeground", role: .foreground) {
                         Image(uiImage: fg)
                             .resizable()
@@ -234,14 +255,10 @@ private struct AutoChessStageObservedCanvas: View {
         }
     }
 
-    // MARK: - Stage Backdrop & Props
+    // MARK: - Stage Backdrop & Team Arena Dividers (Zero Confusing Top/Bottom Split!)
 
     @ViewBuilder
-    private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int, parallelLanes: Int) -> some View {
-        // For 2-lane / 3-lane parallel tracks, zoom smoothly anchored at `.bottom` (ZERO offset!) so
-        // the sunlit clearing / marble terrace expands upward with ZERO black bottom gap!
-        let groundScale: CGFloat = parallelLanes >= 3 ? 1.78 : (parallelLanes == 2 ? 1.38 : 1.0)
-
+    private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int) -> some View {
         if kind == .teamShowdown && teamCount >= 3 {
             backdropAsset("MiniGameSceneBrawl")
         } else if kind == .teamShowdown && theme == .meadow {
@@ -249,13 +266,12 @@ private struct AutoChessStageObservedCanvas: View {
         } else if theme == .skyIsland {
             ZStack {
                 backdropAsset("SkyBattleStageWide")
-                    .scaleEffect(groundScale, anchor: .bottom)
                 stageGradeTint(stage: stage, kind: kind)
             }
             .frame(width: 1280, height: 720)
             .clipped()
         } else {
-            // Exact MeadowPartyStageView 4-layer order: FarForest -> Ground -> Midground (CleanForeground is above units at zIndex 820!)
+            // Exact MeadowPartyStageView 4-layer order: FarForest -> Ground -> Midground (CleanForeground at zIndex 820)
             ZStack {
                 if let far = MeadowBattlePlateProcessor.image(named: "MeadowCampWideFarForest", role: .farForest) {
                     Image(uiImage: far).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
@@ -266,10 +282,8 @@ private struct AutoChessStageObservedCanvas: View {
                 if let mid = MeadowBattlePlateProcessor.image(named: "MeadowCampWideMidground", role: .midground) {
                     Image(uiImage: mid).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
                 }
-                // Stage color mood wash (noon / amber dusk / moonlit / molten)
                 stageGradeTint(stage: stage, kind: kind)
             }
-            .scaleEffect(groundScale, anchor: .bottom)
             .frame(width: 1280, height: 720)
             .clipped()
         }
@@ -302,73 +316,109 @@ private struct AutoChessStageObservedCanvas: View {
         tint.allowsHitTesting(false)
     }
 
-    // MARK: - Natural Ground Lane Dividers (Zero Black Boxes)
+    /// Left-Right Symmetric Mirror Arena divider & live race header for 2-Team, or 3 Side-by-Side Columns for 3-Team!
+    @ViewBuilder
+    private func teamArenaDividersAndHeaders(engine eng: AutoChessEngine, battle: AutoChessBattleState, now: Date) -> some View {
+        let pulse = 0.72 + 0.28 * abs(sin(now.timeIntervalSinceReferenceDate * 4.0))
+        let sortedByLead = battle.lanes.sorted { $0.progressFraction > $1.progressFraction }
+        let leadLaneIndex = (sortedByLead.first?.progressFraction ?? 0) > (sortedByLead.dropFirst().first?.progressFraction ?? 0) + 0.02
+            ? sortedByLead.first?.laneIndex : nil
 
-    private func naturalLaneDividers(theme: MeadowMapTheme, laneCount: Int) -> some View {
-        let dividerYs: [CGFloat] = laneCount == 2 ? [486] : [344, 512]
-        return ZStack {
-            ForEach(Array(dividerYs.enumerated()), id: \.offset) { _, dy in
-                HStack(spacing: 14) {
-                    ForEach(0..<11, id: \.self) { _ in
-                        if theme == .skyIsland, let bridge = UIImage(named: "SkyBridgeHoriz") {
-                            Image(uiImage: bridge)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(width: 96, height: 22)
-                                .opacity(0.82)
-                        } else if let fence = UIImage(named: "MapTrailFence") {
-                            Image(uiImage: fence)
-                                .resizable()
-                                .interpolation(.none)
-                                .frame(width: 96, height: 24)
-                                .opacity(0.86)
-                        } else {
-                            Capsule()
-                                .fill(Color.white.opacity(0.28))
-                                .frame(width: 96, height: 4)
+        ZStack {
+            if battle.lanes.count == 2 {
+                // Sleek Vertical Energy Midline at x = 640 separating Red (Left) vs Blue (Right)
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [.clear, Color.yellow.opacity(0.55 * pulse), Color.white.opacity(0.82 * pulse), Color.yellow.opacity(0.55 * pulse), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 4, height: 500)
+                    .position(x: 640, y: 410)
+                    .shadow(color: .orange.opacity(0.65), radius: 8)
+                    .zIndex(200)
+
+                // Central VS Race Emblem
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [Color(red: 0.88, green: 0.28, blue: 0.22), Color(red: 0.20, green: 0.46, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: 46, height: 46)
+                        .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.5), radius: 6)
+                    Text("VS")
+                        .font(.system(size: 16, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                }
+                .position(x: 640, y: 185)
+                .zIndex(780)
+            } else if battle.lanes.count >= 3 {
+                // Two Vertical Column Dividers at x = 426 & x = 854
+                ForEach([CGFloat(426), CGFloat(854)], id: \.self) { dx in
+                    Rectangle()
+                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.55), Color.yellow.opacity(0.50), .clear], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 3, height: 480)
+                        .position(x: dx, y: 420)
+                        .zIndex(200)
+                }
+            }
+
+            // Live Head-to-Head Progress Race Strip right under Top HUD!
+            VStack {
+                HStack(spacing: 12) {
+                    ForEach(battle.lanes) { lane in
+                        let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                        let teamColor = AutoChessTeamTheme.color(for: teamIdx)
+                        let pct = Int((lane.progressFraction * 100).rounded())
+                        let isLeading = leadLaneIndex == lane.laneIndex
+                        let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
+                        HStack(spacing: 8) {
+                            HStack(spacing: 4) {
+                                Text(AutoChessTeamTheme.badge(for: teamIdx))
+                                Text(AutoChessTeamTheme.name(for: teamIdx))
+                                    .font(.system(size: 14, weight: .black, design: .rounded))
+                                if isLeading {
+                                    Text("👑领先")
+                                        .font(.system(size: 11, weight: .black))
+                                        .foregroundStyle(.yellow)
+                                }
+                                if lane.moraleBoostRemaining > 0 {
+                                    Text("🔥狂暴")
+                                        .font(.system(size: 11, weight: .black))
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.18)).frame(width: battle.lanes.count == 2 ? 150 : 96, height: 10)
+                                Capsule()
+                                    .fill(LinearGradient(colors: [teamColor, teamColor.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(8, (battle.lanes.count == 2 ? 150 : 96) * CGFloat(lane.progressFraction)), height: 10)
+                            }
+                            Text(lane.completed ? "已击破!" : "\(pct)%")
+                                .font(.system(size: 13, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(lane.completed ? .yellow : .white)
+
+                            if let topSyn = syn.first {
+                                Text("\(topSyn.faction.icon)\(topSyn.totalCount)")
+                                    .font(.system(size: 11, weight: .black))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(synergyTierColor(topSyn.tier), in: Capsule())
+                            }
                         }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(.black.opacity(0.70), in: Capsule())
+                        .overlay(Capsule().stroke(isLeading ? MiniGamePalette.goldBright : teamColor.opacity(0.85), lineWidth: isLeading ? 2 : 1.2))
                     }
                 }
-                .position(x: 640, y: dy)
-                .zIndex(Double(dy))
+                .padding(.top, 70)
+                Spacer()
             }
+            .zIndex(790)
         }
         .allowsHitTesting(false)
-    }
-
-    private func teamParallelLaneSidebars(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
-        ZStack {
-            ForEach(battle.lanes) { lane in
-                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
-                let teamColor = AutoChessTeamTheme.color(for: teamIdx)
-                let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
-                let yPos: CGFloat = battle.lanes.count == 2
-                    ? (lane.laneIndex == 0 ? 385 : 590)
-                    : [265, 428, 598][min(2, lane.laneIndex)]
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        Text(AutoChessTeamTheme.badge(for: teamIdx))
-                        Text(AutoChessTeamTheme.name(for: teamIdx))
-                    }
-                    .font(.system(size: 13, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(teamColor.opacity(0.9), in: Capsule())
-                    .shadow(color: .black.opacity(0.4), radius: 3)
-
-                    ForEach(Array(syn.prefix(2).enumerated()), id: \.offset) { _, s in
-                        Text("\(s.faction.icon)\(s.totalCount) \(s.tier.title)")
-                            .font(.system(size: 11, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8).padding(.vertical, 2)
-                            .background(synergyTierColor(s.tier), in: Capsule())
-                    }
-                }
-                .position(x: 68, y: yPos)
-                .zIndex(780)
-            }
-        }
     }
 
     // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering)
@@ -474,18 +524,38 @@ private struct AutoChessStageObservedCanvas: View {
                 .position(x: drawX, y: drawY - 46 * pose.scale)
                 .zIndex(Double(drawY))
             } else {
-                // Grounded Minion Actor (independent unit on the meadow!)
+                // Dramatically Enlarged Grounded Minion Actor with Clear Owner & Strength Identity!
                 let teamColor = eng.state.config.mode.isTeamMode
                     ? AutoChessTeamTheme.color(for: pose.teamIndex)
                     : MiniGamePalette.side(eng.state.heroes.firstIndex(where: { $0.id == pose.ownerID }) ?? 0)
-                let h = 86 * pose.scale
-                VStack(spacing: 1) {
+                let h = 104 * pose.scale
+                let tierRim: Color = pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? Color.cyan : teamColor)
+                let starsText = String(repeating: "★", count: min(3, max(1, pose.star)))
+
+                VStack(spacing: 2) {
+                    if pose.star >= 3 {
+                        Text("👑")
+                            .font(.system(size: 15))
+                            .offset(y: 4)
+                    }
                     ZStack(alignment: .bottom) {
+                        // Crisp ground shadow
                         Ellipse()
-                            .fill(teamColor.opacity(0.24))
-                            .overlay(Ellipse().stroke(teamColor.opacity(0.85), lineWidth: 1.5))
-                            .frame(width: h * 0.72, height: h * 0.22)
-                            .offset(y: -4)
+                            .fill(Color.black.opacity(0.38))
+                            .frame(width: h * 0.72, height: h * 0.20)
+                            .offset(y: -2)
+                        // Owner-colored aura ring (double radiant ring for 2★ / 3★!)
+                        Ellipse()
+                            .fill(teamColor.opacity(pose.star >= 3 ? 0.34 : 0.22))
+                            .overlay(Ellipse().stroke(tierRim, lineWidth: pose.star >= 3 ? 2.6 : (pose.star == 2 ? 2.0 : 1.4)))
+                            .frame(width: h * 0.80, height: h * 0.25)
+                            .offset(y: -3)
+                        if pose.star >= 3 {
+                            Ellipse()
+                                .stroke(Color.yellow.opacity(0.75), lineWidth: 1.5)
+                                .frame(width: h * 0.94, height: h * 0.30)
+                                .offset(y: -2)
+                        }
                         HD2DMonster(
                             id: pose.species,
                             height: h,
@@ -493,21 +563,36 @@ private struct AutoChessStageObservedCanvas: View {
                             attackAt: pose.actionAt
                         )
                     }
-                    Text("\(pose.star)★")
-                        .font(.system(size: 9, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(teamColor.opacity(0.9), in: Capsule())
+                    // Ownership + Star Tier + Combat Power Pill (unmistakable at classroom distance!)
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(teamColor)
+                            .frame(width: 6, height: 6)
+                        Text(pose.ownerName)
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .lineLimit(1)
+                        Text(starsText)
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? .cyan : .yellow))
+                        Text("⚔\(pose.power)")
+                            .font(.system(size: 9, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.78), in: Capsule())
+                    .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.8 : 1.1))
                 }
-                .position(x: drawX, y: drawY - h * 0.38)
+                .position(x: drawX, y: drawY - h * 0.42)
                 .zIndex(Double(drawY))
             }
         }
 
         // 2. Multi-Species Mob Wave Actors
         ForEach(choreographer.mobs) { mob in
-            let laneScale: CGFloat = battle.lanes.count >= 3 ? 0.68 : (battle.lanes.count == 2 ? 0.80 : 0.92)
-            let h = 82 * laneScale
+            let laneScale: CGFloat = battle.lanes.count >= 3 ? 0.74 : (battle.lanes.count == 2 ? 0.86 : 0.94)
+            let h = 84 * laneScale
             VStack(spacing: 2) {
                 if !mob.dead {
                     ZStack(alignment: .leading) {
@@ -526,7 +611,7 @@ private struct AutoChessStageObservedCanvas: View {
                     HD2DMonster(
                         id: mob.species,
                         height: h,
-                        mirrored: false,
+                        mirrored: mob.facing > 0,
                         hurtAt: mob.hurtAt,
                         attackAt: mob.attackAt,
                         deadAt: mob.deadAt,
@@ -542,12 +627,13 @@ private struct AutoChessStageObservedCanvas: View {
         // 3. Boss Actors + Real 4-Preset 3D Perspective Pixel Shields (`back` behind Boss, `front` in front!)
         ForEach(battle.lanes) { lane in
             if lane.mobHP <= 0 || battle.kind == .teamShowdown {
-                let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 970, y: 515)
+                let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
+                let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
                 let bossH: CGFloat = {
                     if battle.kind == .finalBoss { return 360 }
                     if battle.kind == .teamShowdown { return 185 }
-                    if battle.lanes.count >= 3 { return 145 }
-                    if battle.lanes.count == 2 { return 185 }
+                    if battle.lanes.count >= 3 { return 175 }
+                    if battle.lanes.count == 2 { return 225 }
                     return 275
                 }()
                 let shieldTheme = AutoChessBossShieldTheme.forSpecies(lane.bossSpecies)
@@ -599,7 +685,7 @@ private struct AutoChessStageObservedCanvas: View {
                         HD2DMonster(
                             id: lane.bossSpecies,
                             height: bossH,
-                            mirrored: false,
+                            mirrored: isRightMirror,
                             hurtAt: choreographer.bossHurtAt[lane.laneIndex],
                             castAt: choreographer.bossCastAt[lane.laneIndex],
                             deadAt: choreographer.bossCompletedAt[lane.laneIndex],
@@ -748,6 +834,10 @@ private struct AutoChessStageObservedCanvas: View {
                         .padding(.horizontal, 12).padding(.vertical, 4)
                         .background(AutoChessTeamTheme.color(for: team).opacity(0.84), in: Capsule())
                     }
+
+                    if let battle, !battle.finished {
+                        battleTimerPill(battle: battle)
+                    }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 7)
                 .background(.black.opacity(0.68), in: Capsule())
@@ -762,10 +852,10 @@ private struct AutoChessStageObservedCanvas: View {
                         .foregroundStyle(MiniGamePalette.goldBright)
 
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.2)).frame(width: 240, height: 18)
+                        Capsule().fill(Color.white.opacity(0.2)).frame(width: 210, height: 18)
                         Capsule()
                             .fill(LinearGradient(colors: [MiniGamePalette.goldBright, .orange], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(12, 240 * min(1.0, CGFloat(total) / CGFloat(max(1, goal)))), height: 18)
+                            .frame(width: max(12, 210 * min(1.0, CGFloat(total) / CGFloat(max(1, goal)))), height: 18)
                     }
 
                     Text("\(total) / \(goal)")
@@ -776,6 +866,10 @@ private struct AutoChessStageObservedCanvas: View {
                     Text("👑 \(crowns)/\(state.heroes.count) 达标")
                         .font(.system(size: 15, weight: .heavy, design: .rounded))
                         .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.45))
+
+                    if let battle, !battle.finished {
+                        battleTimerPill(battle: battle)
+                    }
                 }
                 .padding(.horizontal, 22).padding(.vertical, 7)
                 .background(.black.opacity(0.68), in: Capsule())
@@ -784,6 +878,28 @@ private struct AutoChessStageObservedCanvas: View {
             Spacer()
         }
         .frame(height: 50)
+    }
+
+    private func battleTimerPill(battle: AutoChessBattleState) -> some View {
+        let paused = battle.lanes.contains { !$0.completed && !$0.failed && $0.shieldActive }
+        let secs = max(0, Int(battle.timeRemaining.rounded(.up)))
+        let eval = AutoChessEngine.timeGradeAndBonus(remaining: battle.timeRemaining, limit: battle.timeLimit)
+        let urgent = !paused && secs <= 15
+        let tint: Color = paused ? .purple : (urgent ? .red : (eval.grade == "S" ? Color(red: 0.96, green: 0.72, blue: 0.14) : Color(red: 0.24, green: 0.72, blue: 0.50)))
+        return HStack(spacing: 5) {
+            Image(systemName: paused ? "pause.circle.fill" : "timer")
+            Text(paused ? "答题暂停 \(secs)s" : "\(secs)s")
+                .monospacedDigit()
+            Text("\(eval.grade)级 +\(eval.bonus)分")
+                .font(.system(size: 12, weight: .black, design: .rounded))
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(Color.black.opacity(0.32), in: Capsule())
+        }
+        .font(.system(size: 14, weight: .black, design: .rounded))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 4)
+        .background(tint.opacity(0.92), in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 1))
     }
 
     private func synergyRail(synergies: [AutoChessSynergySnapshot]) -> some View {
@@ -1196,6 +1312,149 @@ private struct AutoChessSettlementOverlay: View {
     }
 }
 
+// MARK: - Post-Battle Victory & Remaining-Time Speed Bonus Settlement Card
+
+private struct AutoChessBattleSummaryOverlay: View {
+    let engine: AutoChessEngine
+    let summary: AutoChessBattleSummary
+
+    var body: some View {
+        let gradeColor: Color = {
+            switch summary.clearGrade {
+            case "S": return Color(red: 0.95, green: 0.68, blue: 0.10)
+            case "A": return Color(red: 0.24, green: 0.68, blue: 0.44)
+            case "B": return Color(red: 0.24, green: 0.52, blue: 0.88)
+            default: return Color(red: 0.52, green: 0.54, blue: 0.60)
+            }
+        }()
+        let headline: String = {
+            if summary.timedOut {
+                return "⏱ 第 \(summary.stage) 关 时间到 · 本场结算"
+            }
+            if engine.state.config.mode.isTeamMode, let winTeam = summary.winningTeamIndex {
+                return "🏆 \(AutoChessTeamTheme.badge(for: winTeam)) \(AutoChessTeamTheme.name(for: winTeam)) 率先击破第 \(summary.stage) 关！"
+            }
+            return "🏆 第 \(summary.stage) 关 战斗大捷！"
+        }()
+        let topBonus = summary.timeBonusPoints.values.max() ?? 0
+        let ranked = engine.state.heroes.sorted { $0.personalScore > $1.personalScore }
+
+        ZStack {
+            Color.black.opacity(0.56)
+            VStack(spacing: 14) {
+                HStack(spacing: 16) {
+                    ZStack {
+                        Circle()
+                            .fill(LinearGradient(colors: [gradeColor, gradeColor.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 72, height: 72)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                            .shadow(color: gradeColor.opacity(0.5), radius: 10)
+                        VStack(spacing: -2) {
+                            Text(summary.clearGrade)
+                                .font(.system(size: 36, weight: .black, design: .rounded))
+                            Text("速通评级")
+                                .font(.system(size: 9, weight: .heavy))
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(headline)
+                            .font(.system(size: 26, weight: .black, design: .rounded))
+                            .foregroundStyle(GameTheme.ink)
+                        HStack(spacing: 10) {
+                            Label("剩余时间 \(summary.timeRemaining)s / \(summary.timeLimit)s", systemImage: "timer")
+                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .foregroundStyle(GameTheme.primary)
+                            if topBonus > 0 {
+                                Text("⚡ 计时加分 +\(topBonus) 分")
+                                    .font(.system(size: 15, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                    .background(gradeColor, in: Capsule())
+                            }
+                        }
+                    }
+                    Spacer()
+                }
+
+                if !summary.interTeamEvents.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(summary.interTeamEvents.prefix(2).enumerated()), id: \.offset) { _, ev in
+                            Text(ev)
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color(red: 0.72, green: 0.30, blue: 0.06))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if engine.state.config.mode.isTeamMode {
+                    HStack(spacing: 10) {
+                        ForEach(engine.teamRankings(), id: \.teamIndex) { row in
+                            let bonus = summary.timeBonusPoints[row.teamIndex] ?? 0
+                            HStack(spacing: 8) {
+                                Text("\(AutoChessTeamTheme.badge(for: row.teamIndex)) \(AutoChessTeamTheme.name(for: row.teamIndex))")
+                                    .font(.system(size: 17, weight: .black, design: .rounded))
+                                Spacer()
+                                if bonus > 0 {
+                                    Text("+\(bonus)时间分")
+                                        .font(.system(size: 12, weight: .black))
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(Color.white.opacity(0.22), in: Capsule())
+                                }
+                                Text("\(row.score) 分")
+                                    .font(.system(size: 20, weight: .black, design: .rounded))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(AutoChessTeamTheme.color(for: row.teamIndex), in: RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
+                }
+
+                // Compact Hero Scoreboard Grid (2 columns)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, hero in
+                        let bestMinion = hero.minions.max(by: { $0.star < $1.star })
+                        HStack(spacing: 8) {
+                            Text(idx == 0 ? "👑" : "#\(idx + 1)")
+                                .font(.system(size: 15, weight: .black))
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(hero.name)
+                                    .font(.system(size: 16, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(GameTheme.ink)
+                                Text("\(hero.star)★" + (bestMinion.map { " · 最高跟班 \($0.star)★" } ?? ""))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(GameTheme.muted)
+                            }
+                            Spacer()
+                            Text("\(hero.personalScore) 分")
+                                .font(.system(size: 18, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(GameTheme.primary)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(idx == 0 ? Color.yellow.opacity(0.20) : Color.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+
+                Text("请老师点击下方按钮确认收下战果并继续 →")
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(GameTheme.muted)
+            }
+            .padding(24)
+            .frame(width: 760)
+            .background(Color(red: 0.97, green: 0.99, blue: 0.99).opacity(0.97), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(gradeColor, lineWidth: 3))
+            .shadow(color: .black.opacity(0.45), radius: 26, y: 12)
+        }
+    }
+}
+
 // MARK: - Teacher Bottom Battle Control Bar
 
 struct AutoChessTeacherBattleBar: View {
@@ -1211,109 +1470,157 @@ struct AutoChessTeacherBattleBar: View {
             let activeBattle = state.activeBattle
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Button {
-                        onGoBook()
-                    } label: {
-                        Label("📖 回到绘本", systemImage: "book.pages.fill")
-                    }
-                    .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
-
-                    if autoChess.marchActive {
-                        Button {
-                            autoChess.skipMarch()
-                        } label: {
-                            Label("跳过行军", systemImage: "forward.fill")
-                        }
-                        .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                    } else if autoChess.prepWaterfallActive {
-                        Button {
-                            autoChess.skipPrepWaterfall()
-                        } label: {
-                            Label("跳过整备", systemImage: "forward.fill")
-                        }
-                        .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                    } else if activeBattle == nil || activeBattle?.finished == true {
-                        let nextStage = state.currentStage
-                        Button {
-                            autoChess.enterBattle(stage: nextStage)
-                        } label: {
-                            Label(
-                                activeBattle?.finished == true ? "⚔️ 下一关（第\(nextStage)关）" : "⚔️ 一键开战（第\(nextStage)关）",
-                                systemImage: "flame.fill"
-                            )
-                        }
-                        .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: true))
-                    } else if !waitingLanes.isEmpty {
-                        Label("护盾锁定中 · 请完成下方破盾验收", systemImage: "bolt.shield.fill")
+                // Priority 1: Post-battle confirmation bar so every battle has a crystal-clear confirm action!
+                if let summary = autoChess.pendingBattleSummary {
+                    HStack(spacing: 10) {
+                        Label("🏆 第 \(summary.stage) 关结算（\(summary.clearGrade)级 · 剩 \(summary.timeRemaining)s）", systemImage: "checkmark.seal.fill")
                             .font(.subheadline.bold())
-                            .foregroundStyle(.purple)
-                    } else {
-                        Label("2.5D 演武激战中…", systemImage: "sparkles")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(GameTheme.primary)
-                    }
-
-                    Menu {
-                        ForEach(MiniGameModel.Kind.allCases.filter { $0 != .tower }) { kind in
+                            .foregroundStyle(.orange)
+                        Spacer(minLength: 4)
+                        if summary.isFinalStage {
                             Button {
-                                onStartMiniGame(kind)
+                                autoChess.confirmBattleSummary(action: .worldMap)
                             } label: {
-                                Label(kind.title, systemImage: kind.icon)
+                                Label("🏆 确认并开启课终荣誉榜", systemImage: "trophy.fill")
                             }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                        } else {
+                            Button {
+                                autoChess.confirmBattleSummary(action: .worldMap)
+                            } label: {
+                                Label("✅ 确认并返回大地图", systemImage: "map.fill")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
+
+                            Button {
+                                autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
+                            } label: {
+                                Label("📖 确认并回绘本", systemImage: "book.pages.fill")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+
+                            Button {
+                                autoChess.confirmBattleSummary(action: .nextStage)
+                            } label: {
+                                Label("⚔️ 直接进第 \(state.currentStage) 关", systemImage: "flame.fill")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
-                    } label: {
-                        Label("🎮 小游戏", systemImage: "gamecontroller.fill")
                     }
-                    .buttonStyle(GlassIconButtonStyle())
-
-                    Button {
-                        autoChess.openWheel()
-                    } label: {
-                        Label("🎡 课间转盘", systemImage: "chart.pie.fill")
-                    }
-                    .buttonStyle(GlassIconButtonStyle(tint: .orange))
-
-                    Button {
-                        autoChess.showSettlement.toggle()
-                    } label: {
-                        Label(autoChess.showSettlement ? "关闭壁报" : "🏆 荣誉榜", systemImage: "trophy.fill")
-                    }
-                    .buttonStyle(GlassIconButtonStyle())
-
-                    Spacer(minLength: 0)
-
-                    Button(role: .destructive) {
-                        autoChess.exitMode()
-                    } label: {
-                        Label("退出测试版", systemImage: "rectangle.portrait.and.arrow.right")
-                    }
-                    .buttonStyle(GlassIconButtonStyle(tint: .red))
-                }
-
-                if let lane = waitingLanes.first {
-                    shieldQuizConsole(lane: lane, state: state)
                 } else {
-                    HStack(spacing: 6) {
-                        Text("随手加星：")
-                            .font(.caption.bold())
-                            .foregroundStyle(GameTheme.muted)
-                        ForEach(state.heroes) { hero in
-                            Button {
-                                autoChess.praise(studentID: hero.id)
-                            } label: {
-                                Text("\(hero.name) +1")
-                                    .font(.caption.bold())
-                            }
-                            .buttonStyle(GlassIconButtonStyle())
-                        }
+                    HStack(spacing: 8) {
                         Button {
-                            autoChess.classRead()
+                            onGoBook()
                         } label: {
-                            Text("全班 +1")
-                                .font(.caption.bold())
+                            Label("📖 回到绘本", systemImage: "book.pages.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+
+                        if autoChess.marchActive {
+                            Button {
+                                autoChess.skipMarch()
+                            } label: {
+                                Label("跳过行军", systemImage: "forward.fill")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                        } else if autoChess.prepWaterfallActive {
+                            Button {
+                                autoChess.skipPrepWaterfall()
+                            } label: {
+                                Label("跳过整备", systemImage: "forward.fill")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                        } else if activeBattle == nil || activeBattle?.finished == true {
+                            let nextStage = state.currentStage
+                            Button {
+                                autoChess.enterBattle(stage: nextStage)
+                            } label: {
+                                Label(
+                                    activeBattle?.finished == true ? "⚔️ 下一关（第\(nextStage)关）" : "⚔️ 一键开战（第\(nextStage)关）",
+                                    systemImage: "flame.fill"
+                                )
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: true))
+                        } else if !waitingLanes.isEmpty {
+                            Label("⚡ Boss 护盾锁定 · 计时已暂停", systemImage: "bolt.shield.fill")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.purple)
+                        } else {
+                            HStack(spacing: 6) {
+                                Label("演武激战中", systemImage: "sparkles")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(GameTheme.primary)
+                                Picker("倍速", selection: $autoChess.battleSpeed) {
+                                    Text("1×").tag(1.0)
+                                    Text("1.5×").tag(1.5)
+                                    Text("2×").tag(2.0)
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 130)
+                            }
+                        }
+
+                        Menu {
+                            ForEach(MiniGameModel.Kind.allCases.filter { $0 != .tower }) { kind in
+                                Button {
+                                    onStartMiniGame(kind)
+                                } label: {
+                                    Label(kind.title, systemImage: kind.icon)
+                                }
+                            }
+                        } label: {
+                            Label("🎮 小游戏", systemImage: "gamecontroller.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle())
+
+                        Button {
+                            autoChess.openWheel()
+                        } label: {
+                            Label("🎡 课间转盘", systemImage: "chart.pie.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle(tint: .orange))
+
+                        Button {
+                            autoChess.showSettlement.toggle()
+                        } label: {
+                            Label(autoChess.showSettlement ? "关闭壁报" : "🏆 荣誉榜", systemImage: "trophy.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle())
+
+                        Spacer(minLength: 0)
+
+                        Button(role: .destructive) {
+                            autoChess.exitMode()
+                        } label: {
+                            Label("退出测试版", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                        .buttonStyle(GlassIconButtonStyle(tint: .red))
+                    }
+
+                    if let lane = waitingLanes.first {
+                        shieldQuizConsole(lane: lane, state: state)
+                    } else {
+                        HStack(spacing: 6) {
+                            Text("随手加星：")
+                                .font(.caption.bold())
+                                .foregroundStyle(GameTheme.muted)
+                            ForEach(state.heroes) { hero in
+                                Button {
+                                    autoChess.praise(studentID: hero.id)
+                                } label: {
+                                    Text("\(hero.name) +1")
+                                        .font(.caption.bold())
+                                }
+                                .buttonStyle(GlassIconButtonStyle())
+                            }
+                            Button {
+                                autoChess.classRead()
+                            } label: {
+                                Text("全班 +1")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                        }
                     }
                 }
             }
@@ -1323,26 +1630,51 @@ struct AutoChessTeacherBattleBar: View {
         }
     }
 
+    /// Mini-Game-Grade Shield-Break Quiz Console (aligned with ClassQuizPanel):
+    /// Auto-draws from QuizLibrary, shows Teacher Question + Green Answer inline, supports A–D per-student choice grid
+    /// OR ✓/✗ flashcard grid, inline course picker, 1-click all right/wrong, and TV reveal + shatter!
     private func shieldQuizConsole(lane: AutoChessLaneBattle, state: AutoChessState) -> some View {
         let laneHeroes = state.heroes.filter { !state.config.mode.isTeamMode || lane.teamIndices.contains($0.teamIndex) }
-        return VStack(alignment: .leading, spacing: 6) {
+        let teamTitle = state.config.mode.isTeamMode
+            ? "\(AutoChessTeamTheme.badge(for: lane.teamIndices.first ?? lane.laneIndex)) \(AutoChessTeamTheme.name(for: lane.teamIndices.first ?? lane.laneIndex))"
+            : "全班"
+        let bank = autoChess.currentQuizBank()
+        let q = autoChess.activeBankQuestion
+        let options = q?.parts.first?.options ?? []
+        let useChoiceGrid = (q?.type == .choice || q?.type == .fill) && options.count >= 2 && (q?.parts.count ?? 1) == 1
+        let letters = ["A", "B", "C", "D", "E", "F"]
+        let rightCount = autoChess.quizSelectedCorrect.count
+        let answeredCount = autoChess.quizSelectedCorrect.count + autoChess.quizSelectedWrong.count
+        let willBreak = rightCount > 0 && rightCount * 2 >= max(1, answeredCount)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Header + Quiz Bank Controls
             HStack(spacing: 8) {
-                Text("⚡ 跑道 \(lane.laneIndex + 1) Boss 破盾验收")
-                    .font(.caption.bold())
+                Text("⚡ \(teamTitle) · 破盾题")
+                    .font(.callout.bold())
                     .foregroundStyle(.purple)
 
                 Button {
                     autoChess.drawBankQuestionForQuiz()
                 } label: {
-                    Label(autoChess.activeBankQuestion == nil ? "从题库投屏一题" : "换一题", systemImage: "text.bubble.fill")
+                    Label(q == nil ? "抽一题" : "换一题", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(GlassIconButtonStyle(tint: .purple))
 
-                if autoChess.activeBankQuestion != nil {
+                if !bank.isEmpty {
                     Button {
-                        autoChess.quizShowAnswer.toggle()
+                        autoChess.quizPickerOpen.toggle()
                     } label: {
-                        Label(autoChess.quizShowAnswer ? "隐藏答案" : "揭晓答案", systemImage: "eye.fill")
+                        Label(autoChess.quizPickerOpen ? "收起题单" : "题库选题(\(bank.count))", systemImage: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(GlassIconButtonStyle())
+                }
+
+                if q != nil {
+                    Button {
+                        autoChess.clearBankQuestion()
+                    } label: {
+                        Label("口头出题", systemImage: "mic.fill")
                     }
                     .buttonStyle(GlassIconButtonStyle())
                 }
@@ -1353,78 +1685,161 @@ struct AutoChessTeacherBattleBar: View {
                     Text("★★★").tag(3)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 140)
+                .frame(width: 128)
 
                 Spacer()
 
                 Button {
-                    autoChess.submitShieldQuiz(
-                        laneIndex: lane.laneIndex,
-                        correctIDs: laneHeroes.map(\.id),
-                        wrongIDs: [],
-                        stars: autoChess.quizStars
-                    )
+                    autoChess.markAllQuizStudents(laneHeroes: laneHeroes, correct: true)
                 } label: {
-                    Label("全员答对破盾", systemImage: "bolt.fill")
+                    Text("全员 ✓")
+                        .font(.caption.bold())
                 }
-                .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
+                .buttonStyle(GlassIconButtonStyle(tint: .green))
 
                 Button {
-                    autoChess.submitShieldQuiz(
-                        laneIndex: lane.laneIndex,
-                        correctIDs: [],
-                        wrongIDs: laneHeroes.map(\.id),
-                        stars: autoChess.quizStars
-                    )
+                    autoChess.markAllQuizStudents(laneHeroes: laneHeroes, correct: false)
                 } label: {
-                    Label("全错反弹", systemImage: "exclamationmark.triangle.fill")
+                    Text("全员 ✗")
+                        .font(.caption.bold())
                 }
                 .buttonStyle(GlassIconButtonStyle(tint: .red))
             }
 
-            HStack(spacing: 6) {
-                Text("点名判题：")
-                    .font(.caption.bold())
-                    .foregroundStyle(GameTheme.muted)
-                ForEach(laneHeroes) { hero in
-                    let isRight = autoChess.quizSelectedCorrect.contains(hero.id)
-                    let isWrong = autoChess.quizSelectedWrong.contains(hero.id)
-                    HStack(spacing: 2) {
-                        Button {
-                            autoChess.toggleQuizStudent(hero.id, correct: true)
-                        } label: {
-                            Text("\(hero.name) ✓")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 7).padding(.vertical, 4)
-                                .background(isRight ? Color.green : Color.white.opacity(0.6), in: Capsule())
-                                .foregroundStyle(isRight ? .white : GameTheme.ink)
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            autoChess.toggleQuizStudent(hero.id, correct: false)
-                        } label: {
-                            Text("✗")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 6).padding(.vertical, 4)
-                                .background(isWrong ? Color.red : Color.white.opacity(0.6), in: Capsule())
-                                .foregroundStyle(isWrong ? .white : .red)
-                        }
-                        .buttonStyle(.plain)
+            // Row 2: Teacher-only Question Prompt + Green Correct Answer (exact ClassQuizPanel convenience!)
+            if let q {
+                let answers = q.parts.compactMap { part in
+                    part.options.indices.contains(part.answer) ? part.options[part.answer] : nil
+                }
+                HStack(spacing: 10) {
+                    Text("[\(q.type.title)] \(q.prompt)")
+                        .font(.callout.bold())
+                        .foregroundStyle(GameTheme.ink)
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    if !answers.isEmpty {
+                        Label(answers.joined(separator: " / "), systemImage: "checkmark.circle.fill")
+                            .font(.callout.bold())
+                            .foregroundStyle(.green)
+                            .lineLimit(1)
                     }
                 }
-                Spacer()
-                Button {
-                    autoChess.submitShieldQuiz(
-                        laneIndex: lane.laneIndex,
-                        correctIDs: Array(autoChess.quizSelectedCorrect),
-                        wrongIDs: Array(autoChess.quizSelectedWrong),
-                        stars: autoChess.quizStars
-                    )
-                } label: {
-                    Label("提交破盾", systemImage: "checkmark.circle.fill")
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.white.opacity(0.70), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            // Optional inline scrollable course question picker (just like ClassQuizPickPanel!)
+            if autoChess.quizPickerOpen && !bank.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(bank.prefix(24).enumerated()), id: \.offset) { idx, item in
+                            let selected = item.prompt == q?.prompt
+                            Button {
+                                autoChess.pickBankQuestion(item)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("#\(idx + 1) \(item.type.title) " + String(repeating: "★", count: min(3, max(1, item.level))))
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(selected ? .white.opacity(0.9) : GameTheme.muted)
+                                    Text(item.prompt)
+                                        .font(.caption.bold())
+                                        .lineLimit(1)
+                                        .foregroundStyle(selected ? .white : GameTheme.ink)
+                                }
+                                .frame(width: 170, alignment: .leading)
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(selected ? Color.purple : Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: true))
-                .disabled(autoChess.quizSelectedCorrect.isEmpty && autoChess.quizSelectedWrong.isEmpty)
+            }
+
+            // Row 3: Per-Student Grading Grid (Choice A–D buttons OR Flashcard ✓/✗ buttons, matching ClassQuizPanel!)
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(laneHeroes) { hero in
+                            let isRight = autoChess.quizSelectedCorrect.contains(hero.id)
+                            let isWrong = autoChess.quizSelectedWrong.contains(hero.id)
+                            let picked = autoChess.quizChoices[hero.id]
+                            let rightIdx = q?.parts.first?.answer ?? 0
+
+                            HStack(spacing: 4) {
+                                Text(hero.name)
+                                    .font(.caption.bold())
+                                    .foregroundStyle(isRight ? .green : (isWrong ? .red : GameTheme.ink))
+                                if useChoiceGrid {
+                                    ForEach(0..<min(4, options.count), id: \.self) { optIdx in
+                                        let on = picked == optIdx
+                                        let chipColor: Color = on ? (optIdx == rightIdx ? .green : .red) : Color.white.opacity(0.8)
+                                        Button {
+                                            autoChess.setStudentChoice(hero.id, optionIndex: optIdx)
+                                        } label: {
+                                            Text(letters[optIdx])
+                                                .font(.caption.bold())
+                                                .frame(width: 24, height: 24)
+                                                .background(chipColor, in: RoundedRectangle(cornerRadius: 6))
+                                                .foregroundStyle(on ? .white : GameTheme.ink)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Button {
+                                        autoChess.setStudentChoice(hero.id, optionIndex: -1)
+                                    } label: {
+                                        Text("不会")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 5).frame(height: 24)
+                                            .background(picked == -1 ? Color.red : Color.white.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+                                            .foregroundStyle(picked == -1 ? .white : .red)
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Button {
+                                        autoChess.toggleQuizStudent(hero.id, correct: true)
+                                    } label: {
+                                        Text("✓ 对")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 9).padding(.vertical, 5)
+                                            .background(isRight ? Color.green : Color.white.opacity(0.8), in: Capsule())
+                                            .foregroundStyle(isRight ? .white : .green)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button {
+                                        autoChess.toggleQuizStudent(hero.id, correct: false)
+                                    } label: {
+                                        Text("✗ 错")
+                                            .font(.caption.bold())
+                                            .padding(.horizontal, 9).padding(.vertical, 5)
+                                            .background(isWrong ? Color.red : Color.white.opacity(0.8), in: Capsule())
+                                            .foregroundStyle(isWrong ? .white : .red)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(isRight ? Color.green : (isWrong ? Color.red : Color.white), lineWidth: (isRight || isWrong) ? 1.5 : 0.8)
+                            )
+                        }
+                    }
+                }
+
+                Button {
+                    autoChess.submitShieldQuizWithReveal(laneIndex: lane.laneIndex)
+                } label: {
+                    Label(
+                        answeredCount == 0
+                            ? "请先点选对错"
+                            : (willBreak ? "⚡ 揭晓并破盾(\(rightCount)/\(answeredCount))" : "揭晓并结算(\(rightCount)/\(answeredCount))"),
+                        systemImage: willBreak ? "bolt.fill" : "paperplane.fill"
+                    )
+                }
+                .buttonStyle(GlassIconButtonStyle(tint: willBreak ? .green : .purple, prominent: true))
+                .disabled(answeredCount == 0 || autoChess.quizRevealing)
             }
         }
     }

@@ -58,6 +58,21 @@ struct AutoChessStageFX: Identifiable, Equatable {
     }
 }
 
+/// Post-battle settlement card shown on BOTH TV and teacher preview until teacher confirms.
+struct AutoChessBattleSummary: Equatable {
+    let stage: Int
+    let totalStages: Int
+    let kind: AutoChessBattleKind
+    let clearGrade: String
+    let timeRemaining: Int
+    let timeLimit: Int
+    let timedOut: Bool
+    let winningTeamIndex: Int?
+    let timeBonusPoints: [Int: Int]
+    let interTeamEvents: [String]
+    let isFinalStage: Bool
+}
+
 /// Independent presentation coordinator for the Auto-Chess test mode (v2).
 /// Owns `AutoChessEngine`, `AutoChessSaveStore`, and `AutoChessBattleChoreographer`.
 @MainActor
@@ -86,14 +101,20 @@ final class AutoChessCoordinator: ObservableObject {
     // Live battle state
     @Published var battlePausedForBook = false
     @Published var showSettlement = false
+    @Published var battleSpeed: Double = 1.0
+    @Published var pendingBattleSummary: AutoChessBattleSummary? = nil
 
-    // Shield-break quiz state
+    // Shield-break quiz state (aligned with ClassQuizPanel UX!)
     @Published var activeQuizLane: Int?
     @Published var activeBankQuestion: QuizQuestion?
     @Published var quizShowAnswer = false
     @Published var quizStars: Int = 2
     @Published var quizSelectedCorrect: Set<String> = []
     @Published var quizSelectedWrong: Set<String> = []
+    @Published var quizChoices: [String: Int] = [:] // studentID -> option index (0..N-1) or -1 for 不会
+    @Published var quizPickerOpen = false
+    @Published var quizRevealing = false
+    private var askedQuizPrompts: Set<String> = []
 
     // Mini-game standalone quiz bar (when running mini-games without legacy campaign)
     @Published var miniGameQuestion: QuizQuestion?
@@ -150,9 +171,13 @@ final class AutoChessCoordinator: ObservableObject {
         engine = created
         active = true
         showSettlement = false
+        pendingBattleSummary = nil
         wheelOpen = false
         activeQuizLane = nil
         activeBankQuestion = nil
+        quizChoices.removeAll()
+        quizPickerOpen = false
+        quizRevealing = false
         battlePausedForBook = false
         studentSpriteCache.removeAll()
         warmSprites()
@@ -168,17 +193,19 @@ final class AutoChessCoordinator: ObservableObject {
         engine = restored
         active = true
         showSettlement = false
+        pendingBattleSummary = nil
         wheelOpen = false
         battlePausedForBook = false
         studentSpriteCache.removeAll()
         warmSprites()
         if let battle = loaded.activeBattle, !battle.finished {
             choreographer.syncBattleSetup(engine: restored, catalog: catalog)
-            activeQuizLane = battle.lanes.first(where: \.shieldActive)?.laneIndex
-            if activeQuizLane == nil {
-                startBattleLoops()
-            } else {
+            if let qLane = battle.lanes.first(where: \.shieldActive)?.laneIndex {
+                openShieldQuiz(forLane: qLane)
                 startChoreographerLoop()
+            } else {
+                activeQuizLane = nil
+                startBattleLoops()
             }
             statusMessage = "已恢复第 \(battle.stage) 关战场进度"
         } else {
@@ -216,6 +243,7 @@ final class AutoChessCoordinator: ObservableObject {
         miniGameQuestion = nil
         showSettlement = false
         active = false
+        pendingBattleSummary = nil
         worldMapController.reset()
         statusMessage = "已保存并退出自走棋测试模式"
     }
@@ -364,6 +392,7 @@ final class AutoChessCoordinator: ObservableObject {
         stopTimersAndTransitions()
         battlePausedForBook = false
         showSettlement = false
+        pendingBattleSummary = nil
 
         let queued = eng.consumePrepQueue()
         engine = eng
@@ -547,7 +576,7 @@ final class AutoChessCoordinator: ObservableObject {
     }
 
     private func stepBattleTick() {
-        guard active, !battlePausedForBook, !prepWaterfallActive, !wheelOpen, !marchActive,
+        guard active, !battlePausedForBook, !prepWaterfallActive, !wheelOpen, !marchActive, !quizRevealing,
               var eng = engine, let battle = eng.state.activeBattle, !battle.finished else {
             return
         }
@@ -555,15 +584,20 @@ final class AutoChessCoordinator: ObservableObject {
         let dt = min(0.5, max(0.05, nowUptime - lastStepTime))
         lastStepTime = nowUptime
 
-        let result = eng.stepBattle(dt: dt * 2.4, catalog: catalog)
+        let result = eng.stepBattle(dt: dt * battleSpeed, catalog: catalog)
         engine = eng
 
+        if let banner = result.interTeamBanner, let fromLane = result.interferenceFromLane {
+            choreographer.triggerCrossTeamInterference(
+                fromLane: fromLane,
+                toLane: result.interferenceToLane,
+                banner: banner
+            )
+            showToast(banner, tint: .orange)
+        }
+
         if let quizLane = result.waitingForQuizLanes.first, activeQuizLane == nil {
-            activeQuizLane = quizLane
-            quizSelectedCorrect.removeAll()
-            quizSelectedWrong.removeAll()
-            quizShowAnswer = false
-            statusMessage = "Boss 触发 3D 锁血护盾！请出核心验收题破盾！"
+            openShieldQuiz(forLane: quizLane)
             saveNow()
         }
 
@@ -574,54 +608,210 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
+    private func openShieldQuiz(forLane laneIndex: Int) {
+        activeQuizLane = laneIndex
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizChoices.removeAll()
+        quizShowAnswer = false
+        quizRevealing = false
+        quizPickerOpen = (QuizDrawSettings.shared.mode == .manual)
+        if QuizDrawSettings.shared.mode != .manual {
+            drawBankQuestionForQuiz(silentIfEmpty: true)
+        } else if activeBankQuestion == nil {
+            let bank = currentQuizBank()
+            if bank.isEmpty { quizPickerOpen = false }
+        }
+        statusMessage = "Boss 触发 3D 锁血护盾（计时已暂停）！请完成破盾答题！"
+    }
+
     private func onBattleCompleted() {
         guard let eng = engine, let battle = eng.state.activeBattle else { return }
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+        activeQuizLane = nil
+        activeBankQuestion = nil
+        quizShowAnswer = false
+        quizPickerOpen = false
+        quizRevealing = false
         saveNow()
-        if battle.stage >= eng.state.config.totalStages {
-            statusMessage = "终极决战大捷！准备颁发冠亚季与全场 MVP！"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.showSettlement = true
+
+        let isFinal = battle.stage >= eng.state.config.totalStages
+        let grade = battle.clearGrade ?? AutoChessEngine.timeGradeAndBonus(
+            remaining: battle.timeRemaining,
+            limit: battle.timeLimit,
+            timedOut: battle.timedOut
+        ).grade
+        pendingBattleSummary = AutoChessBattleSummary(
+            stage: battle.stage,
+            totalStages: eng.state.config.totalStages,
+            kind: battle.kind,
+            clearGrade: grade,
+            timeRemaining: max(0, Int(battle.timeRemaining.rounded())),
+            timeLimit: max(1, Int(battle.timeLimit.rounded())),
+            timedOut: battle.timedOut,
+            winningTeamIndex: battle.winningTeamIndex,
+            timeBonusPoints: battle.timeBonusPoints,
+            interTeamEvents: battle.interTeamEvents,
+            isFinalStage: isFinal
+        )
+        let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · 剩余 \(Int(battle.timeRemaining.rounded()))s 奖 +\($0) 分" : "" } ?? ""
+        statusMessage = isFinal
+            ? "🏆 终极决战捷报（\(grade) 级\(bonusText)）！请点击确认查看课终荣誉榜"
+            : "🏆 第 \(battle.stage) 关胜利（\(grade) 级\(bonusText)）！请点击确认继续"
+    }
+
+    enum BattleSummaryNextAction {
+        case worldMap
+        case book
+        case nextStage
+    }
+
+    func confirmBattleSummary(action: BattleSummaryNextAction, onGoBook: (() -> Void)? = nil) {
+        let wasFinal = pendingBattleSummary?.isFinalStage ?? false
+        pendingBattleSummary = nil
+        // Clear finished activeBattle so World Map sandbox appears cleanly with the new victory flag!
+        if let eng = engine {
+            var st = eng.state
+            if st.activeBattle?.finished == true {
+                st.activeBattle = nil
+                engine = AutoChessEngine(state: st)
+                saveNow()
             }
-        } else {
-            statusMessage = "第 \(battle.stage) 关捷报！可切回绘本或沿大地图推进下一关"
+        }
+        if wasFinal {
+            showSettlement = true
+            statusMessage = "🏆 课终荣誉榜已展开！"
+            return
+        }
+        switch action {
+        case .worldMap:
+            worldMapController.setPaused(false)
+            statusMessage = "已回到战役大地图，随时准备进军下一关"
+        case .book:
+            worldMapController.setPaused(true)
+            onGoBook?()
+        case .nextStage:
+            if let nextStage = engine?.state.currentStage {
+                enterBattle(stage: nextStage)
+            }
         }
     }
 
-    // MARK: - Shield Quiz Resolution
+    // MARK: - Shield Quiz Resolution (Aligned with ClassQuizPanel UX)
 
-    func drawBankQuestionForQuiz() {
-        let bank = QuizLibrary.shared.activeQuestions.isEmpty ? QuizLibrary.shared.questions : QuizLibrary.shared.activeQuestions
+    func currentQuizBank() -> [QuizQuestion] {
+        let active = QuizLibrary.shared.activeQuestions
+        return active.isEmpty ? QuizLibrary.shared.questions : active
+    }
+
+    func drawBankQuestionForQuiz(silentIfEmpty: Bool = false) {
+        let bank = currentQuizBank()
         guard !bank.isEmpty else {
-            statusMessage = "当前题库课程暂无题目，可直接口头判题（选择答对学生）"
+            if !silentIfEmpty {
+                statusMessage = "当前题库课程暂无题目，可直接口头判题（点学生对/错）"
+            }
             return
         }
-        let picked = bank[Int.random(in: 0..<bank.count)]
-        activeBankQuestion = picked
-        quizStars = picked.level
+        let unseen = bank.filter { !askedQuizPrompts.contains($0.prompt) }
+        let pool = unseen.isEmpty ? bank : unseen
+        let picked = pool[Int.random(in: 0..<pool.count)]
+        pickBankQuestion(picked)
+    }
+
+    func pickBankQuestion(_ question: QuizQuestion) {
+        activeBankQuestion = question
+        askedQuizPrompts.insert(question.prompt)
+        quizStars = question.level
         quizShowAnswer = false
+        quizPickerOpen = false
+        quizChoices.removeAll()
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
     }
 
     func clearBankQuestion() {
         activeBankQuestion = nil
         quizShowAnswer = false
+        quizChoices.removeAll()
+    }
+
+    /// Per-student choice recording (mirrors ClassQuizModel.assign): tapping option A–D auto-marks right/wrong!
+    func setStudentChoice(_ studentID: String, optionIndex: Int) {
+        if quizChoices[studentID] == optionIndex {
+            quizChoices.removeValue(forKey: studentID)
+            quizSelectedCorrect.remove(studentID)
+            quizSelectedWrong.remove(studentID)
+            return
+        }
+        quizChoices[studentID] = optionIndex
+        let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
+        if optionIndex >= 0 && optionIndex == rightAns {
+            quizSelectedCorrect.insert(studentID)
+            quizSelectedWrong.remove(studentID)
+        } else {
+            quizSelectedWrong.insert(studentID)
+            quizSelectedCorrect.remove(studentID)
+        }
+    }
+
+    func markAllQuizStudents(laneHeroes: [AutoChessHero], correct: Bool) {
+        let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizChoices.removeAll()
+        for hero in laneHeroes {
+            if correct {
+                quizSelectedCorrect.insert(hero.id)
+                quizChoices[hero.id] = rightAns
+            } else {
+                quizSelectedWrong.insert(hero.id)
+                quizChoices[hero.id] = -1
+            }
+        }
     }
 
     func toggleQuizStudent(_ studentID: String, correct: Bool) {
+        let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
         if correct {
             if quizSelectedCorrect.contains(studentID) {
                 quizSelectedCorrect.remove(studentID)
+                quizChoices.removeValue(forKey: studentID)
             } else {
                 quizSelectedCorrect.insert(studentID)
                 quizSelectedWrong.remove(studentID)
+                quizChoices[studentID] = rightAns
             }
         } else {
             if quizSelectedWrong.contains(studentID) {
                 quizSelectedWrong.remove(studentID)
+                quizChoices.removeValue(forKey: studentID)
             } else {
                 quizSelectedWrong.insert(studentID)
                 quizSelectedCorrect.remove(studentID)
+                quizChoices[studentID] = -1
             }
+        }
+    }
+
+    /// Reveals the correct answer on TV briefly (just like ClassQuizPanel!) then fires the 3D shield break/rebound.
+    func submitShieldQuizWithReveal(laneIndex: Int) {
+        let correctIDs = Array(quizSelectedCorrect)
+        let wrongIDs = Array(quizSelectedWrong)
+        guard !correctIDs.isEmpty || !wrongIDs.isEmpty else {
+            statusMessage = "请先为至少 1 名学生记下答案或对错"
+            return
+        }
+        let stars = quizStars
+        if activeBankQuestion != nil && !quizShowAnswer {
+            quizShowAnswer = true
+            quizRevealing = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+                guard let self else { return }
+                self.quizRevealing = false
+                self.submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
+            }
+        } else {
+            submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
         }
     }
 
@@ -657,13 +847,27 @@ final class AutoChessCoordinator: ObservableObject {
                     revivedIDs: outcome.revivedStudentIDs,
                     burstDamage: outcome.totalBurstDamage
                 )
+                if let banner = outcome.interTeamBanner {
+                    choreographer.triggerCrossTeamInterference(
+                        fromLane: laneIndex,
+                        toLane: outcome.interferenceToLane,
+                        banner: banner
+                    )
+                    showToast(banner, tint: .orange)
+                }
                 let reviveText = outcome.revivedStudentIDs.isEmpty ? "" : " · 雪耻复活×200%暴击！"
                 statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(reviveText)"
-                activeQuizLane = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex
                 activeBankQuestion = nil
                 quizShowAnswer = false
+                quizPickerOpen = false
+                quizChoices.removeAll()
                 quizSelectedCorrect.removeAll()
                 quizSelectedWrong.removeAll()
+                if let nextWaiting = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex {
+                    openShieldQuiz(forLane: nextWaiting)
+                } else {
+                    activeQuizLane = nil
+                }
                 if eng.state.activeBattle?.finished == true {
                     battleTimer?.invalidate()
                     battleTimer = nil
@@ -677,8 +881,9 @@ final class AutoChessCoordinator: ObservableObject {
                     bossSpecies: bossSpecies,
                     stunnedIDs: outcome.stunnedStudentIDs
                 )
-                statusMessage = "Boss 护盾反击！震倒前排并回血，下题答对即可蓄怒满血复活！"
+                statusMessage = "Boss 护盾反击！震倒前排并回血，点「换一题」或继续答题雪耻复活！"
                 quizShowAnswer = true
+                quizChoices.removeAll()
                 quizSelectedCorrect.removeAll()
                 quizSelectedWrong.removeAll()
             }
