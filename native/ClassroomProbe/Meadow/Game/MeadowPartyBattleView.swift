@@ -5,6 +5,7 @@ import MeadowWorldSupport
 
 /// A real two-player/two-target training encounter backed by the tabletop engine.
 final class MeadowPartyBattleView:UIView {
+    func setTheme(_ theme: MeadowMapTheme) { stage.setTheme(theme) }
     var classroomMode=false {didSet {if classroomMode {[back,reset,end,items].forEach{$0.removeFromSuperview()};header.isHidden=true;addSubview(leave);disarmLeave()}}}
     var classroomModelFactory:(()throws->PartyEncounter)?
     func classroomEnemyStep(){guard active,let target=model?.nextEnemyTarget() else{return};friend=target;performEnemy(target:target)}

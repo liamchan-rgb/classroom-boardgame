@@ -970,8 +970,12 @@ final class GameViewController: UIViewController, UIGestureRecognizerDelegate {
         if !active {classroomDeliveredMap = -1}
         if let campaign {
             guard !active || campaign.engine.state.battle != nil else{return}
+            battlePreviewView?.setTheme(campaign.snapshot.layout.theme)
             battlePreviewView?.configureCampaign(engine:campaign.engine,onCommit:{ [weak self] receipt in self?.scene.refreshCampaign();self?.trackBattleGains(receipt) })
-        } else if active,let units=equipmentModel?.units { battlePreviewView?.configureEquipment(units) }
+        } else if active,let units=equipmentModel?.units {
+            battlePreviewView?.setTheme(previewMap?.theme ?? .meadow)
+            battlePreviewView?.configureEquipment(units)
+        }
         battlePreviewView?.setActive(active)
         battlePreviewButton.isHidden = active
         shadowLabButton.isHidden = active

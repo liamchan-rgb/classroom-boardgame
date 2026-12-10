@@ -372,8 +372,8 @@ final class MeadowAmbientLife: SKNode {
 
         // 7. VEGETATION-DRIVEN WIND-BLOWN PETALS, LEAVES & GRASS BLADES!
         //    Spawn localized drifting particles matched strictly to the surrounding tree & grass species!
-        let blossomSources = props.filter { $0.asset == "MapTreeBlossom" || $0.asset == "MapFloweringShrub" }
-        let autumnSources  = props.filter { $0.asset == "MapTreeAutumnMaple" || $0.asset == "MapTreeAutumnOak" || $0.asset == "MapShrubAutumn" }
+        let blossomSources = props.filter { $0.asset == "MapTreeBlossom" || $0.asset == "MapFloweringShrub" || $0.asset == "SkyTreeBlossom" }
+        let autumnSources  = props.filter { $0.asset == "MapTreeAutumnMaple" || $0.asset == "MapTreeAutumnOak" || $0.asset == "MapShrubAutumn" || $0.asset == "SkyTreeGold" }
         let greenSources   = props.filter { $0.asset == "OakA" || $0.asset == "OakB" || $0.asset == "MapTreeAncientOak" || $0.asset == "MapTreeBirch" || $0.asset == "MapTreeWillow" }
         let grassSources   = props.filter { $0.asset == "MapTallGrassTuft" || $0.asset == "MapReedsCattail" || $0.asset == "MapWildflowerBed" || $0.asset == "MapFernsCluster" }
 

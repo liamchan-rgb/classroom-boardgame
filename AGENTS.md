@@ -1,3 +1,13 @@
+## 全新「天空岛」主题地图与战斗舞台完整落地（2026-12-10，基于 `2b9dfd8`，未改版本号、未存档）
+
+响应用户要求「做一个新的天空岛主题的地图，分步实施」并选定视觉方向 A（明朗晴空古遗迹风：晴空漂浮云海、暖金翠绿高地草坡、白石金纹古遗迹与天空桥），分 6 个阶段完成全链路实现，零改动 837 项锁定原文件且 100% 兼容原有「青草林地」存档：
+- **1. 数据模型与新地图界面**（`RandomMap.swift`、`SceneDefinition.swift`、`MeadowMapSettingsViewController.swift`）：新增 `MeadowMapTheme`（`.meadow` / `.skyIsland`，旧档缺省回退 `.meadow`）；新地图设置页新增主题分段切换与天空岛晴空浮岛缩略图；天空岛节点自动命名（浮空营地、云端哨塔、苍穹圣殿、云间补给、浮石广场）。
+- **2. 浮空群岛地形与天空桥规划**（`MeadowRoadMask.swift`、`MeadowLoader.swift`、`LivingWorld.swift`、`MeadowAmbientLife.swift`）：新增 `planSkyArchipelago`，按节点规模聚类生成 2–7 座独立浮空主岛 + 外围装饰小浮石，采用包围盒加速零分配 SDF 与 Voronoi 云渊分隔（保证岛间干净云海通道且绝不裁切建筑），跨岛道路自动布设精准对齐的横/竖天空桥并在超宽云渊自动补踏脚小浮石；所有树木/花草/装饰严格约束在岛面内且过滤林地专属池塘/山脉/兔子/松鼠，保留高空飞鸟与飘叶花瓣。
+- **3. 晴空云海与浮空岩壁 Metal 着色器**（`ShadowLabShaders.metal`、`MeadowShadowRenderer.swift`）：通过 `biome.plunge.w` 切换至专用 `skyIslandGroundFragment`（不触碰林地着色分支），扩展天空网格实现超宽屏无黑边满屏晴空与三层动态视差积云海、远景浮石剪影、岛底高空云面投影、精确距离场的 16–64px 浅灰白石灰岩浮空锥形岩底（带悬垂金绿草唇与云雾柔化）、暖金翠绿岛面草地与白石金纹大理石石板路、岛面专属冷天蓝 PCF 实时阴影。
+- **4–5. 16 枚天空岛专属 HD-2D 像素素材与崖边云瀑氛围**（`Assets.xcassets/Sky*.imageset`、`ShadowLabGeometry.swift`、`LivingWorld.swift`、`RandomMap.swift`）：新增并零紫边扣图安装 16 组专属像素素材（`SkyBridgeHoriz/Vert`、`SkyCampDock`、`SkyBossSanctum/Altar`、`SkyCombatTower/Bastion`、`SkyRewardCache/Greenhouse`、`SkyEmptyGazebo/Waystone`、`SkyStonePlaza`、`SkyTreeGold`、`SkyTreeBlossom`、`SkyCrystalCluster`、`SkyMarblePillar`），同步配置地标徽章屋顶高度与阴影投射表，并在岛屿南崖边缘生成动态云海瀑布与散雾喷沫。
+- **6. 天空岛战斗舞台联动**（`Assets.xcassets/SkyBattleStageWide.imageset`、`MeadowPartyStageView.swift`、`MeadowPartyBattleView.swift`、`MeadowBattlePreviewView.swift`、`GameViewController.swift`）：新增 2000×917 宽幅晴空大理石云海战斗露台背景板，进入天空岛行程战斗时自动切换为天空岛战斗舞台并保持英雄/怪物站位透视对齐。
+- **测试与实测边界**：`testSkyIslandThemePreservesAcrossEditsAndCampaignSaveRoundTrip` 补充覆盖天空岛专属 `Sky*` 地标与无林地池塘校验；`scripts/local-build.sh test` 全通过（含 837 项锁定原文件校验、`ProbeCore` 11/11、`GameCore` 73/73），`MAC_OPEN=0 scripts/local-build.sh mac` Release 编译通过且 `assetutil` 确认全部 17 组新素材编入 `Assets.car`。通过隔离 Mac Catalyst 渲染宿主（纯内存 `persist: nil`，零改动本机课堂数据）完成 12 节点全图/近景、30 节点巨型群岛与天空岛战斗舞台实景目视复核。**未实测**：真机 iPad / 外接 TV 实时跑 30 节点拖动帧率、以及在真实 App 内点击新建天空岛行程走完一场完整战斗与读档流程（代码与单测已验证）。
+
 ## 新地图“小游戏”单独一类、拖动排序不再闪名字、试炼塔奖励滚动同步公开屏（2026-12-05，基于 `a8cc939`，未改版本号、未存档）
 
 用户反馈：地图自定义里空地不要和小游戏挂钩；拖动学生顺序时名字会闪；试炼塔奖励很多时，教师端拖动奖励列表，公开屏不跟着滚。

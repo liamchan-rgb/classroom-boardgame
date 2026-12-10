@@ -53,13 +53,25 @@ enum ShadowLabAsset: String {
     case lakeIslet = "MapLakeIslet", woodPier = "MapWoodPier", lakeFlora = "MapLakeFlora", stoneStairs = "MapStoneStairs"
     case stoneArch = "MapPropStoneArch", signpost = "MapPropSignpost", lanternPost = "MapPropLanternPost", trailFence = "MapTrailFence"
     case campfire = "MapPropCampfire", ruinedPillar = "MapPropRuinedPillar", supplies = "MapPropSupplies", logMushrooms = "MapLogMushrooms"
+    case skyCampDock = "SkyCampDock"
+    case skyCombatTower = "SkyCombatTower", skyCombatBastion = "SkyCombatBastion"
+    case skyBossSanctum = "SkyBossSanctum", skyBossAltar = "SkyBossAltar"
+    case skyRewardCache = "SkyRewardCache", skyRewardGreenhouse = "SkyRewardGreenhouse"
+    case skyEmptyGazebo = "SkyEmptyGazebo", skyEmptyWaystone = "SkyEmptyWaystone"
+    case skyBridgeHoriz = "SkyBridgeHoriz", skyBridgeVert = "SkyBridgeVert", skyStonePlaza = "SkyStonePlaza"
+    case skyTreeGold = "SkyTreeGold", skyTreeBlossom = "SkyTreeBlossom"
+    case skyCrystalCluster = "SkyCrystalCluster", skyMarblePillar = "SkyMarblePillar"
 
     var isNodeLandmark: Bool {
         switch self {
         case .combatOutpost, .combatTower, .combatDen,
              .bossSanctum, .bossAltar, .bossRuins,
              .rewardCache, .rewardWagon, .rewardCottage,
-             .waystone, .shrine, .pavilion:
+             .waystone, .shrine, .pavilion,
+             .skyCombatTower, .skyCombatBastion,
+             .skyBossSanctum, .skyBossAltar,
+             .skyRewardCache, .skyRewardGreenhouse,
+             .skyEmptyGazebo, .skyEmptyWaystone:
             return true
         default:
             return false
@@ -75,6 +87,7 @@ enum ShadowLabAsset: String {
     var isGroundDecal: Bool {
         switch self {
         case .groundStonePlaza, .pond, .bridgeWood, .bridgeHoriz, .bridgeVert,
+             .skyBridgeHoriz, .skyBridgeVert, .skyStonePlaza,
              .lakeIslet, .woodPier, .lakeFlora, .stoneStairs, .stairsFront, .stairsSide, .cloverMossPatch:
             return true
         default:
@@ -84,21 +97,28 @@ enum ShadowLabAsset: String {
     var casterKind: Float {
         switch self {
         case .tree, .oakB, .pines, .treeAutumnOak, .treeAutumnMaple, .treeBlossom, .treePineAlpine,
-             .treeWillow, .treeBirch, .treeCypress, .treeAncientOak: return 0
+             .treeWillow, .treeBirch, .treeCypress, .treeAncientOak,
+             .skyTreeGold, .skyTreeBlossom: return 0
         case .tower: return 1
         case .hero: return 2
-        case .tent, .combatOutpost, .combatTower, .combatDen,
+        case .tent, .skyCampDock,
+             .combatOutpost, .combatTower, .combatDen,
              .bossSanctum, .bossAltar, .bossRuins,
              .rewardCache, .rewardWagon, .rewardCottage,
-             .waystone, .shrine, .pavilion, .stoneArch, .ruinedPillar: return 3
+             .waystone, .shrine, .pavilion, .stoneArch, .ruinedPillar,
+             .skyCombatTower, .skyCombatBastion,
+             .skyBossSanctum, .skyBossAltar,
+             .skyRewardCache, .skyRewardGreenhouse,
+             .skyEmptyGazebo, .skyEmptyWaystone, .skyMarblePillar: return 3
         case .fence, .signpost, .lanternPost, .trailFence: return 4
         case .rockLow, .rockHigh, .rockSmall, .rockSlate, .rockAutumn, .cliffTerrace, .cliffCorner,
              .hillMound, .waterfall, .mountainPeakA, .mountainPeakB, .waterfallGorge, .terraceCliff,
-             .riverBoulders, .logMushrooms: return 5
+             .riverBoulders, .logMushrooms, .skyCrystalCluster: return 5
         case .shrub, .shrubAutumn, .berryBush, .floweringShrub, .campfire, .supplies: return 6
         case .flowers, .flowersBlue, .flowersCrimson, .flowersLavender, .fernsCluster, .tallGrassTuft, .wildflowerBed, .reedsCattail: return 7
         case .banner, .victoryBanner: return 8
         case .groundStonePlaza, .pond, .bridgeWood, .bridgeHoriz, .bridgeVert,
+             .skyBridgeHoriz, .skyBridgeVert, .skyStonePlaza,
              .lakeIslet, .woodPier, .lakeFlora, .stoneStairs, .stairsFront, .stairsSide, .cloverMossPatch: return 9
         }
     }
@@ -113,24 +133,30 @@ enum ShadowLabAsset: String {
     var anchorY: Float {
         switch self {
         case .tree, .oakB, .pines, .treeAutumnOak, .treeAutumnMaple, .treeBlossom, .treePineAlpine,
-             .treeWillow, .treeBirch, .treeCypress, .treeAncientOak: return 0.09
+             .treeWillow, .treeBirch, .treeCypress, .treeAncientOak,
+             .skyTreeGold, .skyTreeBlossom: return 0.09
         case .tower: return 0.14
         case .combatOutpost, .combatTower, .combatDen,
              .bossSanctum, .bossAltar, .bossRuins,
              .rewardCache, .rewardWagon, .rewardCottage,
-             .waystone, .shrine, .pavilion: return 0.08
+             .waystone, .shrine, .pavilion,
+             .skyCombatTower, .skyCombatBastion,
+             .skyBossSanctum, .skyBossAltar,
+             .skyRewardCache, .skyRewardGreenhouse,
+             .skyEmptyGazebo, .skyEmptyWaystone: return 0.08
         case .hero: return 0.125
-        case .tent: return 0.10
+        case .tent, .skyCampDock: return 0.10
         case .rockLow, .rockHigh, .rockSmall, .rockSlate, .rockAutumn, .hillMound, .terraceCliff: return 0.10
         case .riverBoulders: return 0.14
-        case .cliffTerrace, .cliffCorner, .waterfall, .mountainPeakA, .mountainPeakB, .waterfallGorge: return 0.08
+        case .cliffTerrace, .cliffCorner, .waterfall, .mountainPeakA, .mountainPeakB, .waterfallGorge, .skyCrystalCluster: return 0.08
         case .fence, .stoneArch, .supplies, .logMushrooms: return 0.08
-        case .trailFence: return 0.06
+        case .trailFence, .skyMarblePillar: return 0.06
         case .campfire: return 0.12
         case .signpost, .lanternPost, .ruinedPillar, .victoryBanner: return 0.05
         case .shrub, .shrubAutumn, .berryBush, .floweringShrub, .flowers, .flowersBlue, .flowersCrimson, .flowersLavender,
              .fernsCluster, .tallGrassTuft, .wildflowerBed, .reedsCattail, .banner: return 0.04
         case .groundStonePlaza, .pond, .bridgeWood, .bridgeHoriz, .bridgeVert,
+             .skyBridgeHoriz, .skyBridgeVert, .skyStonePlaza,
              .lakeIslet, .woodPier, .lakeFlora, .stoneStairs, .stairsFront, .stairsSide, .cloverMossPatch: return 0.50
         }
     }

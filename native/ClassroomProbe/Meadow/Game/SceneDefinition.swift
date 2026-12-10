@@ -61,7 +61,16 @@ struct SceneDefinition: Codable {
             "NodeRewardCottage":0.92-45/512.0,
             "NodeWaystone":0.92-17/512.0,
             "NodeShrine":0.92-24/512.0,
-            "NodePavilion":0.92-24/512.0
+            "NodePavilion":0.92-24/512.0,
+            "SkyCampDock":0.895,
+            "SkyCombatTower":2.07,
+            "SkyCombatBastion":0.71,
+            "SkyBossSanctum":0.96,
+            "SkyBossAltar":0.93,
+            "SkyRewardCache":1.04,
+            "SkyRewardGreenhouse":0.95,
+            "SkyEmptyGazebo":1.02,
+            "SkyEmptyWaystone":1.38
         ]
         return width*(rises[asset] ?? 0.92)+14
     }

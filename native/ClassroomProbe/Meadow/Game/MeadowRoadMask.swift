@@ -579,9 +579,9 @@ enum MeadowRoadMask {
             if dy < 0 { dx = -dx; dy = -dy }
             let raw = atan2(-dy, dx)
             skAngle = max(-0.56, min(0.56, raw + .pi / 2))
-            // Vertical bridge asset is tall (height ≈ 1.88 * width), so scale width to match vertical chasm span.
-            spriteW = max(46, min(72, (chasmLength + 44) * 0.54))
-            halfSpan = spriteW * 0.94; halfWidth = 23
+            // Vertical SkyBridgeVert asset is tall (height ≈ 2.32 * width), so scale width to match vertical chasm span cleanly.
+            spriteW = max(38, min(62, (chasmLength + 40) * 0.45))
+            halfSpan = spriteW * 1.12; halfWidth = 22
         }
         return MeadowWaterSystem.Bridge(
             center: hit, roadDir: CGVector(dx: dx, dy: dy), angle: skAngle, orientation: orientation,

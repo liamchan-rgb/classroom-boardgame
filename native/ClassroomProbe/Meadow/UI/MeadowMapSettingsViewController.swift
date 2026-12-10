@@ -986,7 +986,7 @@ private final class MeadowMapThumbnail: UIView {
         for prop in map.props.filter({$0.nodeID != nil}).sorted(by:{$0.y<$1.y}) {
             let p=point(prop.x,prop.y),width=CGFloat(prop.width)*scale
             if let image=UIImage(named:prop.asset) {
-                let height=width*image.size.height/image.size.width,anchor:CGFloat=prop.asset=="CampTent" ? 0.10:0.08
+                let height=width*image.size.height/image.size.width,anchor:CGFloat=(prop.asset=="CampTent" || prop.asset=="SkyCampDock") ? 0.10:0.08
                 image.draw(in:CGRect(x:p.x-width/2,y:p.y-height*(1-anchor),width:width,height:height))
             }
             guard let node=map.map.nodes.first(where:{$0.id==prop.nodeID}) else { continue }

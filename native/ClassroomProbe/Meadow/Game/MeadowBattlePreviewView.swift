@@ -1,5 +1,6 @@
 import UIKit
 import ClassroomGameCore
+import MeadowWorldSupport
 import MeadowBattleSupport
 import CoreImage
 
@@ -91,6 +92,10 @@ final class MeadowBattlePreviewView: UIView {
         }
     }}
     func classroomPause(_ value:Bool){party.classroomSetPaused(value)}
+    func setTheme(_ theme: MeadowMapTheme) {
+        party.setTheme(theme)
+        stageTitle.text = theme == .skyIsland ? "Meadow Journey · 天空岛" : "Meadow Journey · 林地"
+    }
     func classroomRefresh(){party.classroomRefresh()}
     func classroomResume(){if !isActive{setActive(true)};party.classroomSetPaused(false)}
     var classroomBusy:Bool {party.classroomBusy}

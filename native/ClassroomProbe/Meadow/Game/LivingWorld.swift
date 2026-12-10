@@ -35,12 +35,12 @@ final class LivingWorld: SKNode {
         super.init()
         addChild(terrain)
         let nodePoints = definition.props.filter { $0.nodeID != nil }.map { CGPoint(x: $0.x, y: $0.y + 26) }
-        let bossPoints = definition.props.filter { $0.nodeID != nil && $0.asset.hasPrefix("NodeBoss") }.map { CGPoint(x: $0.x, y: $0.y + 26) }
-        let startPoint = definition.props.first(where: { $0.asset == "CampTent" }).map { CGPoint(x: $0.x, y: $0.y + 26) }
+        let bossPoints = definition.props.filter { $0.nodeID != nil && ($0.asset.hasPrefix("NodeBoss") || $0.asset.hasPrefix("SkyBoss")) }.map { CGPoint(x: $0.x, y: $0.y + 26) }
+        let startPoint = definition.props.first(where: { $0.asset == "CampTent" || $0.asset == "SkyCampDock" }).map { CGPoint(x: $0.x, y: $0.y + 26) }
         let cobbleCenters: [(point: CGPoint, radius: CGFloat)] = definition.props.compactMap { p in
             guard p.nodeID != nil else { return nil }
-            if p.asset.hasPrefix("NodeBoss") { return (CGPoint(x: p.x, y: p.y + 20), 175) }
-            if p.asset == "CampTent" || p.asset == "NodeCombatTower" { return (CGPoint(x: p.x, y: p.y + 18), 125) }
+            if p.asset.hasPrefix("NodeBoss") || p.asset.hasPrefix("SkyBoss") { return (CGPoint(x: p.x, y: p.y + 20), 175) }
+            if p.asset == "CampTent" || p.asset == "SkyCampDock" || p.asset == "NodeCombatTower" || p.asset.hasPrefix("SkyCombat") { return (CGPoint(x: p.x, y: p.y + 18), 125) }
             return nil
         }
         let water: MeadowWaterSystem?
@@ -98,6 +98,8 @@ final class LivingWorld: SKNode {
         // Real-time animated flowing waterfall cascade + rising mist anchored directly inside MapWaterfallGorge!
         if let water, let wf = water.waterfall, let plunge = water.plungePool {
             buildWaterfallCascade(at: wf, plunge: plunge)
+        } else if let water, water.theme == .skyIsland, !water.skyWaterfalls.isEmpty {
+            buildSkyIslandWaterfalls(at: water.skyWaterfalls)
         }
 
         if atmosphereEnabled {
@@ -177,6 +179,75 @@ final class LivingWorld: SKNode {
         spray.zPosition = 10000 + gorgeBaseY + 10
         spray.advanceSimulationTime(2.0)
         addChild(spray)
+    }
+
+    /// Animated Sky Island cliff-rim waterfalls spilling off floating islands and dissolving into sunlit cloud mist!
+    private func buildSkyIslandWaterfalls(at rimPoints: [CGPoint]) {
+        let format = UIGraphicsImageRendererFormat(); format.preferredRange = .standard; format.opaque = false
+        let dropImg = UIGraphicsImageRenderer(size: CGSize(width: 12, height: 12), format: format).image { ctx in
+            UIColor(red: 0.94, green: 0.99, blue: 1.0, alpha: 0.92).setFill()
+            ctx.cgContext.fillEllipse(in: CGRect(x: 2, y: 2, width: 8, height: 8))
+        }
+        let dropTex = SKTexture(image: dropImg)
+        let mistImg = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 48), format: format).image { ctx in
+            let colors = [UIColor(red: 0.96, green: 0.99, blue: 1.0, alpha: 0.62).cgColor,
+                          UIColor(red: 0.84, green: 0.95, blue: 1.0, alpha: 0.24).cgColor,
+                          UIColor(red: 0.80, green: 0.94, blue: 1.0, alpha: 0.0).cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.55, 1]) {
+                ctx.cgContext.drawRadialGradient(grad, startCenter: CGPoint(x: 32, y: 24), startRadius: 3,
+                                                 endCenter: CGPoint(x: 32, y: 24), endRadius: 30, options: [])
+            }
+        }
+        let mistTex = SKTexture(image: mistImg)
+
+        for (idx, rim) in rimPoints.enumerated() {
+            // Cascading translucent water ribbon falling 76px off the floating island lip into open clouds
+            let cascadeSize = CGSize(width: 30, height: 78)
+            let cascadeCenter = CGPoint(x: rim.x, y: rim.y + 34)
+            let cascade = SKSpriteNode(color: .white, size: cascadeSize)
+            cascade.name = "skyWaterfall-\(idx)"
+            cascade.position = Self.position(cascadeCenter)
+            cascade.shader = effects.waterfall
+            cascade.alpha = 0.86
+            cascade.zPosition = 72
+            addChild(cascade)
+
+            // Soft billowing sunlit cloud-mist plume where the waterfall vaporizes into the sky sea
+            let plume = SKSpriteNode(texture: mistTex, size: CGSize(width: 84, height: 52))
+            plume.position = Self.position(CGPoint(x: rim.x + 2, y: rim.y + 66))
+            plume.alpha = 0.72
+            plume.zPosition = 73
+            let dur = 2.4 + Double(idx) * 0.35
+            plume.run(.repeatForever(.sequence([
+                .group([.scale(to: 1.12, duration: dur), .fadeAlpha(to: 0.88, duration: dur)]),
+                .group([.scale(to: 0.94, duration: dur), .fadeAlpha(to: 0.56, duration: dur)])
+            ])))
+            addChild(plume)
+
+            // Sparkling mist droplets drifting away in the high-altitude breeze
+            let spray = SKEmitterNode()
+            spray.particleTexture = dropTex
+            spray.particleBirthRate = 12
+            spray.particleLifetime = 1.15
+            spray.particleLifetimeRange = 0.45
+            spray.position = Self.position(CGPoint(x: rim.x, y: rim.y + 52))
+            spray.particlePositionRange = CGVector(dx: 24, dy: 14)
+            spray.emissionAngle = -.pi * 0.35
+            spray.emissionAngleRange = .pi * 0.45
+            spray.particleSpeed = 24
+            spray.particleSpeedRange = 14
+            spray.yAcceleration = -36
+            spray.xAcceleration = 16
+            spray.particleAlpha = 0.68
+            spray.particleAlphaSpeed = -0.58
+            spray.particleScale = 0.28
+            spray.particleScaleRange = 0.14
+            spray.particleColor = SKColor(red: 0.94, green: 0.99, blue: 1.0, alpha: 1)
+            spray.particleColorBlendFactor = 1.0
+            spray.zPosition = 74
+            spray.advanceSimulationTime(2.0)
+            addChild(spray)
+        }
     }
 
     /// The sun belongs to the viewport, not the world transform. Both production
@@ -268,7 +339,7 @@ final class LivingWorld: SKNode {
         if let rotation = prop.rotation { node.zRotation = rotation }
         if asset?.isGroundDecal == true {
             switch prop.asset {
-            case "MapBridgeHoriz", "MapBridgeVert", "MapBridgeWood": node.zPosition = 64
+            case "MapBridgeHoriz", "MapBridgeVert", "MapBridgeWood", "SkyBridgeHoriz", "SkyBridgeVert": node.zPosition = 64
             case "MapStairsFront", "MapStairsSide", "MapStoneStairs": node.zPosition = 61
             case "MapWoodPier": node.zPosition = 58
             case "MapLakeIslet": node.zPosition = 56
@@ -284,6 +355,7 @@ final class LivingWorld: SKNode {
         let allowFlip = asset?.isFlower == true || prop.asset == "MapCloverMossPatch" || prop.asset == "MapFloweringShrub"
             || prop.asset == "MapLakeFlora" || prop.asset == "MapWoodPier"
             || prop.asset == "MapStairsSide" || prop.asset == "MapStoneStairs" || prop.asset == "MapRiverBoulders" || prop.asset == "MapTerraceCliff"
+            || prop.asset == "SkyTreeGold" || prop.asset == "SkyTreeBlossom" || prop.asset == "SkyCrystalCluster" || prop.asset == "SkyMarblePillar"
         node.xScale = prop.mirror && allowFlip ? -1 : 1
         let vegetationShader = (asset?.isFlower == true || asset?.isShrub == true) ? effects.meadowPlants : effects.vegetation
         if vegetationEnabled { effects.apply(vegetationShader, to: node,
@@ -346,7 +418,7 @@ final class LivingWorld: SKNode {
         let existing = baseProps
         let isSky = definition.resolvedTheme == .skyIsland
         let mapH = definition.mapHeight ?? 720
-        let bossPoints = existing.filter { $0.asset.hasPrefix("NodeBoss") }.map { CGPoint(x: $0.x, y: $0.y + 26) }
+        let bossPoints = existing.filter { $0.asset.hasPrefix("NodeBoss") || $0.asset.hasPrefix("SkyBoss") }.map { CGPoint(x: $0.x, y: $0.y + 26) }
 
         var degree: [Int: Int] = [:]
         for r in definition.roads {
@@ -582,21 +654,26 @@ final class LivingWorld: SKNode {
 
             // IRONCLAD ZERO-MISSING BRIDGES (dynamic sizing for tight gaps, clean OBB clearance!)
             for bridge in water.bridges {
-                let asset = bridge.orientation == .horizontal ? "MapBridgeHoriz" : "MapBridgeVert"
+                let asset: String
+                if isSky {
+                    asset = bridge.orientation == .horizontal ? "SkyBridgeHoriz" : "SkyBridgeVert"
+                } else {
+                    asset = bridge.orientation == .horizontal ? "MapBridgeHoriz" : "MapBridgeVert"
+                }
                 added.append(SceneDefinition.Prop(
                     asset: asset, x: bridge.center.x, y: bridge.center.y,
                     width: bridge.spriteWidth, mirror: bridge.mirror, wind: 0, rotation: bridge.angle
                 ))
                 if isSky {
-                    // Frame sky-bridge abutments on solid island rim with ancient ruined pillars / lanterns where clear
+                    // Frame sky-bridge abutments on solid island rim with ancient white-marble pillars & glowing sky crystals
                     let perpX = -bridge.roadDir.dy, perpY = bridge.roadDir.dx
                     for endSign in [CGFloat(-1), CGFloat(1)] {
                         let abutX = bridge.center.x + bridge.roadDir.dx * endSign * (bridge.halfSpan + 14)
                         let abutY = bridge.center.y + bridge.roadDir.dy * endSign * (bridge.halfSpan + 14)
-                        let pillarPt = CGPoint(x: abutX + perpX * 26 * endSign, y: abutY + perpY * 26 * endSign)
+                        let pillarPt = CGPoint(x: abutX + perpX * 28 * endSign, y: abutY + perpY * 28 * endSign)
                         if canPlaceMicro(pillarPt, roadClear: 22, propClear: 26) {
-                            let decor = endSign > 0 ? "MapPropRuinedPillar" : "MapPropLanternPost"
-                            added.append(SceneDefinition.Prop(asset: decor, x: pillarPt.x, y: pillarPt.y, width: decor == "MapPropRuinedPillar" ? 28 : 20, mirror: false, wind: 0))
+                            let decor = endSign > 0 ? "SkyMarblePillar" : "SkyCrystalCluster"
+                            added.append(SceneDefinition.Prop(asset: decor, x: pillarPt.x, y: pillarPt.y, width: 34, mirror: endSign < 0, wind: 0))
                         }
                     }
                     continue
@@ -665,9 +742,32 @@ final class LivingWorld: SKNode {
             let nid = prop.nodeID!
             let basePoint = CGPoint(x: prop.x, y: prop.y)
 
-            if prop.asset.hasPrefix("NodeBoss") || prop.asset == "CampTent" || prop.asset == "NodeCombatTower" {
-                let plazaW = prop.width * (prop.asset == "CampTent" ? 1.14 : 1.08)
+            let isBossNode = prop.asset.hasPrefix("NodeBoss") || prop.asset.hasPrefix("SkyBoss")
+            let isCampNode = prop.asset == "CampTent" || prop.asset == "SkyCampDock"
+            let isSkyLandmark = prop.asset.hasPrefix("Sky")
+
+            if isSkyLandmark {
+                // Ancient white-marble & gold compass medallion plaza beneath prominent Sky Island landmarks!
+                if isBossNode || isCampNode || prop.asset == "SkyCombatTower" || prop.asset == "SkyEmptyWaystone" {
+                    let plazaW: CGFloat = isBossNode ? prop.width * 1.18 : (isCampNode ? prop.width * 1.14 : max(96, prop.width * 1.45))
+                    added.append(SceneDefinition.Prop(asset: "SkyStonePlaza", x: prop.x, y: prop.y + 4, width: plazaW, mirror: false, wind: 0))
+                }
+            } else if isBossNode || isCampNode || prop.asset == "NodeCombatTower" {
+                let plazaW = prop.width * (isCampNode ? 1.14 : 1.08)
                 added.append(SceneDefinition.Prop(asset: "MapGroundStonePlaza", x: prop.x, y: prop.y - 4, width: plazaW, mirror: false, wind: 0))
+            }
+
+            if prop.asset == "SkyCampDock" {
+                let candidates: [(String, CGPoint, CGFloat)] = [
+                    ("SkyCrystalCluster", CGPoint(x: basePoint.x - 62, y: basePoint.y + 12), 34),
+                    ("SkyMarblePillar", CGPoint(x: basePoint.x + 64, y: basePoint.y + 6), 36)
+                ]
+                for (asset, pt, w) in candidates {
+                    if canPlaceMicro(pt, roadClear: 24, propClear: 28, ignoreNodeID: nid) {
+                        added.append(SceneDefinition.Prop(asset: asset, x: pt.x, y: pt.y, width: w, mirror: false, wind: 0))
+                    }
+                }
+                continue
             }
 
             if prop.asset == "CampTent" {
@@ -710,17 +810,25 @@ final class LivingWorld: SKNode {
                 }
             }
 
-            if prop.asset.hasPrefix("NodeBoss") {
+            if isBossNode {
+                let pillarAsset = isSkyLandmark ? "SkyMarblePillar" : "MapPropRuinedPillar"
+                let pillarW: CGFloat = isSkyLandmark ? 42 : 34
                 for side in [CGFloat(-1), CGFloat(1)] {
-                    let pt = CGPoint(x: basePoint.x + side * (prop.width * 0.62), y: basePoint.y + 4)
+                    let pt = CGPoint(x: basePoint.x + side * (prop.width * 0.64), y: basePoint.y + 4)
                     if canPlaceMicro(pt, roadClear: 24, propClear: 28, ignoreNodeID: nid) {
-                        added.append(SceneDefinition.Prop(asset: "MapPropRuinedPillar", x: pt.x, y: pt.y, width: 34, mirror: false, wind: 0))
+                        added.append(SceneDefinition.Prop(asset: pillarAsset, x: pt.x, y: pt.y, width: pillarW, mirror: side < 0, wind: 0))
                         break
+                    }
+                }
+                if isSkyLandmark {
+                    let crystalPt = CGPoint(x: basePoint.x - prop.width * 0.60, y: basePoint.y + 18)
+                    if canPlaceMicro(crystalPt, roadClear: 24, propClear: 28, ignoreNodeID: nid) {
+                        added.append(SceneDefinition.Prop(asset: "SkyCrystalCluster", x: crystalPt.x, y: crystalPt.y, width: 38, mirror: false, wind: 0))
                     }
                 }
             }
 
-            if (degree[nid] ?? 0) >= 3 && !prop.asset.hasPrefix("NodeBoss") {
+            if (degree[nid] ?? 0) >= 3 && !isBossNode && !isSkyLandmark {
                 let side: CGFloat = random.next() > 0.5 ? -1 : 1
                 let pt = CGPoint(x: basePoint.x + side * (prop.width * 0.58), y: basePoint.y + 24)
                 if canPlaceMicro(pt, roadClear: 22, propClear: 26, ignoreNodeID: nid) {
@@ -756,17 +864,17 @@ final class LivingWorld: SKNode {
         let phase = Double(definition.seed % 1024) * 0.61803398875
         func biomePalette(at pt: CGPoint) -> (trees: [String], shrubs: [String], ground: [String]) {
             if isSky {
-                // Bright sunlit TotK / Ghibli Sky Island flora: luminous golden-canopy birches, blossoms, cypresses & highland wildflowers
+                // Bright sunlit Zelda TotK / Ghibli Sky Island flora: golden sky trees, mint-white sky blossoms & wildflowers!
                 if bossPoints.contains(where: { hypot($0.x - pt.x, $0.y - pt.y) < 230 }) {
                     return (
-                        ["MapTreeCypress", "MapTreeBirch", "MapTreeBlossom"],
+                        ["SkyTreeGold", "SkyTreeBlossom", "MapTreeBirch"],
                         ["MapFloweringShrub", "Shrub"],
                         ["MapWildflowerBed", "MapFlowersBlue", "MapFlowersLavender", "MapCloverMossPatch", "MapTallGrassTuft"]
                     )
                 }
                 return (
-                    ["MapTreeBirch", "MapTreeBlossom", "MapTreeAutumnOak", "MapTreeCypress", "OakB"],
-                    ["MapFloweringShrub", "MapShrubAutumn", "Shrub"],
+                    ["SkyTreeGold", "SkyTreeGold", "SkyTreeBlossom", "MapTreeBirch", "MapTreeBlossom"],
+                    ["MapFloweringShrub", "Shrub"],
                     ["MapWildflowerBed", "MapCloverMossPatch", "MapTallGrassTuft", "MapFlowersBlue", "MapFlowersLavender", "Flowers"]
                 )
             }
@@ -802,14 +910,21 @@ final class LivingWorld: SKNode {
         }
 
         // 5a. Dense multi-layer woodland groves scaled to map height (lush canopy & hugging base undergrowth!)
-        let maxGroves = isSky ? min(220, Int((92.0 * mapScale).rounded())) : min(410, Int((175.0 * mapScale).rounded()))
+        let maxGroves = isSky ? min(260, Int((118.0 * mapScale).rounded())) : min(410, Int((175.0 * mapScale).rounded()))
+        let groveWaterMargin: CGFloat = isSky ? 14 : 20
+        let groveRoadMin: CGFloat = isSky ? 32 : 42
+        let groveTreeRoadMin: CGFloat = isSky ? 36 : 52
+        let groveNodeClear: CGFloat = isSky ? 72 : 96
         var grovesPlaced = 0
-        for _ in 0..<(maxGroves * 6) where grovesPlaced < maxGroves {
+        for _ in 0..<(maxGroves * 8) where grovesPlaced < maxGroves {
             let pt = CGPoint(x: random.value(-80, 1360), y: random.value(75, mapH + 95))
-            guard !isWater(pt, margin: 20), !isBridgeOrStair(pt, pad: 22), !isCliffFace(pt, margin: 16) else { continue }
+            guard !isWater(pt, margin: groveWaterMargin), !isBridgeOrStair(pt, pad: 22), !isCliffFace(pt, margin: isSky ? 12 : 16) else { continue }
             let roadDist = network.project(pt).error
-            guard roadDist > 42 else { continue }
-            guard existing.allSatisfy({ hypot($0.x - pt.x, $0.y - pt.y) > ($0.nodeID != nil ? 96 : 28) }) else { continue }
+            guard roadDist > groveRoadMin else { continue }
+            guard existing.allSatisfy({
+                let clear: CGFloat = $0.nodeID != nil ? (($0.asset == "CampTent" || $0.asset == "SkyCampDock") ? 108 : groveNodeClear) : 26
+                return hypot($0.x - pt.x, $0.y - pt.y) > clear
+            }) else { continue }
             guard added.allSatisfy({ other in
                 if ShadowLabAsset(rawValue: other.asset)?.isGroundDecal == true { return true }
                 let minD: CGFloat = (other.asset.hasPrefix("MapMountain") || other.asset == "MapWaterfallGorge") ? 84 : 24
@@ -821,13 +936,14 @@ final class LivingWorld: SKNode {
             let asset: String
             let w: CGFloat
             let wind: Float
-            if roll < 0.48 && roadDist > 52 {
+            if roll < (isSky ? 0.54 : 0.48) && roadDist > groveTreeRoadMin {
                 asset = trees[Int(random.next() * CGFloat(trees.count)) % trees.count]
                 switch asset {
                 case "MapTreeAncientOak": w = random.value(84, 106)
                 case "MapTreeCypress": w = random.value(48, 66)
                 case "MapTreeBirch": w = random.value(62, 84)
                 case "MapTreeWillow": w = random.value(74, 92)
+                case "SkyTreeGold", "SkyTreeBlossom": w = random.value(54, 74)
                 default: w = random.value(64, 88)
                 }
                 wind = 1.0
@@ -836,8 +952,13 @@ final class LivingWorld: SKNode {
                 w = asset == "MapFloweringShrub" ? random.value(30, 44) : random.value(28, 42)
                 wind = 1.0
             } else if roll < 0.80 && roadDist > 50 {
-                asset = "MapLogMushrooms"
-                w = random.value(42, 54)
+                if isSky {
+                    asset = random.next() < 0.55 ? "SkyCrystalCluster" : "SkyMarblePillar"
+                    w = random.value(34, 48)
+                } else {
+                    asset = "MapLogMushrooms"
+                    w = random.value(42, 54)
+                }
                 wind = 0
             } else {
                 asset = ground[Int(random.next() * CGFloat(ground.count)) % ground.count]

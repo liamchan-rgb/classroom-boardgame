@@ -114,7 +114,7 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
         } else if theme == .skyIsland {
             biome.plunge = SIMD4<Float>(0, 0, 0, 1.0)
         }
-        let bossCoords = props.filter { $0.asset.hasPrefix("NodeBoss") }.prefix(4).map { SIMD4<Float>(Float($0.x), Float($0.y + 26), 1, 0) }
+        let bossCoords = props.filter { $0.asset.hasPrefix("NodeBoss") || $0.asset.hasPrefix("SkyBoss") }.prefix(4).map { SIMD4<Float>(Float($0.x), Float($0.y + 26), 1, 0) }
         if bossCoords.count > 0 { biome.boss0 = bossCoords[0] }
         if bossCoords.count > 1 { biome.boss1 = bossCoords[1] }
         if bossCoords.count > 2 { biome.boss2 = bossCoords[2] }

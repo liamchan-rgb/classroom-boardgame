@@ -1,5 +1,6 @@
 import UIKit
 import ClassroomGameCore
+import MeadowWorldSupport
 import MeadowBattleSupport
 
 final class MeadowPartyStageView:UIView {
@@ -15,14 +16,41 @@ final class MeadowPartyStageView:UIView {
     private var worldWidth:Double { 1000*zoom }
     private var worldHeight:Double { 600*zoom }
     private var plates:[UIImageView]=[]
+    private var theme:MeadowMapTheme = .meadow
+    private var skyBackdrop:UIImageView?
     /// The wide scene (`MeadowCampWide*`, built by scripts/build-wide-battle-scene.py from the camp clearing and the map's scenery props):
     /// twice as wide, with the usual scene untouched in its middle. Loaded the first time the pane is wide (the map drawer closed).
     private var widePlates:[UIImageView]=[]
     private var showsWideScene=false
     private static let wideNames=["MeadowCampWideFarForest","MeadowCampWideGround","MeadowCampWideMidground","MeadowCampWideCleanForeground"]
+
+    func setTheme(_ value: MeadowMapTheme) {
+        guard value != theme else { return }
+        theme = value
+        let isSky = (value == .skyIsland)
+        if isSky, skyBackdrop == nil, let img = UIImage(named: "SkyBattleStageWide") {
+            let view = UIImageView(image: img)
+            view.contentMode = .scaleAspectFill
+            view.clipsToBounds = true
+            view.layer.zPosition = -95
+            world.addSubview(view)
+            skyBackdrop = view
+        }
+        skyBackdrop?.isHidden = !isSky
+        for p in plates { p.isHidden = isSky }
+        for wp in widePlates { wp.isHidden = isSky }
+        backgroundColor = isSky ? UIColor(red: 0.44, green: 0.74, blue: 0.96, alpha: 1) : MeadowPreviewPalette.panel
+        setNeedsLayout()
+    }
+
     /// The pane shows more than the world's width: the wide plates replace the usual ones.
     private func updateWideScene() {
         guard bounds.width>0,bounds.height>0 else { return }
+        let w=CGFloat(worldWidth),ph=w*1201/1309
+        if let skyBackdrop {
+            skyBackdrop.frame = CGRect(x: -w*654/1309, y: -159*CGFloat(zoom), width: w*2, height: ph)
+        }
+        if theme == .skyIsland { return }
         let wide=bounds.width/baseScale>CGFloat(worldWidth)*1.01
         if wide,widePlates.isEmpty {
             for (i,name) in Self.wideNames.enumerated() {
@@ -30,7 +58,6 @@ final class MeadowPartyStageView:UIView {
                 view.layer.zPosition=plates[i].layer.zPosition;view.alpha=0;world.addSubview(view);widePlates.append(view)
             }
         }
-        let w=CGFloat(worldWidth),ph=w*1201/1309
         for view in widePlates { view.frame=CGRect(x:-w*654/1309,y:-159*CGFloat(zoom),width:w*2,height:ph) }
         guard wide != showsWideScene else { return }
         showsWideScene=wide

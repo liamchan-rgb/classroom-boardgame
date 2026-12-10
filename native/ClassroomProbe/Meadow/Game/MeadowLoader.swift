@@ -28,12 +28,12 @@ enum MeadowLoader {
                 let definition = supplied ?? SceneDefinition.load()
                 let network = TrailNetwork(roads: definition.roads, patrolStart: definition.startNodeID)
                 let nodePoints = definition.props.filter { $0.nodeID != nil }.map { CGPoint(x: $0.x, y: $0.y + 26) }
-                let bossPoints = definition.props.filter { $0.nodeID != nil && $0.asset.hasPrefix("NodeBoss") }.map { CGPoint(x: $0.x, y: $0.y + 26) }
-                let startPoint = definition.props.first(where: { $0.asset == "CampTent" }).map { CGPoint(x: $0.x, y: $0.y + 26) }
+                let bossPoints = definition.props.filter { $0.nodeID != nil && ($0.asset.hasPrefix("NodeBoss") || $0.asset.hasPrefix("SkyBoss")) }.map { CGPoint(x: $0.x, y: $0.y + 26) }
+                let startPoint = definition.props.first(where: { $0.asset == "CampTent" || $0.asset == "SkyCampDock" }).map { CGPoint(x: $0.x, y: $0.y + 26) }
                 let cobbleCenters: [(point: CGPoint, radius: CGFloat)] = definition.props.compactMap { p in
                     guard p.nodeID != nil else { return nil }
-                    if p.asset.hasPrefix("NodeBoss") { return (CGPoint(x: p.x, y: p.y + 20), 175) }
-                    if p.asset == "CampTent" || p.asset == "NodeCombatTower" { return (CGPoint(x: p.x, y: p.y + 18), 125) }
+                    if p.asset.hasPrefix("NodeBoss") || p.asset.hasPrefix("SkyBoss") { return (CGPoint(x: p.x, y: p.y + 20), 175) }
+                    if p.asset == "CampTent" || p.asset == "SkyCampDock" || p.asset == "NodeCombatTower" || p.asset.hasPrefix("SkyCombat") { return (CGPoint(x: p.x, y: p.y + 18), 125) }
                     return nil
                 }
                 let water = MeadowRoadMask.planWaterSystem(
@@ -82,7 +82,11 @@ enum MeadowLoader {
                        "MapCloverMossPatch", "MapWildflowerBed", "MapFloweringShrub", "MapReedsCattail",
                        "MapCritterBunny", "MapCritterSquirrel", "MapCritterDuck", "MapCritterBird",
                        "MapBridgeHoriz", "MapBridgeVert", "MapStairsFront", "MapStairsSide", "MapStoneStairs",
-                       "MapLakeIslet", "MapWoodPier", "MapLakeFlora", "MapHillMound", "MapTrailFence"]
+                       "MapLakeIslet", "MapWoodPier", "MapLakeFlora", "MapHillMound", "MapTrailFence",
+                       "SkyCampDock", "SkyCombatTower", "SkyCombatBastion", "SkyBossSanctum", "SkyBossAltar",
+                       "SkyRewardCache", "SkyRewardGreenhouse", "SkyEmptyGazebo", "SkyEmptyWaystone",
+                       "SkyBridgeHoriz", "SkyBridgeVert", "SkyStonePlaza",
+                       "SkyTreeGold", "SkyTreeBlossom", "SkyCrystalCluster", "SkyMarblePillar"]
                     + HeroFrames.atlasNames).sorted()
                 for (index, name) in names.enumerated() {
                     guard let image = (HeroFrames.isGenerated(name) ? HeroFrames.image(named: name) : UIImage(named: name))?.cgImage else { throw ShadowLabError.setup("素材缺失：\(name)") }

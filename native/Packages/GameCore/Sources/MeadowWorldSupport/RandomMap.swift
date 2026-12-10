@@ -158,7 +158,22 @@ public enum MeadowMapGenerator {
         .empty: [("NodeWaystone", 76), ("NodeShrine", 80), ("NodePavilion", 84)]
     ]
 
-    public static let landmarkAssets: [NodeKind: Set<String>] = landmarkVariants.mapValues { Set($0.map(\.asset)) }
+    /// Dedicated Sky Island landmark variants (bright sunlit white-marble, gold inlay & turquoise sky ruins).
+    public static let skyLandmarkVariants: [NodeKind: [(asset: String, width: Double)]] = [
+        .start: [("SkyCampDock", 116)],
+        .combat: [("SkyCombatTower", 56), ("SkyCombatBastion", 104)],
+        .boss: [("SkyBossSanctum", 122), ("SkyBossAltar", 114)],
+        .reward: [("SkyRewardCache", 90), ("SkyRewardGreenhouse", 96)],
+        .empty: [("SkyEmptyGazebo", 92), ("SkyEmptyWaystone", 58)]
+    ]
+
+    public static let landmarkAssets: [NodeKind: Set<String>] = {
+        var combined = landmarkVariants.mapValues { Set($0.map(\.asset)) }
+        for (kind, list) in skyLandmarkVariants {
+            combined[kind, default: []].formUnion(list.map(\.asset))
+        }
+        return combined
+    }()
 
     /// Complete set of prop/landmark asset names permitted in saved campaign layouts (backward compatible with v3 saves).
     public static let supportedAssets: Set<String> = [
@@ -167,6 +182,13 @@ public enum MeadowMapGenerator {
         "NodeBossSanctum", "NodeBossAltar", "NodeBossRuins",
         "NodeRewardCache", "NodeRewardWagon", "NodeRewardCottage",
         "NodeWaystone", "NodeShrine", "NodePavilion",
+        "SkyCampDock",
+        "SkyCombatTower", "SkyCombatBastion",
+        "SkyBossSanctum", "SkyBossAltar",
+        "SkyRewardCache", "SkyRewardGreenhouse",
+        "SkyEmptyGazebo", "SkyEmptyWaystone",
+        "SkyBridgeHoriz", "SkyBridgeVert", "SkyStonePlaza",
+        "SkyTreeGold", "SkyTreeBlossom", "SkyCrystalCluster", "SkyMarblePillar",
         "OakA", "OakB", "Pines",
         "MapTreeAutumnOak", "MapTreeAutumnMaple", "MapTreeBlossom", "MapTreePineAlpine",
         "MapTreeWillow", "MapTreeBirch", "MapTreeCypress", "MapTreeAncientOak",
@@ -423,15 +445,16 @@ public enum MeadowMapGenerator {
                 }
             }
             let map=GameMap(nodes:nodes,roads:roads.map{MapRoad($0.from,$0.to)},seed:c.seed,revealed:Set(camps));try map.validate()
+            let isSkyTheme = c.resolvedTheme == .skyIsland
             var variantRNG=MapRandom(state:c.seed ^ 0x4c414e44)
             var variantDecks:[NodeKind:[(asset:String,width:Double)]]=[:]
             var variantCursors:[NodeKind:Int]=[:]
-            for (kind,list) in Self.landmarkVariants {
+            for (kind,list) in (isSkyTheme ? Self.skyLandmarkVariants : Self.landmarkVariants) {
                 var deck=list;variantRNG.shuffle(&deck);variantDecks[kind]=deck;variantCursors[kind]=0
             }
             var props=positions.indices.map{ id -> MeadowWorldProp in
                 let kind=kinds[id]
-                let deck=variantDecks[kind] ?? [("NodeWaystone",76)]
+                let deck=variantDecks[kind] ?? [(isSkyTheme ? "SkyEmptyWaystone" : "NodeWaystone", isSkyTheme ? 58 : 76)]
                 let cursor=variantCursors[kind] ?? 0
                 variantCursors[kind]=cursor+1
                 let pick=deck[cursor%deck.count]
@@ -458,7 +481,7 @@ public enum MeadowMapGenerator {
                 return props.allSatisfy { prop in
                     let minDist:Double
                     if prop.nodeID != nil {
-                        minDist = prop.asset=="CampTent" ? 152 : max(126, extraPropClear)
+                        minDist = (prop.asset=="CampTent" || prop.asset=="SkyCampDock") ? 152 : max(126, extraPropClear)
                     } else if prop.asset=="MapPond" || prop.asset=="MapCliffTerrace" {
                         minDist = max(78, prop.width*0.62, extraPropClear)
                     } else {
@@ -468,7 +491,7 @@ public enum MeadowMapGenerator {
                 }
             }
             func windFor(_ asset:String)->Double {
-                if asset.hasPrefix("Rock") || asset.hasPrefix("MapRock") || asset=="MapPond" || asset=="MapCliffTerrace" || asset=="MapPropStoneArch" || asset=="MapPropRuinedPillar" || asset=="MapLogMushrooms" { return 0 }
+                if asset.hasPrefix("Rock") || asset.hasPrefix("MapRock") || asset=="MapPond" || asset=="MapCliffTerrace" || asset=="MapPropStoneArch" || asset=="MapPropRuinedPillar" || asset=="MapLogMushrooms" || asset=="SkyCrystalCluster" || asset=="SkyMarblePillar" { return 0 }
                 return 1
             }
             func widthFor(_ asset:String)->Double {
@@ -481,12 +504,15 @@ public enum MeadowMapGenerator {
                 case "MapPropStoneArch": return decoration.value(62,74)
                 case "MapPropRuinedPillar": return decoration.value(42,52)
                 case "MapLogMushrooms": return decoration.value(48,60)
+                case "SkyCrystalCluster": return decoration.value(42,56)
+                case "SkyMarblePillar": return decoration.value(42,54)
+                case "SkyTreeGold","SkyTreeBlossom": return decoration.value(66,86)
                 default: return decoration.value(62,90)
                 }
             }
 
-            // 1. Scenic focal features (ponds, border cliffs, stone arch, ruined pillars near boss, mossy logs)
-            if c.decorationCount >= 18 {
+            // 1. Scenic focal features (Meadow: ponds, cliffs, stone arch, ruined pillars, logs; Sky Island: marble pillars & sky crystals!)
+            if c.decorationCount >= 18 && !isSkyTheme {
                 let targetPonds = c.total >= 12 ? 2 : 1
                 var placedPonds = 0
                 for _ in 0..<140 where placedPonds < targetPonds && props.count < maxProps {
@@ -556,6 +582,12 @@ public enum MeadowMapGenerator {
 
             func pickBiomeAsset(_ zone:Zone)->String {
                 let roll=Int(decoration.next()%100)
+                if isSkyTheme {
+                    if roll < 44 { return ["SkyTreeGold","SkyTreeBlossom","SkyTreeGold","MapTreeBirch"][Int(decoration.next()%4)] }
+                    if roll < 60 { return decoration.next()%2 == 0 ? "SkyCrystalCluster" : "SkyMarblePillar" }
+                    if roll < 76 { return "Shrub" }
+                    return ["MapFlowersBlue","MapFlowersLavender","Flowers"][Int(decoration.next()%3)]
+                }
                 switch zone {
                 case .sanctum:
                     if roll < 44 { return sanctumTrees[Int(decoration.next()%UInt64(sanctumTrees.count))] }
@@ -590,7 +622,7 @@ public enum MeadowMapGenerator {
                 props.append(MeadowWorldProp(asset:asset,x:p.x,y:p.y,width:w,wind:windFor(asset)))
 
                 // Cluster companion trees, shrubs, or flower patches for organic groves instead of uniform confetti
-                let isTree = asset=="OakA" || asset=="OakB" || asset=="Pines" || asset.hasPrefix("MapTree")
+                let isTree = asset=="OakA" || asset=="OakB" || asset=="Pines" || asset.hasPrefix("MapTree") || asset.hasPrefix("SkyTree")
                 let isFlower = asset=="Flowers" || asset.hasPrefix("MapFlowers")
                 if isTree && props.count < maxProps && decoration.next()%100 < 58 {
                     let count = decoration.next()%2==0 ? 1 : 2

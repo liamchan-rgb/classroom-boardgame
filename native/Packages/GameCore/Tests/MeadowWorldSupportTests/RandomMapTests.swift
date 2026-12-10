@@ -136,6 +136,10 @@ final class RandomMapTests: XCTestCase {
         XCTAssertEqual(layout.theme, .skyIsland)
         XCTAssertTrue(layout.map.nodes.contains { $0.name.hasPrefix("浮空营地") })
         XCTAssertTrue(layout.map.nodes.contains { $0.name.hasPrefix("苍穹圣殿") })
+        // Bespoke Sky Island landmarks & props (no meadow ponds/cliffs)
+        let landmarkProps = layout.props.filter { $0.nodeID != nil }
+        XCTAssertTrue(landmarkProps.allSatisfy { $0.asset.hasPrefix("Sky") }, "All Sky Island landmarks should use Sky* assets")
+        XCTAssertFalse(layout.props.contains { $0.asset == "MapPond" || $0.asset == "MapCliffTerrace" })
 
         // 3. Full campaign save & reload round-trip preserves `.skyIsland` and passes strict validation
         var written: Data?
