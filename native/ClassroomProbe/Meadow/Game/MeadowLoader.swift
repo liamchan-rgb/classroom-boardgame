@@ -38,19 +38,29 @@ enum MeadowLoader {
                 }
                 let water = MeadowRoadMask.planWaterSystem(
                     network: network, nodePoints: nodePoints, bossPoints: bossPoints,
-                    startPoint: startPoint, mapHeight: definition.mapHeight ?? 720, seed: definition.seed
+                    startPoint: startPoint, mapHeight: definition.mapHeight ?? 720, seed: definition.seed,
+                    theme: definition.resolvedTheme
                 )
                 let terrainTextures = MeadowRoadMask.makeTerrainTextures(network: network, bounds: definition.worldBounds, water: water, cobbleCenters: cobbleCenters) {
-                    report(0.05 + $0 * 0.22, "准备地形与水系")
+                    report(0.05 + $0 * 0.22, definition.resolvedTheme == .skyIsland ? "准备浮空群岛与云海" : "准备地形与水系")
                 }
                 let mask = terrainTextures.roadMask
                 let terrainField = terrainTextures.terrainField
                 let waterFlowField = terrainTextures.waterFlowField
-                // Filter out any static non-landmark props inside the river/lake footprint,
+                // Filter out any static non-landmark props inside the river/lake footprint or Sky Island void,
                 // and skip redundant standalone MapPonds when they sit too close to the connected river/lake.
+                let isSky = definition.resolvedTheme == .skyIsland
                 let safeBaseProps = definition.props.filter { prop in
                     if prop.nodeID != nil { return true }
                     let pt = CGPoint(x: prop.x, y: prop.y)
+                    if isSky {
+                        if prop.asset == "MapPond" || prop.asset == "MapCliffTerrace" || prop.asset == "MapCliffCorner"
+                            || prop.asset == "MapHillMound" || prop.asset == "MapRiverBoulders" || prop.asset == "MapReedsCattail" {
+                            return false
+                        }
+                        if water.isOnCliffWall(pt, margin: 18) || water.isNearWater(pt, margin: 20) { return false }
+                        return !water.isNearBridge(pt, padAlong: 18, padAcross: 22)
+                    }
                     if prop.asset == "MapPond", water.lake != nil, water.isNearWater(pt, margin: 165) { return false }
                     if prop.asset == "MapCliffTerrace" || prop.asset == "MapCliffCorner", pt.y < 110 { return false }
                     if water.isOnCliffWall(pt, margin: 14) { return false }
@@ -86,7 +96,8 @@ enum MeadowLoader {
                     renderer = try MeadowShadowRenderer(
                         device: device, props: props, roadMask: mask,
                         terrainField: terrainField, waterFlowField: waterFlowField, plungePool: water.plungePool,
-                        bounds: definition.worldBounds, images: images, seed: definition.seed
+                        bounds: definition.worldBounds, images: images, seed: definition.seed,
+                        theme: definition.resolvedTheme
                     ) {
                         report(0.50 + $0 * 0.23, $1)
                         if diagnosticSize != nil, lastStage != $1 {

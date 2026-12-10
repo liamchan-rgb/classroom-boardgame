@@ -1,6 +1,7 @@
 import MetalKit
 import SpriteKit
 import simd
+import MeadowWorldSupport
 import MeadowClassroomSupport
 
 /// One MTKView, one queue and one submitted frame own both the native backdrop
@@ -58,6 +59,7 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
     private let depthState: MTLDepthStencilState
     private let receiver: MTLBuffer
     private let receiverBounds: CGRect
+    private let theme: MeadowMapTheme
     private let biomeUniforms: MeadowBiomeUniforms
     private var staticDraws: [Draw] = []
     private var textures: [String: MTLTexture] = [:]
@@ -95,18 +97,22 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
     private var gpuStopped = false
 
     convenience init(device: MTLDevice, world: LivingWorld) throws {
-        try self.init(device: device, props: world.casterProps, roadMask: world.roadMask, terrainField: world.terrainField, waterFlowField: world.waterFlowField, plungePool: world.waterSystem?.plungePool, bounds: world.worldBounds, seed: world.definition.seed)
+        try self.init(device: device, props: world.casterProps, roadMask: world.roadMask, terrainField: world.terrainField, waterFlowField: world.waterFlowField, plungePool: world.waterSystem?.plungePool, bounds: world.worldBounds, seed: world.definition.seed, theme: world.definition.resolvedTheme)
         world.terrain.removeFromParent()
     }
 
     init(device: MTLDevice, props: [SceneDefinition.Prop], roadMask: CGImage,
          terrainField: CGImage? = nil, waterFlowField: MeadowRoadMask.WaterFlowField? = nil, plungePool: CGPoint? = nil,
-         bounds: CGRect = LivingWorld.bounds, images: [String: CGImage] = [:], seed: UInt64 = 31827, progress: ((Double, String) -> Void)? = nil) throws {
+         bounds: CGRect = LivingWorld.bounds, images: [String: CGImage] = [:], seed: UInt64 = 31827,
+         theme: MeadowMapTheme = .meadow, progress: ((Double, String) -> Void)? = nil) throws {
         self.receiverBounds = bounds
+        self.theme = theme
         var biome = MeadowBiomeUniforms()
         biome.params = SIMD4<Float>(Float(Double(seed % 1024) * 0.61803398875), 1.0, terrainField != nil ? 1.0 : 0.0, waterFlowField != nil ? 1.0 : 0.0)
         if let plungePool {
-            biome.plunge = SIMD4<Float>(Float(plungePool.x), Float(plungePool.y), 1.0, 0)
+            biome.plunge = SIMD4<Float>(Float(plungePool.x), Float(plungePool.y), 1.0, theme == .skyIsland ? 1.0 : 0.0)
+        } else if theme == .skyIsland {
+            biome.plunge = SIMD4<Float>(0, 0, 0, 1.0)
         }
         let bossCoords = props.filter { $0.asset.hasPrefix("NodeBoss") }.prefix(4).map { SIMD4<Float>(Float($0.x), Float($0.y + 26), 1, 0) }
         if bossCoords.count > 0 { biome.boss0 = bossCoords[0] }
@@ -149,7 +155,9 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
         guard let depthState = device.makeDepthStencilState(descriptor: state) else { throw ShadowLabError.setup("地图深度状态失败") }
         self.depthState = depthState
         var mesh = ShadowLabMesh()
-        let b = bounds
+        // For Sky Island, expand the ground/sky backdrop quad widely beyond receiverBounds so animated sunlit sky
+        // & drifting cumulus clouds extend seamlessly edge-to-edge on ultra-wide / zoomed-out giant maps!
+        let b = theme == .skyIsland ? bounds.insetBy(dx: -1100, dy: -460) : bounds
         let a = Self.root(CGPoint(x: b.minX, y: b.minY)), c = Self.root(CGPoint(x: b.maxX, y: b.maxY))
         mesh.triangle(a, SIMD3(c.x, a.y, 0), c); mesh.triangle(a, c, SIMD3(a.x, c.y, 0))
         guard let buffer = device.makeBuffer(bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<ShadowLabVertex>.stride) else { throw ShadowLabError.setup("地图接收网格失败") }
@@ -339,7 +347,9 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
                               time: TimeInterval, sunCast: CGVector, shadows: Bool, roads: Bool = true, alignment: Bool = false) throws {
         var u = makeUniforms(camera: camera, time: time, sunCast: sunCast, shadows: shadows)
         target.colorAttachments[0].loadAction = .clear; target.colorAttachments[0].storeAction = .store
-        target.colorAttachments[0].clearColor = MTLClearColor(red: 0.15, green: 0.20, blue: 0.08, alpha: 1)
+        target.colorAttachments[0].clearColor = theme == .skyIsland
+            ? MTLClearColor(red: 0.44, green: 0.74, blue: 0.96, alpha: 1)
+            : MTLClearColor(red: 0.15, green: 0.20, blue: 0.08, alpha: 1)
         guard let color = command.makeRenderCommandEncoder(descriptor: target) else { throw ShadowLabError.setup("地图接收通道失败") }
         color.label = shadows ? "Opaque grass + road material + PCF reception" : "Opaque grass + road material; no shadow sampling"
         color.setRenderPipelineState(receiverPipeline); color.setCullMode(.none)

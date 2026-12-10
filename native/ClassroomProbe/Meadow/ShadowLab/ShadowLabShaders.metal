@@ -197,6 +197,308 @@ float meadowLakeWave(float2 p, float t) {
     return l1 * 0.38 + l2 * 0.30 + l3 * 0.21 + l4 * 0.11;
 }
 
+// =============================================================================
+// SKY ISLAND THEME FRAGMENT SHADER (Zelda TotK / Ghibli Sunlit Cloud Archipelago)
+// - Boundless sunlit azure sky gradient + 3-layer animated volumetric pixel cumulus clouds
+// - Distant atmospheric floating silhouettes + soft island altitude shadows on cloud deck
+// - 56px jagged floating-island limestone cliff undersides descending into swirling cloud mist
+// - Sunlit golden-emerald island turf + carved ancient white-marble & gold-mortar walkways
+// =============================================================================
+float skyCloudFBM(float2 p) {
+    float n = meadowNoise(p) * 0.50;
+    n += meadowNoise(p * 2.07 + 7.3) * 0.28;
+    n += meadowNoise(p * 4.21 + 19.1) * 0.14;
+    n += meadowNoise(p * 8.13 + 31.7) * 0.08;
+    return n;
+}
+
+float4 skyIslandGroundFragment(LabRaster in, constant LabUniforms &u,
+                               constant float4 &settings,
+                               constant MeadowBiomeUniforms &biome,
+                               texture2d<float> grassTexture,
+                               depth2d<float> shadowMap,
+                               texture2d<float> roadMask,
+                               texture2d<float> autumnTexture,
+                               texture2d<float> blossomTexture,
+                               texture2d<float> sanctumTexture,
+                               texture2d<float> terrainField,
+                               texture2d<float> cliffWallTexture) {
+    constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
+    constexpr sampler maskSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+    constexpr sampler cliffSampler(coord::normalized, s_address::repeat, t_address::clamp_to_edge, filter::linear);
+
+    float2 p = float2(in.world.x * 32 + 640, 360 - in.world.y * 32 * 0.8137334712);
+    float worldH = settings.z > 0 ? settings.z : 1160.0;
+    float2 maskUV = (p - float2(-160, -220)) / float2(1600.0, worldH);
+    bool insideMask = (maskUV.x >= 0.0 && maskUV.x <= 1.0 && maskUV.y >= 0.0 && maskUV.y <= 1.0);
+    float4 mask = insideMask ? roadMask.sample(maskSampler, maskUV) : float4(0.0, 0.0, 1.0, 1.0);
+    float4 tField = insideMask ? terrainField.sample(maskSampler, maskUV) : float4(0.04, 1.0, 0.5, 0.0);
+    float t = u.sunTime.w;
+    float phase = biome.params.x;
+
+    // -------------------------------------------------------------------------
+    // 1. SUNLIT AZURE SKY + FAR FLOATING SILHOUETTES + 3-LAYER CUMULUS CLOUD SEA
+    // -------------------------------------------------------------------------
+    float skyGradT = clamp((p.y + 180.0) / max(720.0, worldH), 0.0, 1.0);
+    float3 skyZenith  = float3(0.24, 0.56, 0.89);
+    float3 skyMid     = float3(0.44, 0.75, 0.96);
+    float3 skyHorizon = float3(0.68, 0.89, 0.99);
+    float3 skyCol = skyGradT < 0.52
+        ? mix(skyZenith, skyMid, skyGradT / 0.52)
+        : mix(skyMid, skyHorizon, (skyGradT - 0.52) / 0.48);
+    // Warm sunlit golden afternoon glow radiating from NW sky
+    float sunWash = exp(-length((p - float2(-120.0, -140.0)) * float2(0.0009, 0.0012)));
+    skyCol = mix(skyCol, float3(0.86, 0.95, 1.00), sunWash * 0.34);
+
+    // Faint distant tiny floating island silhouettes far below in blue aerial perspective
+    float2 farGrid = p * float2(0.0038, 0.0052) + float2(phase * 0.2, 1.4);
+    float2 farCell = floor(farGrid), farFrac = fract(farGrid) - 0.5;
+    float farPick = meadowHash(farCell + 21.7);
+    if (farPick > 0.74) {
+        float2 jitter = (float2(meadowHash(farCell + 4.1), meadowHash(farCell + 9.3)) - 0.5) * 0.36;
+        float2 fd = (farFrac - jitter) * float2(1.0, 1.45);
+        float farTop = 1.0 - smoothstep(0.09, 0.16, length(fd));
+        float farCone = (1.0 - smoothstep(0.04, 0.14, abs(fd.x) + max(0.0, fd.y) * 0.65))
+                      * smoothstep(-0.02, 0.06, fd.y) * (1.0 - smoothstep(0.10, 0.22, fd.y));
+        float3 farSilCol = mix(skyCol * float3(0.76, 0.86, 0.96), float3(0.56, 0.74, 0.88), 0.45);
+        skyCol = mix(skyCol, farSilCol, max(farTop * 0.42, farCone * 0.34));
+    }
+
+    // Layer A: Broad soft distant cumulus sea drifting lazily SE
+    float2 cUV1 = p * float2(0.0024, 0.0034) - float2(t * 0.011, t * 0.0035) + float2(phase * 0.3, 2.1);
+    float c1 = skyCloudFBM(cUV1);
+    float c1Top = skyCloudFBM(cUV1 - float2(0.035, 0.045));
+    float c1Mask = smoothstep(0.46, 0.74, c1);
+    float c1Lit = clamp(0.52 + (c1 - c1Top) * 3.6, 0.0, 1.0);
+    float3 c1Col = mix(float3(0.68, 0.82, 0.95), float3(0.96, 0.98, 1.00), c1Lit);
+    skyCol = mix(skyCol, c1Col, c1Mask * 0.74);
+
+    // Layer B: Plump sunlit mid-altitude pixel cumulus puffs with crisp NW golden-white tops & periwinkle bellies
+    float2 cUV2 = p * float2(0.0046, 0.0066) - float2(t * 0.022, t * 0.007) + float2(11.3 + phase * 0.5, 5.7);
+    float c2 = skyCloudFBM(cUV2);
+    float c2Top = skyCloudFBM(cUV2 - float2(0.045, 0.065));
+    float c2Mask = smoothstep(0.53, 0.77, c2);
+    float c2Lit = clamp(0.48 + (c2 - c2Top) * 4.4, 0.0, 1.0);
+    float3 c2Shadow = float3(0.64, 0.78, 0.93);
+    float3 c2Highlight = float3(1.00, 0.99, 0.96);
+    float3 c2Col = mix(c2Shadow, c2Highlight, smoothstep(0.22, 0.78, c2Lit));
+    skyCol = mix(skyCol, c2Col, c2Mask * 0.88);
+
+    // Soft floating-island altitude drop-shadow cast SE onto the cloud sea far below!
+    float2 shUV1 = maskUV - float2(26.0 / 1600.0, 42.0 / worldH);
+    float2 shUV2 = maskUV - float2(38.0 / 1600.0, 58.0 / worldH);
+    float shCloud1 = (shUV1.x >= 0.0 && shUV1.x <= 1.0 && shUV1.y >= 0.0 && shUV1.y <= 1.0)
+        ? terrainField.sample(maskSampler, shUV1).a : 0.0;
+    float shCloud2 = (shUV2.x >= 0.0 && shUV2.x <= 1.0 && shUV2.y >= 0.0 && shUV2.y <= 1.0)
+        ? terrainField.sample(maskSampler, shUV2).a : 0.0;
+    float islandBelowShadow = clamp(shCloud1 * 0.62 + shCloud2 * 0.38, 0.0, 1.0);
+    skyCol = mix(skyCol, skyCol * float3(0.68, 0.76, 0.88), islandBelowShadow * (0.28 + max(c1Mask, c2Mask) * 0.30));
+
+    // Delicate misty cloud halos hugging the perimeter of floating islands
+    float edgeDist = tField.g; // 0.5 = exact island rim, >0.5 = open sky
+    float edgeMistBand = smoothstep(0.48, 0.56, edgeDist) * (1.0 - smoothstep(0.58, 0.76, edgeDist));
+    float wispNoise = meadowNoise(p * float2(0.011, 0.016) - float2(t * 0.032, t * 0.010));
+    skyCol = mix(skyCol, float3(0.96, 0.98, 1.00), edgeMistBand * smoothstep(0.36, 0.78, wispNoise) * 0.36);
+
+    // -------------------------------------------------------------------------
+    // 2. FLOATING ISLAND HANGING LIMESTONE CLIFF UNDERSIDE (EXACT DISTANCE-FROM-RIM!)
+    //    Marches north up to 64px to find exact distance below the island's south rim,
+    //    so BOTH huge boss islands AND tiny 34px decorative floating islets get seamless,
+    //    zero-gap conical limestone rock undersides tapering jaggedly into cloud mist!
+    // -------------------------------------------------------------------------
+    float islandHere = tField.a;
+    float3 col = skyCol;
+
+    float sRimProbe = 0.0;
+    if (insideMask && islandHere < 0.88) {
+        // March north in 9 steps (6px..64px) to locate exact south cliff lip directly above p
+        float maxNorth = 0.0;
+        float distFromRim = 999.0;
+        float prevM = islandHere;
+        for (int k = 1; k <= 10; k++) {
+            float dy = float(k) * 6.4;
+            float2 pUV = maskUV - float2(0.0, dy / worldH);
+            float m = (pUV.y >= 0.0 && pUV.y <= 1.0) ? terrainField.sample(maskSampler, pUV).a : 0.0;
+            maxNorth = max(maxNorth, m);
+            if (distFromRim > 900.0 && m >= 0.50) {
+                float frac = clamp((0.50 - prevM) / max(0.001, m - prevM), 0.0, 1.0);
+                distFromRim = (float(k - 1) + frac) * 6.4;
+            }
+            prevM = m;
+        }
+        sRimProbe = maxNorth;
+
+        if (distFromRim < 66.0 && maxNorth > 0.36) {
+            // Probe horizontal island width at the rim directly above p so tiny islets hang proportionally shallower
+            // and island flanks pinch smoothly into 3D floating rock bowls!
+            float2 rimUV = maskUV - float2(0.0, (distFromRim + 6.0) / worldH);
+            float rimL = (rimUV.x - 16.0 / 1600.0 >= 0.0) ? terrainField.sample(maskSampler, rimUV - float2(16.0 / 1600.0, 0.0)).a : 0.0;
+            float rimR = (rimUV.x + 16.0 / 1600.0 <= 1.0) ? terrainField.sample(maskSampler, rimUV + float2(16.0 / 1600.0, 0.0)).a : 0.0;
+            float rimFarL = (rimUV.x - 36.0 / 1600.0 >= 0.0) ? terrainField.sample(maskSampler, rimUV - float2(36.0 / 1600.0, 0.0)).a : 0.0;
+            float rimFarR = (rimUV.x + 36.0 / 1600.0 <= 1.0) ? terrainField.sample(maskSampler, rimUV + float2(36.0 / 1600.0, 0.0)).a : 0.0;
+            float sideSlope = rimL - rimR;
+            float spanSupport = clamp((rimL + rimR + rimFarL * 0.7 + rimFarR * 0.7) / 3.4, 0.0, 1.0);
+
+            // Jagged stalactite floating-island rock root depth (28..62px depending on island span + crag roots!)
+            float crag1 = meadowNoise(float2(p.x * 0.030 + phase, 2.3));
+            float crag2 = meadowNoise(float2(p.x * 0.092 - phase, 8.7));
+            float crag3 = meadowNoise(float2(p.x * 0.210 + 4.1, 14.2));
+            float rootNoise = crag1 * 0.50 + crag2 * 0.34 + crag3 * 0.16;
+            float flankPinch = abs(sideSlope) * 18.0;
+            float maxCliffDepth = clamp(24.0 + spanSupport * 26.0 + rootNoise * 20.0 - flankPinch, 16.0, 64.0);
+
+            float cliffPresence = (1.0 - smoothstep(maxCliffDepth - 5.5, maxCliffDepth + 1.5, distFromRim))
+                                * smoothstep(0.32, 0.68, maxNorth);
+
+            if (cliffPresence > 0.01) {
+                // localV: 1.0 = directly under grass overhang lip, 0.0 = jagged floating rock root tip
+                float localV = clamp(1.0 - distFromRim / max(16.0, maxCliffDepth), 0.0, 1.0);
+                float cliffU = p.x / 84.0;
+                float cliffV = clamp(1.0 - localV, 0.01, 0.99);
+                float3 rawRock = cliffWallTexture.sample(cliffSampler, float2(cliffU, cliffV)).rgb;
+
+                // Sunlit ancient Sky-Island pale limestone & warm golden-ivory travertine strata!
+                float rockLuma = dot(rawRock, float3(0.299, 0.587, 0.114));
+                float3 paleLimestone = mix(float3(0.35, 0.41, 0.48), float3(0.89, 0.86, 0.78), clamp(rockLuma * 1.65, 0.0, 1.0));
+                float3 cliffCol = mix(rawRock * float3(1.24, 1.22, 1.14), paleLimestone, 0.64);
+                // Crisp horizontal sedimentary strata bands for unmistakable sculpted TotK floating-rock feel
+                float strata = 0.92 + 0.16 * sin(distFromRim * 0.42 + meadowNoise(p * 0.05) * 4.0);
+                cliffCol *= strata;
+
+                // Warm NW sunlit facet vs cool azure-blue SE shaded facet
+                float faceLight = clamp(1.04 - sideSlope * 0.38, 0.72, 1.22);
+                float3 faceTint = sideSlope < 0.0
+                    ? mix(float3(1.0), float3(1.10, 1.05, 0.94), clamp(-sideSlope, 0.0, 1.0) * 0.75)
+                    : mix(float3(1.0), float3(0.74, 0.85, 0.98), clamp(sideSlope, 0.0, 1.0) * 0.78);
+                cliffCol *= faceLight * faceTint;
+
+                // Crisp overhanging sunlit emerald-gold grass drape right at the upper cliff rim + crevice shadow below!
+                float overhangLip = smoothstep(0.80, 0.97, localV);
+                float lipCrevice = smoothstep(0.64, 0.80, localV) * (1.0 - smoothstep(0.80, 0.93, localV));
+                float3 lipGrass = mix(float3(0.42, 0.70, 0.24), float3(0.76, 0.86, 0.34), meadowNoise(p * 0.14));
+                cliffCol *= mix(1.0, 0.62, lipCrevice * 0.78);
+                cliffCol = mix(cliffCol, lipGrass, overhangLip * 0.90);
+
+                // Cool sky-blue bounce light & drifting sunlit cloud mist softly veiling the lower floating rock roots!
+                float bottomFade = 1.0 - smoothstep(0.05, 0.42, localV);
+                cliffCol = mix(cliffCol, float3(0.56, 0.74, 0.92), bottomFade * 0.50);
+                float rootMist = bottomFade * smoothstep(0.30, 0.76, meadowNoise(p * float2(0.022, 0.035) - float2(t * 0.045, t * 0.012)));
+                cliffCol = mix(cliffCol, float3(0.95, 0.98, 1.00), rootMist * 0.46);
+
+                float inHangingRock = cliffPresence * (1.0 - smoothstep(0.40, 0.66, islandHere));
+                col = mix(col, cliffCol, inHangingRock);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. FLOATING ISLAND TOP: SUNLIT GOLDEN-EMERALD TURF + ANCIENT MARBLE ROADS
+    // -------------------------------------------------------------------------
+    float islandTop = insideMask ? smoothstep(0.36, 0.66, islandHere) : 0.0;
+    if (islandTop > 0.005) {
+        float2 cell = floor(p / 190), weight = smoothstep(0.0, 1.0, fract(p / 190));
+        float2 uv = p / 440;
+        float2 a = cell, b = cell + float2(1, 0), c = cell + float2(0, 1), d = cell + 1;
+        float3 grass = sampleScatteredGround(grassTexture, tile, uv, a, b, c, d, weight);
+
+        // Bright sunlit Zelda TotK Great Sky Island golden-emerald turf blend
+        float goldNoise = meadowNoise(p * 0.0065 + phase) * 0.62 + meadowNoise(p * 0.019 - phase) * 0.38;
+        float3 aut = sampleScatteredGround(autumnTexture, tile, uv, a, b, c, d, weight);
+        float3 bls = sampleScatteredGround(blossomTexture, tile, uv, a, b, c, d, weight);
+        // Lift & warm meadow base into radiant sunlit spring-gold highland grass
+        grass = mix(grass * float3(1.16, 1.24, 0.96), aut * float3(1.18, 1.16, 0.86), smoothstep(0.46, 0.82, goldNoise) * 0.42);
+        grass = mix(grass, bls * float3(1.12, 1.18, 1.04), (1.0 - smoothstep(0.18, 0.46, goldNoise)) * 0.24);
+
+        // Celestial pale-gold & white-marble sanctum glow around Boss islands
+        float sanctumW = 0.0;
+        for (int bi = 0; bi < 4; bi++) {
+            if (biome.bossPoints[bi].z > 0.5) {
+                float dist = length(p - biome.bossPoints[bi].xy) + (meadowNoise(p * 0.024) - 0.5) * 42.0;
+                sanctumW = max(sanctumW, (1.0 - smoothstep(85.0, 215.0, dist)) * 0.74);
+            }
+        }
+        if (sanctumW > 0.01) {
+            float3 snc = sampleScatteredGround(sanctumTexture, tile, uv, a, b, c, d, weight);
+            float3 skySanctum = mix(snc * float3(1.32, 1.30, 1.20), float3(0.86, 0.88, 0.78), 0.36);
+            grass = mix(grass, skySanctum, sanctumW);
+        }
+
+        // Delicate sunlit sky-clover & golden/azure blossom micro-flecks
+        float microBlade = meadowNoise(p * float2(0.55, 0.28));
+        grass *= (0.94 + microBlade * 0.12);
+        float2 flCell = floor(p * 0.32), flFrac = fract(p * 0.32) - 0.5;
+        float flPick = meadowHash(flCell + 17.3);
+        float flDot = step(0.948, flPick) * (1.0 - smoothstep(0.10, 0.28, length(flFrac)));
+        float3 flHue = flPick > 0.980 ? float3(1.00, 0.91, 0.48) : (flPick > 0.964 ? float3(0.98, 0.99, 0.95) : float3(0.62, 0.88, 1.00));
+        grass = mix(grass, flHue, flDot * 0.62);
+
+        // Crisp sunlit cliff-edge rim: carved ancient white-stone rim + golden sunlit north highlight
+        float rimBand = smoothstep(0.41, 0.49, edgeDist) * (1.0 - smoothstep(0.50, 0.56, edgeDist));
+        float stoneBreak = smoothstep(0.32, 0.72, meadowNoise(p * 0.095 + 3.1));
+        grass = mix(grass, float3(0.88, 0.87, 0.81), rimBand * stoneBreak * 0.62);
+        float northS1 = terrainField.sample(maskSampler, maskUV - float2(0.0, 7.0 / worldH)).a;
+        float northRim = smoothstep(0.52, 0.88, islandHere) * (1.0 - smoothstep(0.24, 0.62, northS1));
+        grass *= mix(float3(1.0), float3(1.12, 1.13, 1.04), northRim * 0.55);
+
+        // Gentle island dome hillshading
+        float2 eps = float2(10.0 / 1600.0, 10.0 / worldH);
+        float hL = terrainField.sample(maskSampler, maskUV - float2(eps.x, 0.0)).r;
+        float hR = terrainField.sample(maskSampler, maskUV + float2(eps.x, 0.0)).r;
+        float hU = terrainField.sample(maskSampler, maskUV - float2(0.0, eps.y)).r;
+        float hD = terrainField.sample(maskSampler, maskUV + float2(0.0, eps.y)).r;
+        float3 nrm = normalize(float3(-(hR - hL) * 7.5, -(hD - hU) * 7.5, 1.0));
+        float3 sunDir = normalize(float3(-0.66, -0.54, 0.78));
+        float ndotl = dot(nrm, sunDir);
+        float hillShade = clamp(0.90 + (ndotl - 0.58) * 0.28, 0.84, 1.12);
+
+        // Ancient carved white-marble & tarnished-gold inlaid flagstone walkways (replaces muddy brown dirt!)
+        float edgeN = meadowNoise(p * 0.24) * 0.62 + meadowNoise(p * 0.72) * 0.38;
+        float coverage = smoothstep(0.12 + edgeN * 0.14, 0.52 + edgeN * 0.10, mask.r) * settings.x;
+        float3 terrain = grass;
+        if (coverage > 0.01) {
+            float2 cuv = p * float2(0.095, 0.120);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 cid = floor(tileP), cf = fract(tileP);
+            float2 wobble = (float2(meadowNoise(p * 0.22), meadowNoise(p * 0.22 + 9.7)) - 0.5) * 0.08;
+            float2 cfw = clamp(cf + wobble, 0.0, 1.0);
+            float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
+            float mortar = 1.0 - smoothstep(0.04, 0.11, edgeD);
+            float tone = meadowHash(cid * 1.9 + 5.1);
+            float3 marble = mix(float3(0.80, 0.80, 0.76), float3(0.95, 0.93, 0.86), tone);
+            // Subtle sunlit chisel bevel across each white-marble slab
+            float bevel = smoothstep(0.08, 0.22, cfw.x) * (1.0 - smoothstep(0.78, 0.92, cfw.x))
+                        + (1.0 - smoothstep(0.08, 0.30, cfw.y)) * 0.12 - smoothstep(0.74, 0.92, cfw.y) * 0.12;
+            marble *= (0.91 + bevel * 0.13);
+            // Tarnished gold & sunlit moss-turquoise mortar lines
+            float goldAccent = step(0.68, meadowHash(cid + 12.4));
+            float3 mortarCol = mix(float3(0.46, 0.56, 0.44), float3(0.74, 0.62, 0.30), goldAccent * 0.65);
+            float3 paved = mix(marble, mortarCol, mortar * 0.76);
+            // Subtle warm stone kerb right where marble walkways meet emerald sky turf
+            float kerb = smoothstep(0.05, 0.28, coverage) * (1.0 - smoothstep(0.32, 0.65, coverage));
+            paved = mix(paved, float3(0.64, 0.65, 0.54), kerb * 0.42);
+            terrain = mix(terrain, paved, coverage * 0.92);
+        }
+
+        terrain *= hillShade;
+
+        // Gentle drifting cloud-dapple sunlight across floating islands
+        float cloudDapple = smoothstep(0.24, 0.82, meadowNoise((p - float2(t * 7.5, t * 2.6)) * 0.0052));
+        float light = 0.88 + cloudDapple * 0.16 + exp(-length(p - float2(-100, -170)) * 0.0012) * 0.05;
+        float3 islandLit = terrain * light;
+
+        // Crisp directional PCF shadows cast ONLY onto solid island tops (cool bright-sky shadow tint!)
+        float visibility = labVisibility(in.world, u, shadowMap);
+        islandLit *= mix(float3(0.48, 0.58, 0.68), float3(1.0), visibility);
+
+        col = mix(col, islandLit, islandTop);
+    }
+
+    float marker = min(distance(p, float2(540, 300)), min(distance(p, float2(740, 300)), distance(p, float2(640, 440))));
+    if (settings.y > 0.5 && marker < 8) return float4(0, 1, 1, 1);
+    return float4(col, 1.0);
+}
+
 fragment float4 meadowGroundFragment(LabRaster in [[stage_in]], constant LabUniforms &u [[buffer(1)]],
                                     constant float4 &settings [[buffer(2)]],
                                     constant MeadowBiomeUniforms &biome [[buffer(3)]],
@@ -209,6 +511,10 @@ fragment float4 meadowGroundFragment(LabRaster in [[stage_in]], constant LabUnif
                                     texture2d<float> terrainField [[texture(6)]],
                                     texture2d<float> cliffWallTexture [[texture(7)]],
                                     texture2d<float> waterFlow [[texture(8)]]) {
+    if (biome.plunge.w > 0.5) {
+        return skyIslandGroundFragment(in, u, settings, biome, grassTexture, shadowMap, roadMask,
+                                       autumnTexture, blossomTexture, sanctumTexture, terrainField, cliffWallTexture);
+    }
     constexpr sampler tile(coord::normalized, address::repeat, filter::linear);
     constexpr sampler maskSampler(coord::normalized, address::clamp_to_edge, filter::linear);
     constexpr sampler cliffSampler(coord::normalized, s_address::repeat, t_address::clamp_to_edge, filter::linear);

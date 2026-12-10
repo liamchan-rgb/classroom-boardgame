@@ -49,7 +49,8 @@ final class LivingWorld: SKNode {
         } else if roadMask == nil {
             water = MeadowRoadMask.planWaterSystem(
                 network: network, nodePoints: nodePoints, bossPoints: bossPoints,
-                startPoint: startPoint, mapHeight: definition.mapHeight ?? 720, seed: definition.seed
+                startPoint: startPoint, mapHeight: definition.mapHeight ?? 720, seed: definition.seed,
+                theme: definition.resolvedTheme
             )
         } else {
             water = nil
@@ -68,10 +69,19 @@ final class LivingWorld: SKNode {
             if renderTerrain { buildGround(); buildRoads(mask: built.roadMask) }
         }
 
+        let isSkyTheme = definition.resolvedTheme == .skyIsland
         let safeBaseProps = water.map { w in
             definition.props.filter { prop in
                 if prop.nodeID != nil { return true }
                 let pt = CGPoint(x: prop.x, y: prop.y)
+                if isSkyTheme {
+                    if prop.asset == "MapPond" || prop.asset == "MapCliffTerrace" || prop.asset == "MapCliffCorner"
+                        || prop.asset == "MapHillMound" || prop.asset == "MapRiverBoulders" || prop.asset == "MapReedsCattail" {
+                        return false
+                    }
+                    if w.isOnCliffWall(pt, margin: 18) || w.isNearWater(pt, margin: 20) { return false }
+                    return !w.isNearBridge(pt, padAlong: 18, padAcross: 22)
+                }
                 if prop.asset == "MapPond", w.lake != nil, w.isNearWater(pt, margin: 165) { return false }
                 if prop.asset == "MapCliffTerrace" || prop.asset == "MapCliffCorner", pt.y < 110 { return false }
                 if w.isOnCliffWall(pt, margin: 14) { return false }
@@ -334,6 +344,7 @@ final class LivingWorld: SKNode {
         var added: [SceneDefinition.Prop] = []
         var random = MeadowRandom(seed: definition.seed ^ 0x44494f52414d42)
         let existing = baseProps
+        let isSky = definition.resolvedTheme == .skyIsland
         let mapH = definition.mapHeight ?? 720
         let bossPoints = existing.filter { $0.asset.hasPrefix("NodeBoss") }.map { CGPoint(x: $0.x, y: $0.y + 26) }
 
@@ -370,8 +381,9 @@ final class LivingWorld: SKNode {
 
         // =====================================================================
         // 1. TOWERING MULTI-LAYERED NORTHERN ALPINE MOUNTAIN RANGE & WATERFALL GORGE
-        //    Replaces flat repeated cliff blocks with majestic interlocking granite massifs!
+        //    (Meadow theme only; Sky Island opens onto boundless azure sky & drifting clouds!)
         // =====================================================================
+        if !isSky {
         // 1a. Back Alpine Skyline Layer (huge interlocking granite peaks rising high behind the valley!)
         let backPeakXs: [CGFloat] = [-80, 120, 325, 535, 745, 960, 1170, 1360]
         for (idx, baseX) in backPeakXs.enumerated() {
@@ -452,6 +464,7 @@ final class LivingWorld: SKNode {
             }
             crownX += random.value(58, 80)
         }
+        } // end if !isSky (northern alpine mountain range)
 
         // =====================================================================
         // 2. WATERFRONT ECOSYSTEM: LAKE, WILLOWS, RIVER BOULDERS & LOCKED BRIDGES/STAIRS
@@ -574,6 +587,20 @@ final class LivingWorld: SKNode {
                     asset: asset, x: bridge.center.x, y: bridge.center.y,
                     width: bridge.spriteWidth, mirror: bridge.mirror, wind: 0, rotation: bridge.angle
                 ))
+                if isSky {
+                    // Frame sky-bridge abutments on solid island rim with ancient ruined pillars / lanterns where clear
+                    let perpX = -bridge.roadDir.dy, perpY = bridge.roadDir.dx
+                    for endSign in [CGFloat(-1), CGFloat(1)] {
+                        let abutX = bridge.center.x + bridge.roadDir.dx * endSign * (bridge.halfSpan + 14)
+                        let abutY = bridge.center.y + bridge.roadDir.dy * endSign * (bridge.halfSpan + 14)
+                        let pillarPt = CGPoint(x: abutX + perpX * 26 * endSign, y: abutY + perpY * 26 * endSign)
+                        if canPlaceMicro(pillarPt, roadClear: 22, propClear: 26) {
+                            let decor = endSign > 0 ? "MapPropRuinedPillar" : "MapPropLanternPost"
+                            added.append(SceneDefinition.Prop(asset: decor, x: pillarPt.x, y: pillarPt.y, width: decor == "MapPropRuinedPillar" ? 28 : 20, mirror: false, wind: 0))
+                        }
+                    }
+                    continue
+                }
                 // Place mossy bank boulders ONLY strictly outside the bridge railing OBB (|across| >= 46px along riverbank!)
                 let perpX = -bridge.roadDir.dy, perpY = bridge.roadDir.dx
                 for side in [CGFloat(-1), CGFloat(1)] {
@@ -607,8 +634,9 @@ final class LivingWorld: SKNode {
             }
         }
 
-        // Rolling sculpted grassy hills & mossy outcrops scaled to map height (breaks flat meadow organically!)
+        // Rolling sculpted grassy hills & mossy outcrops scaled to map height (Meadow only; Sky Island keeps crisp floating silhouettes!)
         let mapScale = max(1.0, mapH / 760.0)
+        if !isSky {
         let maxHills = min(14, Int((6.0 * mapScale).rounded()))
         var hillsPlaced = 0
         for _ in 0..<(maxHills * 18) where hillsPlaced < maxHills {
@@ -628,6 +656,7 @@ final class LivingWorld: SKNode {
             added.append(SceneDefinition.Prop(asset: hAsset, x: hx, y: hy, width: hw, mirror: hillsPlaced % 2 == 1, wind: 0))
             hillsPlaced += 1
         }
+        } // end if !isSky (rolling hills)
 
         // =====================================================================
         // 3. NODE PLAZAS & STORYTELLING MICRO-PROPS AROUND LANDMARKS
@@ -700,7 +729,8 @@ final class LivingWorld: SKNode {
             }
         }
 
-        // 4. Rustic roadside trail fences along clean horizontal road shoulders
+        // 4. Rustic roadside trail fences along clean horizontal road shoulders (Meadow only)
+        if !isSky {
         var fencesPlaced = 0
         for edge in network.edges where fencesPlaced < 5 {
             guard edge.trail.length > 130 else { continue }
@@ -714,6 +744,7 @@ final class LivingWorld: SKNode {
                 fencesPlaced += 1
             }
         }
+        } // end if !isSky (trail fences)
 
         // =====================================================================
         // 5. ULTRA-LUSH MULTI-LAYERED ECOLOGICAL GROVES & CARPETED UNDERGROWTH
@@ -724,6 +755,21 @@ final class LivingWorld: SKNode {
         // =====================================================================
         let phase = Double(definition.seed % 1024) * 0.61803398875
         func biomePalette(at pt: CGPoint) -> (trees: [String], shrubs: [String], ground: [String]) {
+            if isSky {
+                // Bright sunlit TotK / Ghibli Sky Island flora: luminous golden-canopy birches, blossoms, cypresses & highland wildflowers
+                if bossPoints.contains(where: { hypot($0.x - pt.x, $0.y - pt.y) < 230 }) {
+                    return (
+                        ["MapTreeCypress", "MapTreeBirch", "MapTreeBlossom"],
+                        ["MapFloweringShrub", "Shrub"],
+                        ["MapWildflowerBed", "MapFlowersBlue", "MapFlowersLavender", "MapCloverMossPatch", "MapTallGrassTuft"]
+                    )
+                }
+                return (
+                    ["MapTreeBirch", "MapTreeBlossom", "MapTreeAutumnOak", "MapTreeCypress", "OakB"],
+                    ["MapFloweringShrub", "MapShrubAutumn", "Shrub"],
+                    ["MapWildflowerBed", "MapCloverMossPatch", "MapTallGrassTuft", "MapFlowersBlue", "MapFlowersLavender", "Flowers"]
+                )
+            }
             if bossPoints.contains(where: { hypot($0.x - pt.x, $0.y - pt.y) < 255 }) {
                 return (
                     ["MapTreeCypress", "MapTreePineAlpine", "Pines", "MapTreeAncientOak"],
@@ -756,7 +802,7 @@ final class LivingWorld: SKNode {
         }
 
         // 5a. Dense multi-layer woodland groves scaled to map height (lush canopy & hugging base undergrowth!)
-        let maxGroves = min(410, Int((175.0 * mapScale).rounded()))
+        let maxGroves = isSky ? min(220, Int((92.0 * mapScale).rounded())) : min(410, Int((175.0 * mapScale).rounded()))
         var grovesPlaced = 0
         for _ in 0..<(maxGroves * 6) where grovesPlaced < maxGroves {
             let pt = CGPoint(x: random.value(-80, 1360), y: random.value(75, mapH + 95))
@@ -842,7 +888,7 @@ final class LivingWorld: SKNode {
         }
 
         // 5b. High-Density Meadow Clover, Wildflower, Fern, Reed & Tall-Grass Carpets (minimizes bare turf!)
-        let maxTufts = min(540, Int((220.0 * mapScale).rounded()))
+        let maxTufts = isSky ? min(280, Int((115.0 * mapScale).rounded())) : min(540, Int((220.0 * mapScale).rounded()))
         var tuftsPlaced = 0
         for _ in 0..<(maxTufts * 4) where tuftsPlaced < maxTufts {
             let pt = CGPoint(x: random.value(10, 1270), y: random.value(92, mapH - 12))
@@ -915,10 +961,12 @@ final class LivingWorld: SKNode {
     static func roadsideGrass(network: TrailNetwork, seed: UInt64 = 39281, water: MeadowWaterSystem? = nil) -> [SceneDefinition.Prop] {
         var props: [SceneDefinition.Prop] = []
         var random = MeadowRandom(seed: seed ^ 0x39281)
-        let palette = [
-            "MapTallGrassTuft", "MapFernsCluster", "MapCloverMossPatch", "MapWildflowerBed",
-            "Flowers", "MapFlowersBlue", "MapFlowersCrimson", "MapFlowersLavender", "MapTallGrassTuft", "MapReedsCattail"
-        ]
+        let palette = water?.theme == .skyIsland
+            ? ["MapTallGrassTuft", "MapCloverMossPatch", "MapWildflowerBed", "Flowers", "MapFlowersBlue", "MapFlowersLavender", "MapTallGrassTuft"]
+            : [
+                "MapTallGrassTuft", "MapFernsCluster", "MapCloverMossPatch", "MapWildflowerBed",
+                "Flowers", "MapFlowersBlue", "MapFlowersCrimson", "MapFlowersLavender", "MapTallGrassTuft", "MapReedsCattail"
+            ]
         for edge in network.edges {
             var distance: CGFloat = 12
             while distance < edge.trail.length - 12 {

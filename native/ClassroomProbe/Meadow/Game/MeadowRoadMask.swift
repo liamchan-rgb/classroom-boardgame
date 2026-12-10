@@ -1,8 +1,21 @@
 import UIKit
+import MeadowWorldSupport
 
 /// Complete deterministic terrain, elevation, terraced plateaus, water flow,
-/// strictly aligned bridge, and cliff-embedded staircase layout.
+/// strictly aligned bridge, cliff-embedded staircase, and Sky Island archipelago layout.
 struct MeadowWaterSystem {
+    struct SkyLobe {
+        let center: CGPoint
+        let rx: CGFloat
+        let ry: CGFloat
+        let islandID: Int
+    }
+    struct SkyCauseway {
+        let a: CGPoint
+        let b: CGPoint
+        let halfWidth: CGFloat
+        let islandID: Int
+    }
     struct Lake {
         let center: CGPoint
         let rx: CGFloat
@@ -51,6 +64,17 @@ struct MeadowWaterSystem {
         let height: CGFloat
     }
 
+    struct SkyIslandGroup {
+        let islandID: Int
+        let minX: CGFloat
+        let maxX: CGFloat
+        let minY: CGFloat
+        let maxY: CGFloat
+        let lobes: [SkyLobe]
+        let causeways: [SkyCauseway]
+    }
+
+    let theme: MeadowMapTheme
     let waterfall: CGPoint?
     let plungePool: CGPoint?
     let riverPoints: [CGPoint]
@@ -59,12 +83,191 @@ struct MeadowWaterSystem {
     let stairs: [Stair]
     let plateaus: [Plateau]
     let hills: [Hill]
+    let skyLobes: [SkyLobe]
+    let skyCauseways: [SkyCauseway]
+    let skyGroups: [SkyIslandGroup]
+    let skyDecorLobes: [SkyLobe]
+    let skyNodeCenters: [CGPoint]
+    let skyWaterfalls: [CGPoint]
     let seed: UInt64
     let mapHeight: CGFloat
+
+    init(
+        theme: MeadowMapTheme = .meadow,
+        waterfall: CGPoint?,
+        plungePool: CGPoint?,
+        riverPoints: [CGPoint],
+        lake: Lake?,
+        bridges: [Bridge],
+        stairs: [Stair],
+        plateaus: [Plateau],
+        hills: [Hill],
+        skyLobes: [SkyLobe] = [],
+        skyCauseways: [SkyCauseway] = [],
+        skyNodeCenters: [CGPoint] = [],
+        skyWaterfalls: [CGPoint] = [],
+        seed: UInt64,
+        mapHeight: CGFloat
+    ) {
+        self.theme = theme
+        self.waterfall = waterfall
+        self.plungePool = plungePool
+        self.riverPoints = riverPoints
+        self.lake = lake
+        self.bridges = bridges
+        self.stairs = stairs
+        self.plateaus = plateaus
+        self.hills = hills
+        self.skyLobes = skyLobes
+        self.skyCauseways = skyCauseways
+        self.skyNodeCenters = skyNodeCenters
+        self.skyWaterfalls = skyWaterfalls
+        self.seed = seed
+        self.mapHeight = mapHeight
+
+        if theme == .skyIsland, !skyLobes.isEmpty {
+            var lobesByID: [Int: [SkyLobe]] = [:]
+            var decor: [SkyLobe] = []
+            for l in skyLobes {
+                if l.islandID < 0 { decor.append(l) }
+                else { lobesByID[l.islandID, default: []].append(l) }
+            }
+            var cwsByID: [Int: [SkyCauseway]] = [:]
+            for c in skyCauseways { cwsByID[c.islandID, default: []].append(c) }
+            var groups: [SkyIslandGroup] = []
+            groups.reserveCapacity(lobesByID.count)
+            for (id, ls) in lobesByID.sorted(by: { $0.key < $1.key }) {
+                let cs = cwsByID[id] ?? []
+                var minX: CGFloat = .greatestFiniteMagnitude, maxX: CGFloat = -.greatestFiniteMagnitude
+                var minY: CGFloat = .greatestFiniteMagnitude, maxY: CGFloat = -.greatestFiniteMagnitude
+                for l in ls {
+                    minX = min(minX, l.center.x - l.rx); maxX = max(maxX, l.center.x + l.rx)
+                    minY = min(minY, l.center.y - l.ry); maxY = max(maxY, l.center.y + l.ry)
+                }
+                for c in cs {
+                    minX = min(minX, min(c.a.x, c.b.x) - c.halfWidth); maxX = max(maxX, max(c.a.x, c.b.x) + c.halfWidth)
+                    minY = min(minY, min(c.a.y, c.b.y) - c.halfWidth); maxY = max(maxY, max(c.a.y, c.b.y) + c.halfWidth)
+                }
+                groups.append(SkyIslandGroup(islandID: id, minX: minX, maxX: maxX, minY: minY, maxY: maxY, lobes: ls, causeways: cs))
+            }
+            self.skyGroups = groups
+            self.skyDecorLobes = decor
+        } else {
+            self.skyGroups = []
+            self.skyDecorLobes = []
+        }
+    }
+
+    /// Polynomial smooth minimum for organic floating island lobe merging.
+    @inline(__always)
+    private static func smin(_ a: CGFloat, _ b: CGFloat, k: CGFloat = 28.0) -> CGFloat {
+        let h = max(k - abs(a - b), 0.0) / k
+        return min(a, b) - h * h * k * 0.25
+    }
+
+    /// Zero-allocation, bounding-box-accelerated signed distance in world pixels to the Sky Island archipelago:
+    /// negative = solid island top, 0 = island cliff rim, positive = open sky chasm.
+    func skyIslandSignedDist(at p: CGPoint) -> CGFloat {
+        guard theme == .skyIsland, !skyGroups.isEmpty else { return -999 }
+        let phase = Double(seed % 1024) * 0.61803398875
+        let px = Double(p.x), py = Double(p.y)
+        let warpX = CGFloat(11.0 * sin(py * 0.015 + phase) + 5.2 * cos(px * 0.024 - phase * 0.7) + 2.6 * sin((px + py) * 0.044))
+        let warpY = CGFloat(9.0 * cos(px * 0.016 - phase * 0.8) + 4.4 * sin(py * 0.025 + phase * 1.1) + 2.2 * cos((px - py) * 0.042))
+        let wx = p.x + warpX, wy = p.y + warpY
+
+        var d1: CGFloat = 1e6
+        var d2: CGFloat = 1e6
+
+        for g in skyGroups {
+            // Fast AABB lower-bound reject: if farther than d2 + 40, this island cannot affect d1 or d2!
+            let bx = max(g.minX - wx, max(0, wx - g.maxX))
+            let by = max(g.minY - wy, max(0, wy - g.maxY))
+            if bx > 0 || by > 0 {
+                let boxLB = hypot(bx, by)
+                if boxLB > d2 + 36 && boxLB > 140 { continue }
+            }
+            var gDist: CGFloat = 1e6
+            for lobe in g.lobes {
+                let nx = (wx - lobe.center.x) / max(1, lobe.rx)
+                let ny = (wy - lobe.center.y) / max(1, lobe.ry)
+                let r = hypot(nx, ny)
+                let avgR = (lobe.rx + lobe.ry) * 0.5
+                let d = (r - 1.0) * avgR
+                gDist = gDist > 1e5 ? d : Self.smin(gDist, d, k: 30.0)
+            }
+            for cw in g.causeways {
+                let dx = cw.b.x - cw.a.x, dy = cw.b.y - cw.a.y
+                let l2 = max(0.001, dx * dx + dy * dy)
+                let t = max(0, min(1, ((wx - cw.a.x) * dx + (wy - cw.a.y) * dy) / l2))
+                let d = hypot(wx - cw.a.x - t * dx, wy - cw.a.y - t * dy) - cw.halfWidth
+                gDist = gDist > 1e5 ? d : Self.smin(gDist, d, k: 26.0)
+            }
+            if gDist < d1 {
+                d2 = d1
+                d1 = gDist
+            } else if gDist < d2 {
+                d2 = gDist
+            }
+        }
+
+        // Voronoi chasm separator guarantees crisp ~56px open cloud sea between any two distinct floating islands,
+        // while relaxing smoothly around landmark footprints so no building is ever clipped!
+        var chasmHalf: CGFloat = 28.0
+        if d2 < d1 + 120 {
+            for n in skyNodeCenters {
+                let nd = hypot(p.x - n.x, p.y - n.y)
+                if nd < 68 {
+                    let protect = max(0, min(1, (68 - nd) / 26.0))
+                    chasmHalf = min(chasmHalf, 28.0 * (1.0 - protect * 0.72))
+                }
+            }
+        }
+        var mainDist: CGFloat
+        if d2 < 1e5 {
+            let bisectorCarve = chasmHalf - 0.5 * (d2 - d1)
+            mainDist = max(d1, bisectorCarve)
+        } else {
+            mainDist = d1
+        }
+
+        for lobe in skyDecorLobes {
+            let dx = wx - lobe.center.x, dy = wy - lobe.center.y
+            if abs(dx) > lobe.rx + mainDist + 20 && mainDist < 120 { continue }
+            if abs(dy) > lobe.ry + mainDist + 20 && mainDist < 120 { continue }
+            let r = hypot(dx / max(1, lobe.rx), dy / max(1, lobe.ry))
+            let d = (r - 1.0) * (lobe.rx + lobe.ry) * 0.5
+            if d < mainDist { mainDist = d }
+        }
+        return mainDist
+    }
+
+    /// Continuous floating island top mask in [0, 1] (1 = solid island turf, 0 = open sky void).
+    func skyIslandMask(at p: CGPoint) -> CGFloat {
+        guard theme == .skyIsland else { return 1.0 }
+        let d = skyIslandSignedDist(at: p)
+        let t = max(0, min(1, (4.5 - d) / 9.0))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    /// True if `p` is over open sky chasm or within `margin` px of a floating island cliff rim.
+    func isOverSkyVoid(_ p: CGPoint, margin: CGFloat = 18) -> Bool {
+        guard theme == .skyIsland else { return false }
+        return skyIslandSignedDist(at: p) > -margin
+    }
 
     /// Smooth continuous rolling valley elevation in [0, 1] (ZERO sharp max() creases / black hairlines!):
     /// Used for silky broad sunlit-vs-shaded hillside undulation across the entire meadow.
     func elevation(at p: CGPoint) -> CGFloat {
+        if theme == .skyIsland {
+            let d = skyIslandSignedDist(at: p)
+            if d > 8 { return 0.04 }
+            let phase = Double(seed % 1024) * 0.61803398875
+            let px = Double(p.x), py = Double(p.y)
+            let swell = sin(px * 0.0055 + phase) * cos(py * 0.0058 - phase * 0.6) * 0.065
+            let dome = max(0, min(1, (-d) / 88.0))
+            let smoothDome = dome * dome * (3.0 - 2.0 * dome)
+            return max(0.04, min(0.95, 0.34 + 0.34 * smoothDome + CGFloat(swell)))
+        }
         let phase = Double(seed % 1024) * 0.61803398875
         let px = Double(p.x), py = Double(p.y)
 
@@ -137,8 +340,16 @@ struct MeadowWaterSystem {
     }
 
     /// True if `p` falls on or immediately adjacent to any exposed 36px south-facing vertical cliff wall,
+    /// or on the hanging rocky underside / cliff rim of a Sky Island,
     /// so boulders, trees, shrubs, and fences NEVER float mid-cliff!
     func isOnCliffWall(_ p: CGPoint, margin: CGFloat = 14) -> Bool {
+        if theme == .skyIsland {
+            let dHere = skyIslandSignedDist(at: p)
+            if dHere > -margin { return true }
+            let dSouth = skyIslandSignedDist(at: CGPoint(x: p.x, y: p.y + margin))
+            if dSouth > 0 { return true }
+            return false
+        }
         guard !plateaus.isEmpty else { return false }
         let pHere = plateauMask(at: p)
         let pNorth = plateauMask(at: CGPoint(x: p.x, y: p.y - 36 - margin * 0.5))
@@ -213,6 +424,9 @@ struct MeadowWaterSystem {
     }
 
     func isNearWater(_ p: CGPoint, margin: CGFloat = 18) -> Bool {
+        if theme == .skyIsland {
+            return isOverSkyVoid(p, margin: margin)
+        }
         if let plunge = plungePool, hypot(p.x - plunge.x, p.y - plunge.y) < 48 + margin { return true }
         if let wf = waterfall, abs(p.x - wf.x) < 70 + margin && abs(p.y - wf.y) < 62 + margin { return true }
         if let lake {
@@ -345,14 +559,304 @@ enum MeadowRoadMask {
         )
     }
 
+    /// A sky-bridge spanning an open cloud chasm between two floating islands, sized dynamically to anchor firmly on both rims.
+    private static func makeSkyBridge(at hit: CGPoint, roadDir: CGVector, chasmLength: CGFloat) -> MeadowWaterSystem.Bridge {
+        var dx = roadDir.dx
+        var dy = roadDir.dy
+        let orientation: MeadowWaterSystem.Bridge.Orientation
+        let skAngle: CGFloat
+        let spriteW: CGFloat
+        let halfSpan: CGFloat
+        let halfWidth: CGFloat
+        if abs(dx) >= abs(dy) * 0.90 {
+            orientation = .horizontal
+            if dx < 0 { dx = -dx; dy = -dy }
+            skAngle = max(-0.56, min(0.56, atan2(-dy, dx)))
+            spriteW = max(86, min(146, chasmLength + 44))
+            halfSpan = spriteW * 0.50; halfWidth = 23
+        } else {
+            orientation = .vertical
+            if dy < 0 { dx = -dx; dy = -dy }
+            let raw = atan2(-dy, dx)
+            skAngle = max(-0.56, min(0.56, raw + .pi / 2))
+            // Vertical bridge asset is tall (height ≈ 1.88 * width), so scale width to match vertical chasm span.
+            spriteW = max(46, min(72, (chasmLength + 44) * 0.54))
+            halfSpan = spriteW * 0.94; halfWidth = 23
+        }
+        return MeadowWaterSystem.Bridge(
+            center: hit, roadDir: CGVector(dx: dx, dy: dy), angle: skAngle, orientation: orientation,
+            mirror: false, spriteWidth: spriteW, halfSpan: halfSpan, halfWidth: halfWidth
+        )
+    }
+
+    /// Deterministic floating-island archipelago planner for `.skyIsland`:
+    /// - Partitions nodes into 2..7 distinct floating islands (Start & Boss anchor prominent islands)
+    /// - Grounds intra-island roads on smooth organic land causeways
+    /// - Separates distinct islands with clean open cloud-sea chasms (~56-100px)
+    /// - Drops floating stepping-stone islets along extra-wide gaps and spans EVERY chasm with aligned sky-bridges!
+    private static func planSkyArchipelago(
+        network: TrailNetwork,
+        nodePoints: [CGPoint],
+        bossPoints: [CGPoint],
+        startPoint: CGPoint?,
+        mapHeight: CGFloat,
+        seed: UInt64
+    ) -> MeadowWaterSystem {
+        let safeH = max(720, mapHeight)
+        var rng = MeadowRandom(seed: seed ^ 0x534b5949534c414e)
+        guard !nodePoints.isEmpty else {
+            return MeadowWaterSystem(
+                theme: .skyIsland, waterfall: nil, plungePool: nil, riverPoints: [], lake: nil,
+                bridges: [], stairs: [], plateaus: [], hills: [],
+                skyLobes: [MeadowWaterSystem.SkyLobe(center: CGPoint(x: 640, y: safeH * 0.5), rx: 320, ry: 220, islandID: 0)],
+                seed: seed, mapHeight: safeH
+            )
+        }
+
+        // 1. Choose K floating island clusters (2..7 depending on map size)
+        let n = nodePoints.count
+        let targetK: Int
+        if n <= 3 { targetK = 1 }
+        else if n <= 5 { targetK = 2 }
+        else if n <= 9 { targetK = 3 }
+        else if n <= 14 { targetK = 4 }
+        else if n <= 20 { targetK = 5 }
+        else if n <= 25 { targetK = 6 }
+        else { targetK = 7 }
+
+        var seeds: [CGPoint] = []
+        if let sp = startPoint { seeds.append(sp) }
+        for bp in bossPoints where seeds.count < targetK {
+            if seeds.allSatisfy({ hypot($0.x - bp.x, $0.y - bp.y) > 170 }) {
+                seeds.append(bp)
+            }
+        }
+        if seeds.isEmpty { seeds.append(nodePoints[0]) }
+        while seeds.count < targetK {
+            var bestPt: CGPoint?
+            var bestMinD: CGFloat = -1
+            for pt in nodePoints {
+                let md = seeds.map { hypot($0.x - pt.x, $0.y - pt.y) }.min() ?? 0
+                if md > bestMinD {
+                    bestMinD = md
+                    bestPt = pt
+                }
+            }
+            guard let pick = bestPt, bestMinD > 120 else { break }
+            seeds.append(pick)
+        }
+
+        var assignments = [Int](repeating: 0, count: n)
+        for iter in 0..<3 {
+            for i in 0..<n {
+                let p = nodePoints[i]
+                var bestIdx = 0
+                var bestD: CGFloat = .greatestFiniteMagnitude
+                for (si, s) in seeds.enumerated() {
+                    let d = hypot(p.x - s.x, p.y - s.y)
+                    if d < bestD { bestD = d; bestIdx = si }
+                }
+                assignments[i] = bestIdx
+            }
+            if iter < 2 {
+                for si in 0..<seeds.count {
+                    // Keep Start & Boss seeds anchored so they always headline their own island
+                    if si == 0 && startPoint != nil { continue }
+                    let members = (0..<n).filter { assignments[$0] == si }
+                    guard !members.isEmpty else { continue }
+                    let cx = members.reduce(CGFloat(0)) { $0 + nodePoints[$1].x } / CGFloat(members.count)
+                    let cy = members.reduce(CGFloat(0)) { $0 + nodePoints[$1].y } / CGFloat(members.count)
+                    seeds[si] = CGPoint(x: cx, y: cy)
+                }
+            }
+        }
+
+        func islandOf(point p: CGPoint) -> Int {
+            var bestIdx = 0
+            var bestD: CGFloat = .greatestFiniteMagnitude
+            for i in 0..<n {
+                let d = hypot(nodePoints[i].x - p.x, nodePoints[i].y - p.y)
+                if d < bestD { bestD = d; bestIdx = i }
+            }
+            return assignments[bestIdx]
+        }
+
+        // 2. Build organic floating island lobes around every node
+        var lobes: [MeadowWaterSystem.SkyLobe] = []
+        for i in 0..<n {
+            let np = nodePoints[i]
+            let isBoss = bossPoints.contains { hypot($0.x - np.x, $0.y - np.y) < 12 }
+            let isStart = startPoint.map { hypot($0.x - np.x, $0.y - np.y) < 12 } ?? false
+            let baseRx: CGFloat = isBoss ? 148 : (isStart ? 140 : 118)
+            let baseRy: CGFloat = isBoss ? 108 : (isStart ? 102 : 88)
+            let rx = baseRx + rng.value(-8, 12)
+            let ry = baseRy + rng.value(-6, 10)
+            lobes.append(.init(center: CGPoint(x: np.x, y: np.y - 12), rx: rx, ry: ry, islandID: assignments[i]))
+        }
+
+        // 3. Ground intra-island roads on lush island land necks; leave inter-island road middles open sky chasm!
+        var causeways: [MeadowWaterSystem.SkyCauseway] = []
+        for edge in network.edges where edge.trail.length >= 24 {
+            let p0 = edge.trail.point(at: 0)
+            let p1 = edge.trail.point(at: edge.trail.length)
+            let id0 = islandOf(point: p0)
+            let id1 = islandOf(point: p1)
+            if id0 == id1 {
+                var d: CGFloat = 0
+                let step: CGFloat = 38
+                while d < edge.trail.length {
+                    let nextD = min(edge.trail.length, d + step)
+                    causeways.append(.init(
+                        a: edge.trail.point(at: d),
+                        b: edge.trail.point(at: nextD),
+                        halfWidth: 46,
+                        islandID: id0
+                    ))
+                    d = nextD
+                }
+            }
+        }
+
+        // 4. Insert charming floating stepping-stone islets along extra-wide inter-island chasms (>118px)
+        var nextSteppingID = seeds.count + 10
+        var prelim = MeadowWaterSystem(
+            theme: .skyIsland, waterfall: nil, plungePool: nil, riverPoints: [], lake: nil,
+            bridges: [], stairs: [], plateaus: [], hills: [],
+            skyLobes: lobes, skyCauseways: causeways, skyNodeCenters: nodePoints,
+            seed: seed, mapHeight: safeH
+        )
+        for edge in network.edges where edge.trail.length >= 56 {
+            var gapStart: CGFloat? = nil
+            var d: CGFloat = 8
+            while d <= edge.trail.length - 8 {
+                let inVoid = prelim.skyIslandSignedDist(at: edge.trail.point(at: d)) > 0
+                if inVoid && gapStart == nil {
+                    gapStart = d
+                } else if !inVoid, let gs = gapStart {
+                    let gapLen = d - gs
+                    if gapLen > 122 {
+                        let count = gapLen > 235 ? 2 : 1
+                        for k in 1...count {
+                            let frac = CGFloat(k) / CGFloat(count + 1)
+                            let midPt = edge.trail.point(at: gs + gapLen * frac)
+                            // Only drop stepping islet if well clear of existing nodes
+                            if nodePoints.allSatisfy({ hypot($0.x - midPt.x, $0.y - midPt.y) > 95 }) {
+                                lobes.append(.init(center: midPt, rx: 44, ry: 33, islandID: nextSteppingID))
+                                nextSteppingID += 1
+                            }
+                        }
+                    }
+                    gapStart = nil
+                }
+                d += 6
+            }
+        }
+
+        // 5. Place an aligned ancient sky-bridge over EVERY remaining sky chasm crossed by a road!
+        prelim = MeadowWaterSystem(
+            theme: .skyIsland, waterfall: nil, plungePool: nil, riverPoints: [], lake: nil,
+            bridges: [], stairs: [], plateaus: [], hills: [],
+            skyLobes: lobes, skyCauseways: causeways, skyNodeCenters: nodePoints,
+            seed: seed, mapHeight: safeH
+        )
+        var bridges: [MeadowWaterSystem.Bridge] = []
+        for edge in network.edges where edge.trail.length >= 40 {
+            var gapStart: CGFloat? = nil
+            var d: CGFloat = 4
+            while d <= edge.trail.length - 4 {
+                let inVoid = prelim.skyIslandSignedDist(at: edge.trail.point(at: d)) > -2.0
+                if inVoid && gapStart == nil {
+                    gapStart = d
+                } else if (!inVoid || d >= edge.trail.length - 8), let gs = gapStart {
+                    let gapEnd = inVoid ? d : (d - 4)
+                    let gapLen = gapEnd - gs
+                    if gapLen >= 14 {
+                        let midD = (gs + gapEnd) * 0.5
+                        let hit = edge.trail.point(at: midD)
+                        if bridges.allSatisfy({ hypot($0.center.x - hit.x, $0.center.y - hit.y) > 34 }) {
+                            let pB = edge.trail.point(at: max(0, midD - 24))
+                            let pF = edge.trail.point(at: min(edge.trail.length, midD + 24))
+                            let rdx = pF.x - pB.x, rdy = pF.y - pB.y
+                            let rlen = max(0.001, hypot(rdx, rdy))
+                            let rDir = CGVector(dx: rdx / rlen, dy: rdy / rlen)
+                            bridges.append(makeSkyBridge(at: hit, roadDir: rDir, chasmLength: gapLen))
+                        }
+                    }
+                    gapStart = nil
+                }
+                d += 4
+            }
+        }
+
+        // 6. Scatter 5..8 small uninhabited floating scenic rock islets in open sky margins for Ghibli depth!
+        let decorTarget = min(9, max(5, Int(safeH / 160)))
+        var decorCount = 0
+        for _ in 0..<(decorTarget * 18) where decorCount < decorTarget {
+            let cx = rng.value(40, 1240)
+            let cy = rng.value(40, safeH - 40)
+            let pt = CGPoint(x: cx, y: cy)
+            guard prelim.skyIslandSignedDist(at: pt) > 96 else { continue }
+            guard network.project(pt).error > 88 else { continue }
+            guard lobes.allSatisfy({ hypot($0.center.x - cx, $0.center.y - cy) > max($0.rx, $0.ry) + 84 }) else { continue }
+            let rx = rng.value(34, 58)
+            let ry = rx * rng.value(0.66, 0.78)
+            lobes.append(.init(center: pt, rx: rx, ry: ry, islandID: -(decorCount + 1)))
+            decorCount += 1
+        }
+
+        // 7. Pick 1..3 scenic south-facing cliff-rim points for cascading cloud-sea waterfalls (Phase 5!)
+        var skyWaterfalls: [CGPoint] = []
+        let finalPrelim = MeadowWaterSystem(
+            theme: .skyIsland, waterfall: nil, plungePool: nil, riverPoints: [], lake: nil,
+            bridges: bridges, stairs: [], plateaus: [], hills: [],
+            skyLobes: lobes, skyCauseways: causeways, skyNodeCenters: nodePoints,
+            seed: seed, mapHeight: safeH
+        )
+        let wfTarget = min(3, max(1, seeds.count / 2))
+        for lobe in lobes where lobe.islandID >= 0 && skyWaterfalls.count < wfTarget {
+            let cand = CGPoint(x: lobe.center.x + rng.value(-28, 28), y: lobe.center.y + lobe.ry - 4)
+            // Walk south until right at the island rim (signedDist ≈ 0)
+            var rimY = cand.y
+            for step in 0..<18 {
+                let probe = CGPoint(x: cand.x, y: cand.y + CGFloat(step) * 4)
+                if finalPrelim.skyIslandSignedDist(at: probe) >= -2 {
+                    rimY = probe.y
+                    break
+                }
+            }
+            let wfPt = CGPoint(x: cand.x, y: rimY)
+            // Verify clear open sky for 64px south of the waterfall rim and away from bridges/roads!
+            let southCheck = CGPoint(x: wfPt.x, y: wfPt.y + 54)
+            guard finalPrelim.skyIslandSignedDist(at: southCheck) > 22,
+                  network.project(wfPt).error > 42,
+                  !finalPrelim.isNearBridge(wfPt, padAlong: 30, padAcross: 36),
+                  skyWaterfalls.allSatisfy({ hypot($0.x - wfPt.x, $0.y - wfPt.y) > 260 }) else { continue }
+            skyWaterfalls.append(wfPt)
+        }
+
+        return MeadowWaterSystem(
+            theme: .skyIsland, waterfall: nil, plungePool: nil, riverPoints: [], lake: nil,
+            bridges: bridges, stairs: [], plateaus: [], hills: [],
+            skyLobes: lobes, skyCauseways: causeways, skyNodeCenters: nodePoints,
+            skyWaterfalls: skyWaterfalls, seed: seed, mapHeight: safeH
+        )
+    }
+
     static func planWaterSystem(
         network: TrailNetwork,
         nodePoints: [CGPoint],
         bossPoints: [CGPoint] = [],
         startPoint: CGPoint? = nil,
         mapHeight: CGFloat,
-        seed: UInt64
+        seed: UInt64,
+        theme: MeadowMapTheme = .meadow
     ) -> MeadowWaterSystem {
+        if theme == .skyIsland {
+            return planSkyArchipelago(
+                network: network, nodePoints: nodePoints, bossPoints: bossPoints,
+                startPoint: startPoint, mapHeight: mapHeight, seed: seed
+            )
+        }
         let safeH = max(720, mapHeight)
         var rng = MeadowRandom(seed: seed ^ 0x5741544552504c41)
 
@@ -857,6 +1361,88 @@ enum MeadowRoadMask {
         var wfN     = [Float](repeating: 0, count: fw * fh)
         var wfFlow  = [Float](repeating: 0, count: fw * fh)
         var hasWaterField = false
+
+        if let water, water.theme == .skyIsland {
+            // Sky Island archipelago rasterization:
+            // - Half-res island landmass mask + signed distance field
+            // - Full-res roadMask.b = sky void (1 - islandMask), roadMask.r clipped cleanly to solid island top,
+            //   roadMask.g boosted for ancient white-marble flagstone walkways!
+            var skyMask = [Float](repeating: 0, count: fw * fh)
+            var skyDistNorm = [Float](repeating: 1, count: fw * fh)
+            for fy in 0..<fh {
+                let py = bounds.minY + (CGFloat(fy) + 0.5) * 2.0
+                let row = fy * fw
+                for fx in 0..<fw {
+                    let px = bounds.minX + (CGFloat(fx) + 0.5) * 2.0
+                    let d = Float(water.skyIslandSignedDist(at: CGPoint(x: px, y: py)))
+                    let t = max(0.0, min(1.0, (4.5 - d) / 9.0))
+                    skyMask[row + fx] = t * t * (3.0 - 2.0 * t)
+                    skyDistNorm[row + fx] = max(0.0, min(1.0, (d + 80.0) / 160.0))
+                }
+            }
+            for y in 0..<height {
+                let ffy = max(0.0, min(Float(fh - 1), (Float(y) + 0.5) * 0.5 - 0.5))
+                let y0 = Int(floor(ffy)), y1 = min(fh - 1, y0 + 1)
+                let ty = ffy - Float(y0)
+                let r0 = y0 * fw, r1 = y1 * fw
+                for x in 0..<width {
+                    let ffx = max(0.0, min(Float(fw - 1), (Float(x) + 0.5) * 0.5 - 0.5))
+                    let x0 = Int(floor(ffx)), x1 = min(fw - 1, x0 + 1)
+                    let tx = ffx - Float(x0)
+                    let m00 = skyMask[r0 + x0], m10 = skyMask[r0 + x1]
+                    let m01 = skyMask[r1 + x0], m11 = skyMask[r1 + x1]
+                    let mVal = (m00 * (1 - tx) + m10 * tx) * (1 - ty) + (m01 * (1 - tx) + m11 * tx) * ty
+                    let i = (y * width + x) * 4
+                    let voidVal = 1.0 - mVal
+                    rgba[i + 2] = UInt8(min(255, max(0, Int(voidVal * 255.0))))
+                    // Keep marble walkways strictly on solid island tops; sky-bridges span open chasms cleanly.
+                    if rgba[i] > 0 {
+                        let roadClip = max(0.0, min(1.0, (mVal - 0.36) / 0.30))
+                        rgba[i] = UInt8(Float(rgba[i]) * roadClip)
+                        if rgba[i] > 8 {
+                            rgba[i + 1] = max(rgba[i + 1], 196)
+                        }
+                    }
+                }
+            }
+            progress?(0.74)
+
+            var tBytes = [UInt8](repeating: 0, count: fw * fh * 4)
+            for fy in 0..<fh {
+                let py = bounds.minY + (CGFloat(fy) + 0.5) * 2.0
+                let row = fy * fw
+                for fx in 0..<fw {
+                    let px = bounds.minX + (CGFloat(fx) + 0.5) * 2.0
+                    let hVal = water.elevation(at: CGPoint(x: px, y: py))
+                    let idx = (row + fx) * 4
+                    tBytes[idx]     = UInt8(min(255, max(0, Int(hVal * 255.0))))
+                    tBytes[idx + 1] = UInt8(min(255, max(0, Int(skyDistNorm[row + fx] * 255.0))))
+                    tBytes[idx + 2] = 128
+                    tBytes[idx + 3] = UInt8(min(255, max(0, Int(skyMask[row + fx] * 255.0))))
+                }
+            }
+            for i in stride(from: 3, to: rgba.count, by: 4) { rgba[i] = 255 }
+            progress?(1.0)
+
+            let roadData = Data(rgba) as CFData
+            let terrData = Data(tBytes) as CFData
+            guard let roadProvider = CGDataProvider(data: roadData),
+                  let roadImg = CGImage(
+                    width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                    provider: roadProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+                  ),
+                  let terrProvider = CGDataProvider(data: terrData),
+                  let terrImg = CGImage(
+                    width: fw, height: fh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: fw * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                    provider: terrProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+                  )
+            else { fatalError("Sky Island terrain mask allocation failed") }
+            return TerrainTextures(roadMask: roadImg, terrainField: terrImg, waterFlowField: nil)
+        }
 
         if let water {
             hasWaterField = water.plungePool != nil || water.lake != nil || water.riverPoints.count >= 2

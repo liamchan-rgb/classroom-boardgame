@@ -164,7 +164,8 @@ final class MeadowAmbientLife: SKNode {
             return true
         }
 
-        // 1. Meadow Rabbits (MapCritterBunny) in grassy clearings & clover patches
+        // 1. Meadow Rabbits (MapCritterBunny) in grassy clearings & clover patches (Meadow only)
+        if definition.resolvedTheme != .skyIsland {
         let bunnyTex = textureProvider("MapCritterBunny")
         let bunnyTargetCount = min(9, max(4, Int((3.6 * mapScale).rounded())))
         var placedBunnies: [CGPoint] = []
@@ -238,6 +239,7 @@ final class MeadowAmbientLife: SKNode {
                 placedSq.append(p)
             }
         }
+        } // end if != .skyIsland (rabbits & squirrels)
 
         // 3. Woodland Mallard Ducks (MapCritterDuck) gliding gracefully across the crystal lake
         if let lake = water?.lake {
@@ -269,16 +271,17 @@ final class MeadowAmbientLife: SKNode {
             }
         }
 
-        // 4. Forest Songbirds (MapCritterBird) soaring peacefully across the valley canopy
+        // 4. Forest Songbirds / Sky Birds (MapCritterBird) soaring peacefully across the valley or cloud sea
         let birdTex = textureProvider("MapCritterBird")
-        let birdCount = min(5, max(3, Int((2.2 * mapScale).rounded())))
+        let isSkyTheme = definition.resolvedTheme == .skyIsland
+        let birdCount = isSkyTheme ? min(8, max(5, Int((3.6 * mapScale).rounded()))) : min(5, max(3, Int((2.2 * mapScale).rounded())))
         for i in 0..<birdCount {
             let cy = mapH * (0.14 + 0.72 * (CGFloat(i) + 0.5) / CGFloat(birdCount))
             let cx = rng.value(360, 920)
             let w: CGFloat = rng.value(17, 21)
             let h = w * birdTex.size().height / max(1, birdTex.size().width)
             let shadow = SKSpriteNode(texture: Self.shadowDotTexture, size: CGSize(width: w * 0.72, height: w * 0.36))
-            shadow.alpha = 0.26
+            shadow.alpha = isSkyTheme ? 0.0 : 0.26
             shadow.zPosition = 85
             addChild(shadow)
 
