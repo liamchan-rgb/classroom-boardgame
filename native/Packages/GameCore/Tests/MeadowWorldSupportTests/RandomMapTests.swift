@@ -117,4 +117,34 @@ final class RandomMapTests: XCTestCase {
         } } }
     }
 
+    func testSkyIslandThemePreservesAcrossEditsAndCampaignSaveRoundTrip() throws {
+        // 1. Legacy configurations without `theme` resolve cleanly to `.meadow`
+        let legacyJSON = #"{"seed":123,"total":10,"combat":4,"boss":1,"reward":3,"empty":1,"extraRoads":1,"minimumBossHops":0,"decorationCount":100}"#
+        let legacy = try JSONDecoder().decode(MeadowMapConfiguration.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.theme)
+        XCTAssertEqual(legacy.resolvedTheme, .meadow)
+
+        // 2. Sky Island theme survives changingTotal, changingCount, splittingMiniGames & generation
+        var sky = MeadowMapConfiguration.suggested(total: 14, seed: 20261210, theme: .skyIsland).splittingMiniGames()
+        XCTAssertEqual(sky.resolvedTheme, .skyIsland)
+        sky = try sky.changingTotal(to: 20)
+        XCTAssertEqual(sky.resolvedTheme, .skyIsland)
+        sky = try sky.changingCount(field: 4, to: 3)
+        XCTAssertEqual(sky.resolvedTheme, .skyIsland)
+
+        let layout = try MeadowMapGenerator.generate(sky)
+        XCTAssertEqual(layout.theme, .skyIsland)
+        XCTAssertTrue(layout.map.nodes.contains { $0.name.hasPrefix("浮空营地") })
+        XCTAssertTrue(layout.map.nodes.contains { $0.name.hasPrefix("苍穹圣殿") })
+
+        // 3. Full campaign save & reload round-trip preserves `.skyIsland` and passes strict validation
+        var written: Data?
+        let session = try MeadowCampaignSession.new(layout: layout, studentClasses: ["druid", "paladin"], studentNames: ["A", "B"], persist: { written = $0 })
+        XCTAssertEqual(session.snapshot.layout.theme, .skyIsland)
+        let bytes = try XCTUnwrap(written)
+        let decoded = try JSONDecoder().decode(MeadowCampaignSave.self, from: bytes)
+        try decoded.validate()
+        XCTAssertEqual(decoded.layout.theme, .skyIsland)
+    }
+
 }

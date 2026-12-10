@@ -61,6 +61,7 @@ final class MeadowMapSettingsViewController: UIViewController {
     /// New maps start at the largest preset (30 locations).
     private static let defaultSize=30
     private let sizePicker=UISegmentedControl(items:["小 · 8","标准 · 10","大 · 14","超大 · 20","巨型 · 30","自定义"])
+    private let themePicker=UISegmentedControl(items:["青草林地","天空岛"])
     private let advanced=UIStackView()
     private let advancedToggle=UIButton(type:.system)
     private let encounterToggle=UIButton(type:.system)
@@ -92,6 +93,9 @@ final class MeadowMapSettingsViewController: UIViewController {
         // ── 地图 ──
         let mapCard=card()
         mapCard.addArrangedSubview(section("地图","map"))
+        styleSegments(themePicker,size:14);themePicker.selectedSegmentIndex=0
+        themePicker.addAction(UIAction{[weak self] _ in self?.changed()},for:.valueChanged)
+        mapCard.addArrangedSubview(row("主题",themePicker))
         styleSegments(sizePicker,size:13);sizePicker.selectedSegmentIndex=sizes.firstIndex(of:Self.defaultSize) ?? 1
         sizePicker.addAction(UIAction{[weak self] _ in self?.sizeChosen()},for:.valueChanged)
         mapCard.addArrangedSubview(row("大小",sizePicker))
@@ -434,6 +438,7 @@ final class MeadowMapSettingsViewController: UIViewController {
         var c=MeadowMapConfiguration();c.total=total;c.combat=combat;c.boss=boss;c.reward=reward;c.empty=empty;c.extraRoads=roads;c.seed=seed
         c.starts=teamCount.selectedSegmentIndex>0 ? teamCount.selectedSegmentIndex+1:nil
         c.miniGames=games
+        c.theme=themePicker.selectedSegmentIndex == 1 ? .skyIsland : nil
         try c.validate();return c
     }
     private func applyCounts(_ c: MeadowMapConfiguration) {
@@ -504,7 +509,7 @@ final class MeadowMapSettingsViewController: UIViewController {
     @objc private func generate() {
         view.endEditing(true)
         guard let config=try? configuration() else { changed();return }
-        let token=revision;generateButton.isEnabled=false;status.text="正在生成林地…"
+        let token=revision;generateButton.isEnabled=false;status.text=config.resolvedTheme == .skyIsland ? "正在生成天空岛…":"正在生成林地…"
         let factory=classroomGenerated
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             let output=Result { () throws -> (GeneratedMeadowMap,String) in
@@ -519,7 +524,8 @@ final class MeadowMapSettingsViewController: UIViewController {
                     self.result=map;self.preview.map=map;self.enterButton.isEnabled=true;self.startCampaignButton.isEnabled=true
                     self.encounters.text=summary
                     let camps=map.map.nodes.filter{$0.kind == .start}.count
-                    self.status.text="\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地（商店）\(config.empty) · 小游戏 \(config.miniGames ?? 0)"+(camps>1 ? " · \(camps) 个营地":"")
+                    let prefix=map.theme == .skyIsland ? "天空岛 · ":""
+                    self.status.text="\(prefix)\(map.map.nodes.count) 个地点：战斗 \(config.combat) · 首领 \(config.boss) · 补给 \(config.reward) · 空地（商店）\(config.empty) · 小游戏 \(config.miniGames ?? 0)"+(camps>1 ? " · \(camps) 个营地":"")
                 case .failure(let error): self.status.text=error.localizedDescription
                 }
             }
@@ -912,14 +918,68 @@ final class MeadowMapSettingsViewController: UIViewController {
 private final class MeadowMapThumbnail: UIView {
     var map: GeneratedMeadowMap? { didSet { setNeedsDisplay() } }
     override func draw(_ rect:CGRect) {
-        UIColor(red:0.86,green:0.92,blue:0.88,alpha:0.9).setFill();UIBezierPath(roundedRect:bounds,cornerRadius:12).fill()
+        let isSky = map?.theme == .skyIsland
+        let clip = UIBezierPath(roundedRect:bounds,cornerRadius:12)
+        if isSky, let ctx = UIGraphicsGetCurrentContext() {
+            ctx.saveGState()
+            clip.addClip()
+            // Bright sunlit Zelda/Ghibli sky-sea gradient backdrop
+            let colors = [
+                UIColor(red:0.42,green:0.74,blue:0.96,alpha:1).cgColor,
+                UIColor(red:0.68,green:0.87,blue:0.98,alpha:1).cgColor,
+                UIColor(red:0.86,green:0.94,blue:0.99,alpha:1).cgColor
+            ] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.58, 1]) {
+                ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: bounds.height), options: [])
+            }
+            // Fluffy stylized cloud sea wisps in the sky chasm
+            UIColor.white.withAlphaComponent(0.55).setFill()
+            for i in 0..<7 {
+                let cx = bounds.width * CGFloat(0.10 + Double(i) * 0.14)
+                let cy = bounds.height * CGFloat(i % 2 == 0 ? 0.24 : 0.78)
+                UIBezierPath(ovalIn: CGRect(x: cx - 28, y: cy - 9, width: 56, height: 18)).fill()
+                UIBezierPath(ovalIn: CGRect(x: cx - 16, y: cy - 14, width: 34, height: 16)).fill()
+            }
+            ctx.restoreGState()
+        } else {
+            UIColor(red:0.86,green:0.92,blue:0.88,alpha:0.9).setFill();clip.fill()
+        }
         guard let map else { return }
         let scale=min((bounds.width-24)/1280,(bounds.height-24)/CGFloat(map.coordinateHeight))
         func point(_ x:Double,_ y:Double) -> CGPoint { CGPoint(x:bounds.midX+CGFloat(x-640)*scale,y:bounds.midY+CGFloat(y-map.coordinateHeight/2)*scale) }
-        UIColor(red:0.6,green:0.52,blue:0.32,alpha:1).setStroke()
+        if isSky {
+            // Draw floating island landmass silhouettes & craggy rocky undersides beneath nodes!
+            let nodePts = map.props.filter { $0.nodeID != nil }.map { point($0.x, $0.y + 12) }
+            let islandR = max(16, 118 * scale)
+            // 1. Rocky cliff shadow underside
+            UIColor(red:0.46,green:0.50,blue:0.56,alpha:0.78).setFill()
+            for c in nodePts {
+                UIBezierPath(ovalIn: CGRect(x: c.x - islandR * 0.94, y: c.y - islandR * 0.42 + 6, width: islandR * 1.88, height: islandR * 1.06)).fill()
+            }
+            // 2. White-marble sunlit island rim
+            UIColor(red:0.95,green:0.94,blue:0.88,alpha:0.95).setFill()
+            for c in nodePts {
+                UIBezierPath(ovalIn: CGRect(x: c.x - islandR, y: c.y - islandR * 0.62, width: islandR * 2, height: islandR * 1.24)).fill()
+            }
+            // 3. Sunlit emerald-gold sky meadow interior
+            UIColor(red:0.52,green:0.82,blue:0.48,alpha:0.95).setFill()
+            for c in nodePts {
+                UIBezierPath(ovalIn: CGRect(x: c.x - islandR * 0.88, y: c.y - islandR * 0.54, width: islandR * 1.76, height: islandR * 1.08)).fill()
+            }
+        }
+        // Sky-stone golden-white causeways for Sky Island vs earthy trail for Meadow
+        (isSky ? UIColor(red:0.96,green:0.89,blue:0.68,alpha:0.96) : UIColor(red:0.6,green:0.52,blue:0.32,alpha:1)).setStroke()
         for road in map.roads {
-            let path=UIBezierPath();path.lineWidth=3;path.move(to:point(road.points[0].x,road.points[0].y))
-            for p in road.points.dropFirst() { path.addLine(to:point(p.x,p.y)) };path.stroke()
+            let path=UIBezierPath();path.lineWidth=isSky ? 3.5 : 3;path.move(to:point(road.points[0].x,road.points[0].y))
+            for p in road.points.dropFirst() { path.addLine(to:point(p.x,p.y)) }
+            if isSky {
+                UIColor(red:0.52,green:0.46,blue:0.34,alpha:0.75).setStroke()
+                path.lineWidth = 5.0; path.stroke()
+                UIColor(red:0.97,green:0.92,blue:0.74,alpha:0.98).setStroke()
+                path.lineWidth = 2.6; path.stroke()
+            } else {
+                path.stroke()
+            }
         }
         let colors:[String:UIColor]=["start":.systemYellow,"combat":.systemRed,"boss":.systemPurple,"reward":.systemGreen,"empty":.lightGray]
         let names=["start":"起","combat":"战","boss":"首","reward":"奖","empty":"空"]

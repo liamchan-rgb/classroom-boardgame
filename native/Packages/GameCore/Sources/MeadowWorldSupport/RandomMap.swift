@@ -1,6 +1,20 @@
 import Foundation
 import ClassroomGameCore
 
+/// Visual world theme for a generated map.
+/// `nil` in legacy saves resolves to `.meadow` so all existing campaigns load unchanged.
+public enum MeadowMapTheme: String, Codable, CaseIterable, Equatable {
+    case meadow = "meadow"
+    case skyIsland = "skyIsland"
+
+    public var displayName: String {
+        switch self {
+        case .meadow: return "青草林地"
+        case .skyIsland: return "天空岛"
+        }
+    }
+}
+
 public struct MeadowMapConfiguration: Codable, Equatable {
     public var seed: UInt64 = 31827
     public var total = 10
@@ -19,6 +33,9 @@ public struct MeadowMapConfiguration: Codable, Equatable {
     /// Mini-game spots as their own category, next to combat/boss/reward/empty. With it set, every empty place is a shop.
     /// nil = no separate category (empty places are shops or mini-game spots by the seed, as before).
     public var miniGames: Int? = nil
+    /// Map visual theme (nil = legacy `.meadow` for full backward compatibility).
+    public var theme: MeadowMapTheme? = nil
+    public var resolvedTheme: MeadowMapTheme { theme ?? .meadow }
     public init() {}
     /// The default share of mini-game spots for a number of empty places (about two thirds, like the seed rule).
     public static func defaultArcade(empty: Int) -> Int { empty - empty/3 }
@@ -27,8 +44,8 @@ public struct MeadowMapConfiguration: Codable, Equatable {
         guard miniGames == nil else { return self }
         var c=self;let m=Self.defaultArcade(empty:empty);c.miniGames=m;c.empty-=m;c.arcade=nil;return c
     }
-    public static func suggested(total: Int, seed: UInt64 = 31827) -> Self {
-        var c = Self(); c.seed = seed; c.total = total
+    public static func suggested(total: Int, seed: UInt64 = 31827, theme: MeadowMapTheme? = nil) -> Self {
+        var c = Self(); c.seed = seed; c.total = total; c.theme = theme
         guard (4...30).contains(total) else { return c }
         c.combat = Int(floor(Double(total) * 0.4)); c.reward = Int(floor(Double(total) * 0.3))
         c.empty = total - 2 - c.combat - c.reward
@@ -36,9 +53,9 @@ public struct MeadowMapConfiguration: Codable, Equatable {
     }
     public func changingTotal(to value: Int) throws -> Self {
         guard (4...30).contains(value) else { throw GameError("总节点数须为4—30。") }
-        var c=Self.suggested(total:value,seed:seed)
+        var c=Self.suggested(total:value,seed:seed,theme:theme)
         c.extraRoads=min(extraRoads,MeadowMapGenerator.maximumExtraRoads(total:value))
-        c.minimumBossHops=min(minimumBossHops,value-1);c.decorationCount=decorationCount
+        c.minimumBossHops=min(minimumBossHops,value-1);c.decorationCount=decorationCount;c.starts=starts
         if miniGames != nil { c=c.splittingMiniGames() }
         try c.validate();return c
     }
@@ -106,6 +123,7 @@ public struct GeneratedMeadowMap: Codable, Equatable {
     public let props: [MeadowWorldProp]
     public let coordinateHeight: Double
     public let spawn: MeadowWorldPoint
+    public var theme: MeadowMapTheme { configuration.resolvedTheme }
 }
 
 // Stable SplitMix64 streams; no Swift hashValue, process random seed or dice RNG.
@@ -390,7 +408,9 @@ public enum MeadowMapGenerator {
                 for id in bosses{kinds[id] = .boss};remaining.removeAll{bosses.contains($0)};topology.shuffle(&remaining)
             }
             for (id,kind) in zip(remaining,Array(repeating:NodeKind.combat,count:c.combat)+Array(repeating:NodeKind.reward,count:c.reward)+Array(repeating:NodeKind.empty,count:c.empty+(c.miniGames ?? 0))){kinds[id]=kind}
-            let titles:[NodeKind:String]=[.start:"起点营地",.combat:"林间战斗",.boss:"首领遗迹",.reward:"补给棚",.empty:"林间水井"]
+            let titles:[NodeKind:String] = c.resolvedTheme == .skyIsland
+                ? [.start:"浮空营地",.combat:"云端哨塔",.boss:"苍穹圣殿",.reward:"云间补给",.empty:"浮石广场"]
+                : [.start:"起点营地",.combat:"林间战斗",.boss:"首领遗迹",.reward:"补给棚",.empty:"林间水井"]
             var nodes=positions.indices.map{MapNode(id:$0,name:"\(titles[kinds[$0]]!) · \($0+1)",kind:kinds[$0],x:positions[$0].x/1280,y:positions[$0].y/height,reward:kinds[$0] == .reward ? NodeReward():nil)}
             if let arcade=c.miniGames ?? c.arcade {
                 // A set number of mini-game spots (own category, or the old share of the empty places):

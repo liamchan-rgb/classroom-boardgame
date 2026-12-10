@@ -40,6 +40,8 @@ struct SceneDefinition: Codable {
     var spawn: MapPoint? = nil
     var startNodeID: Int? = nil
     var mapHeight: CGFloat? = nil
+    var theme: MeadowMapTheme? = nil
+    var resolvedTheme: MeadowMapTheme { theme ?? .meadow }
 
     var worldBounds: CGRect { CGRect(x:-160,y:-220,width:1600,height:max(1160,(mapHeight ?? 720)+440)) }
 
@@ -73,7 +75,7 @@ struct SceneDefinition: Codable {
             props:map.props.map { Prop(asset:$0.asset,x:CGFloat($0.x),y:CGFloat($0.y),width:CGFloat($0.width),mirror:false,wind:Float($0.wind),nodeID:$0.nodeID) },
             roads:map.roads.map { Road(from:$0.from,to:$0.to,width:CGFloat($0.width),points:$0.points.map { MapPoint(x:CGFloat($0.x),y:CGFloat($0.y)) },sampled:true) },
             discoveries:map.map.nodes.filter{$0.kind.rawValue != "start"}.map { Discovery(x:CGFloat($0.x*1280),y:CGFloat($0.y*map.coordinateHeight),title:$0.name,kind:$0.kind.rawValue,nodeID:$0.id) },
-            textureBudgetMiB:166.14,spawn:MapPoint(x:CGFloat(map.spawn.x),y:CGFloat(map.spawn.y)),startNodeID:map.map.nodes.first{$0.kind.rawValue == "start"}!.id,mapHeight:CGFloat(map.coordinateHeight))
+            textureBudgetMiB:166.14,spawn:MapPoint(x:CGFloat(map.spawn.x),y:CGFloat(map.spawn.y)),startNodeID:map.map.nodes.first{$0.kind.rawValue == "start"}!.id,mapHeight:CGFloat(map.coordinateHeight),theme:map.configuration.theme)
     }
 
     static func load() -> SceneDefinition {
