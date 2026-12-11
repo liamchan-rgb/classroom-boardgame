@@ -78,6 +78,9 @@ private struct AutoChessStageObservedCanvas: View {
                                 return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
                             }
                             return flash ? "全班 · 闪卡练习" : "全班 · 课堂加星题"
+                        case .mapSkill(let teamIdx, let skill):
+                            let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIdx) : "全班"
+                            return "\(tName) · \(skill.title)"
                         case nil:
                             return "破盾验收题"
                         }
@@ -2542,15 +2545,81 @@ struct AutoChessTeacherBattleBar: View {
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         } else if activeBattle == nil || activeBattle?.finished == true {
                             let nextStage = state.currentStage
-                            Button {
-                                autoChess.enterBattle(stage: nextStage)
-                            } label: {
-                                Label(
-                                    activeBattle?.finished == true ? "⚔️ 下一关（第\(nextStage)关）" : "⚔️ 一键开战（第\(nextStage)关）",
-                                    systemImage: "flame.fill"
-                                )
+                            let board = state.mapBoard
+                            let forkProgress: AutoChessTeamMapProgress? = board?.teamProgress.values
+                                .sorted { $0.teamIndex < $1.teamIndex }
+                                .first { $0.pendingBranchChoices.count >= 2 }
+                            let pendingSkill = board?.pendingSkill
+                            let allAtGate: Bool = {
+                                guard let board else { return false }
+                                return eng.activeTeamIndices.allSatisfy { board.teamProgress[$0]?.waitingAtGateStage == board.stage }
+                            }()
+
+                            if let fork = forkProgress, let board {
+                                let nodeMap = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
+                                let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: fork.teamIndex) : "全班"
+                                let upper = nodeMap[fork.pendingBranchChoices[0]]
+                                let lower = nodeMap[fork.pendingBranchChoices[1]]
+                                HStack(spacing: 6) {
+                                    Text("🔀 \(tName)选路：")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(.orange)
+                                    if let upper {
+                                        Button {
+                                            autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: upper.id)
+                                        } label: {
+                                            Label("上路·\(upper.kind.icon)\(upper.kind.shortTitle)", systemImage: "arrow.up.right.circle.fill")
+                                        }
+                                        .buttonStyle(GlassIconButtonStyle(tint: .teal, prominent: true))
+                                    }
+                                    if let lower {
+                                        Button {
+                                            autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: lower.id)
+                                        } label: {
+                                            Label("下路·\(lower.kind.icon)\(lower.kind.shortTitle)", systemImage: "arrow.down.right.circle.fill")
+                                        }
+                                        .buttonStyle(GlassIconButtonStyle(tint: .indigo, prominent: true))
+                                    }
+                                }
+                            } else if let pending = pendingSkill {
+                                let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: pending.teamIndex) : "全班"
+                                HStack(spacing: 6) {
+                                    Button {
+                                        game.openAutoChessQuizDock(context: .mapSkill(teamIndex: pending.teamIndex, skill: pending.skill), autoDraw: false)
+                                    } label: {
+                                        Label("⚡ \(tName)答题发动 \(pending.skill.title)", systemImage: "bolt.circle.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: true))
+
+                                    Button("跳过") {
+                                        autoChess.skipPendingMapSkill()
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle())
+                                }
+                            } else {
+                                if !allAtGate {
+                                    let activeTeam = board?.activeTurnTeamIndex ?? 0
+                                    let rollTitle: String = state.config.mode.isTeamMode
+                                        ? "🎲 \(AutoChessTeamTheme.name(for: activeTeam))掷骰探险"
+                                        : "🎲 掷骰探险"
+                                    Button {
+                                        autoChess.rollExpeditionDice()
+                                    } label: {
+                                        Label(rollTitle, systemImage: "die.face.5.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .teal, prominent: true))
+                                    .help("1点精搜双倍奇遇 · 3–4点猛冲里程碑大奖 · 特殊骰面答题发特技！")
+                                }
+                                Button {
+                                    autoChess.enterBattle(stage: nextStage)
+                                } label: {
+                                    Label(
+                                        allAtGate ? "⚔️ 全员集结开战（第\(nextStage)关）" : "⚔️ 直接开战（第\(nextStage)关）",
+                                        systemImage: "flame.fill"
+                                    )
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: allAtGate))
                             }
-                            .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: true))
                         } else if !waitingLanes.isEmpty {
                             Label("⚡ Boss 护盾锁定 · 计时已暂停", systemImage: "bolt.shield.fill")
                                 .font(.subheadline.bold())
@@ -2707,6 +2776,9 @@ struct AutoChessQuizDockView: View {
                 return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
             }
             return flash ? "全班闪卡" : "全班题"
+        case .mapSkill(let teamIdx, let skill):
+            let tName = (autoChess.engine?.state.config.mode.isTeamMode == true) ? "\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx))" : "全班"
+            return "\(tName) · \(skill.title)"
         }
     }
 

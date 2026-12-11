@@ -81,12 +81,14 @@ enum AutoChessQuizContext: Equatable {
     case bossShield(laneIndex: Int)
     case miniGame(kind: MiniGameModel.Kind)
     case classroomBonus(singleStudentID: String?, flashcardsOnly: Bool)
+    case mapSkill(teamIndex: Int, skill: AutoChessDiceSkillKind)
 
     var title: String {
         switch self {
         case .bossShield: return "破盾验收题"
         case .miniGame(let kind): return "\(kind.title) · 本轮出题"
         case .classroomBonus(_, let flash): return flash ? "全班闪卡练习" : "课堂加星题"
+        case .mapSkill(_, let skill): return "\(skill.title) · 技能答题"
         }
     }
 }
@@ -105,11 +107,19 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var recentToast: AutoChessToast?
     @Published var recentStarBursts: [AutoChessStarBurst] = []
 
-    // V2 World Map auto-march transition
+    // V2 World Map auto-march & Branching Expedition Dice state
     @Published var marchActive = false
     @Published var marchFromStage = 0
     @Published var marchToStage = 1
     @Published var marchStartedAt = Date()
+    @Published var mapDiceDisplayFace: AutoChessDiceFace?
+    @Published var mapDiceTeamIndex: Int = 0
+    @Published var mapDiceRollAt: Date?
+    @Published var mapWalkTeamIndex: Int?
+    @Published var mapWalkNodePath: [Int] = []
+    @Published var mapWalkStartedAt = Date()
+    /// Host callback to pop the right-side `QuizDock` picker when a dice skill / waystone triggers.
+    var onOpenMapSkillQuizDock: ((Int, AutoChessDiceSkillKind) -> Void)?
 
     // V2 Ground 4-second prep waterfall state
     @Published var prepWaterfallActive = false
@@ -227,7 +237,8 @@ final class AutoChessCoordinator: ObservableObject {
         stopTimersAndTransitions()
         choreographer.reset()
         let loaded = try store.load(id: id)
-        let restored = AutoChessEngine(state: loaded)
+        var restored = AutoChessEngine(state: loaded)
+        restored.ensureMapBoard()
         engine = restored
         active = true
         showSettlement = false
@@ -554,6 +565,63 @@ final class AutoChessCoordinator: ObservableObject {
             saveNow()
         } catch {
             statusMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Branching Expedition Map Dice, Fork Choice & Quiz-Gated Map Skills
+
+    func rollExpeditionDice(forTeam teamIndex: Int? = nil) {
+        guard var eng = engine else { return }
+        pushUndoSnapshot()
+        let result = eng.rollMapDice(forTeam: teamIndex, catalog: catalog)
+        engine = eng
+        warmSprites()
+        applyMapRollPresentation(result: result, in: eng)
+        saveNow()
+    }
+
+    func chooseExpeditionBranch(teamIndex: Int, targetNodeID: Int) {
+        guard var eng = engine else { return }
+        pushUndoSnapshot()
+        let result = eng.chooseMapBranch(teamIndex: teamIndex, targetNodeID: targetNodeID, catalog: catalog)
+        engine = eng
+        warmSprites()
+        applyMapRollPresentation(result: result, in: eng)
+        saveNow()
+    }
+
+    func skipPendingMapSkill() {
+        guard var eng = engine else { return }
+        pushUndoSnapshot()
+        eng.dismissPendingMapSkill()
+        engine = eng
+        statusMessage = "已跳过本次地图特技，可继续掷骰或集结开战。"
+        saveNow()
+    }
+
+    private func applyMapRollPresentation(result: AutoChessDiceRollResult, in eng: AutoChessEngine) {
+        mapDiceDisplayFace = result.face
+        mapDiceTeamIndex = result.teamIndex
+        mapDiceRollAt = Date()
+        if result.pathNodeIDs.count >= 2 {
+            mapWalkTeamIndex = result.teamIndex
+            mapWalkNodePath = result.pathNodeIDs
+            mapWalkStartedAt = Date()
+        }
+        let bannerText: String
+        if !result.awaitingBranchChoices.isEmpty {
+            let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
+            bannerText = "🔀 \(tName)掷出 \(result.face.badge)，请在下方选择上路或下路支线！"
+        } else if let first = result.wonderHighlights.first {
+            bannerText = first
+        } else {
+            bannerText = eng.state.mapBoard?.lastRollSummary ?? "\(result.face.badge) → \(result.landedNode.title)"
+        }
+        statusMessage = bannerText
+
+        // If a special dice face or Waystone triggered a quiz-gated skill, pop the teacher picker right away!
+        if let pending = result.triggeredSkill {
+            onOpenMapSkillQuizDock?(pending.teamIndex, pending.skill)
         }
     }
 
@@ -1239,6 +1307,27 @@ final class AutoChessCoordinator: ObservableObject {
                     self.warmSprites()
                     let names = correctIDs.isEmpty ? "无人答对" : "\(correctIDs.map(self.heroName).joined(separator: "、")) 答对 (+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)分)"
                     self.announceEvents(events, fallback: "课堂答题结算：\(names)")
+                    self.saveNow()
+                }
+                self.clearQuizFields(closeHostDock: true)
+            case .mapSkill:
+                self.pushUndoSnapshot()
+                if var eng = self.engine {
+                    let total = correctIDs.count + wrongIDs.count
+                    let passed = !correctIDs.isEmpty && correctIDs.count * 2 >= max(1, total)
+                    let msg = eng.resolveMapSkillQuiz(
+                        passed: passed,
+                        correctStudentIDs: correctIDs,
+                        stars: stars,
+                        catalog: self.catalog
+                    )
+                    self.engine = eng
+                    self.warmSprites()
+                    for id in correctIDs {
+                        self.emitStarBurst(studentID: id, points: AutoChessAnswerKind.quiz(stars: stars).scoreValue)
+                    }
+                    self.statusMessage = msg
+                    self.showToast(msg, tint: passed ? .purple : .teal)
                     self.saveNow()
                 }
                 self.clearQuizFields(closeHostDock: true)

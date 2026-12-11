@@ -990,4 +990,79 @@ final class AutoChessTests: XCTestCase {
         engine.gmAdjustMinion(studentID: "s1", minionID: added.id, remove: true)
         XCTAssertTrue(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.isEmpty == true)
     }
+
+    // 20. Branching Expedition Map, Fork Choice, Precision-1 Double Wonder, Milestones & Synced Battle Buffs
+    func testBranchingExpeditionMapDiceForkMilestonesAndBattleSync() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 6, seed: 2026)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 4, teamCount: 2),
+            catalog: catalog
+        )
+
+        let board = try XCTUnwrap(engine.state.mapBoard)
+        XCTAssertEqual(board.stage, 1)
+        XCTAssertEqual(board.nodes.count, 12, "2-team regular stage has two 6-node branching diamonds.")
+        XCTAssertEqual(board.edges.count, 12)
+
+        // Red rolls precision-1 from Camp (which is a fork!) -> pauses awaiting branch choice.
+        let r1 = engine.rollMapDice(forTeam: 0, forcedFace: .precision1, catalog: catalog)
+        XCTAssertEqual(r1.awaitingBranchChoices.count, 2, "Rolling from a fork must prompt upper/lower branch choice.")
+        let upperID = r1.awaitingBranchChoices[0].id
+
+        // Picking upper branch walks 1 step onto the upper wonder with precision-1 double loot!
+        let r1Chosen = engine.chooseMapBranch(teamIndex: 0, targetNodeID: upperID, catalog: catalog)
+        XCTAssertTrue(r1Chosen.awaitingBranchChoices.isEmpty)
+        XCTAssertEqual(r1Chosen.landedNode.id, upperID)
+        XCTAssertTrue(r1Chosen.wonderHighlights.contains(where: { $0.contains("精搜双倍") }))
+
+        // Red rolls tailwind-4 -> reaches Rally Battle Gate first, earns Pioneer Camp bonus & Milestone #1 (totalSteps >= 4)!
+        let r2 = engine.rollMapDice(forTeam: 0, forcedFace: .tailwind4, catalog: catalog)
+        XCTAssertTrue(r2.landedNode.kind.isBattleGate)
+        XCTAssertTrue(r2.pioneerBonusAwarded, "First team at the gate wins the Pioneer Camp bonus.")
+        XCTAssertTrue(r2.milestoneClaimed, "Crossing 4 cumulative steps claims Distance Milestone #1.")
+        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.waitingAtGateStage, 1)
+        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.pendingOpeningMorale, true)
+
+        // Synchronized Battle Start consumes Red's opening morale boost right into Lane 0!
+        let battle = engine.beginBattle(catalog: catalog)
+        XCTAssertGreaterThan(battle.lanes[0].moraleBoostRemaining, 0)
+        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.pendingOpeningMorale, false)
+    }
+
+    // 21. Quiz-Gated Dice Skills (Self Buff + Rival Disruption) & Legacy Save Without mapBoard
+    func testDiceSkillQuizActivationAndLegacyStateCompatibility() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 6, seed: 77)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 4, teamCount: 2),
+            catalog: catalog
+        )
+
+        // Red rolls disruptSkill -> chooses branch -> queues a pending map disruption skill!
+        let forkRoll = engine.rollMapDice(forTeam: 0, forcedFace: .disruptSkill, catalog: catalog)
+        let afterFork = engine.chooseMapBranch(teamIndex: 0, targetNodeID: forkRoll.awaitingBranchChoices[0].id, catalog: catalog)
+        let pending = try XCTUnwrap(afterFork.triggeredSkill)
+        XCTAssertTrue(pending.skill.isDisruption)
+
+        // Resolve quiz as PASSED -> fires disruption against Blue and records quiz points for Red!
+        let beforeRed = engine.state.heroes.first(where: { $0.id == "s1" })?.personalScore ?? 0
+        let msg = engine.resolveMapSkillQuiz(passed: true, correctStudentIDs: ["s1"], stars: 2, catalog: catalog)
+        XCTAssertFalse(msg.isEmpty)
+        XCTAssertNil(engine.state.mapBoard?.pendingSkill)
+        XCTAssertGreaterThan(engine.state.heroes.first(where: { $0.id == "s1" })?.personalScore ?? 0, beforeRed)
+
+        // Legacy AutoChessState JSON without `mapBoard` decodes cleanly and auto-bootstraps via ensureMapBoard().
+        let data = try JSONEncoder().encode(engine.state)
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        obj.removeValue(forKey: "mapBoard")
+        let legacyData = try JSONSerialization.data(withJSONObject: obj)
+        let decoded = try JSONDecoder().decode(AutoChessState.self, from: legacyData)
+        XCTAssertNil(decoded.mapBoard)
+        var restored = AutoChessEngine(state: decoded)
+        restored.ensureMapBoard()
+        XCTAssertNotNil(restored.state.mapBoard)
+    }
 }

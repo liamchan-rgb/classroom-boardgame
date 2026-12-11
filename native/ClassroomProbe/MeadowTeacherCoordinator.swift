@@ -1085,6 +1085,12 @@ final class MeadowTeacherCoordinator:ObservableObject {
                 self.openAutoChessQuizDock(context: .bossShield(laneIndex: laneIndex), autoDraw: false)
             }
         }
+        autoChess.onOpenMapSkillQuizDock={[weak self] teamIndex, skill in
+            guard let self else { return }
+            if self.autoChess.activeBankQuestion == nil && !self.autoChess.quizOralMode {
+                self.openAutoChessQuizDock(context: .mapSkill(teamIndex: teamIndex, skill: skill), autoDraw: false)
+            }
+        }
     }
     private func publishMirrorFrame(){
         guard renderer?.classroomMirrorEnabled==true,let frame=renderer?.classroomCaptureFrame() else{return}
@@ -1483,6 +1489,9 @@ extension MeadowTeacherCoordinator {
                 return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
             }
             return flash ? "全班 · 闪卡练习" : "全班 · 课堂加星题"
+        case .mapSkill(let teamIdx, let skill):
+            let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIdx) : "全班"
+            return "\(tName) · \(skill.title)（答对发动）"
         case nil:
             return "破盾验收题"
         }
@@ -1516,6 +1525,10 @@ extension MeadowTeacherCoordinator {
                 return [target] + ordered.filter { $0.id != singleID }
             }
             return ordered
+        case .mapSkill(let teamIdx, _):
+            guard state.config.mode.isTeamMode else { return ordered }
+            let filtered = ordered.filter { $0.teamIndex == teamIdx }
+            return filtered.isEmpty ? ordered : filtered
         }
     }
 

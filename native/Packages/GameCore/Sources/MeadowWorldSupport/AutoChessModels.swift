@@ -1208,6 +1208,393 @@ public struct AutoChessQuizOutcome: Equatable {
     }
 }
 
+// MARK: - Branching World Expedition Map, Dice & Quiz-Gated Map Skills
+
+/// Diverse map node categories leveraging all Meadow & Sky Island landmark assets.
+public enum AutoChessMapNodeKind: String, Codable, CaseIterable, Equatable {
+    case camp
+    case treasure       // 秘宝藏箱: 稀有装备/锻造 + 积分
+    case forge          // 奇巧工坊: 全队锻造 +1 & 下战奇趣盲盒提前送
+    case caravan        // 神秘商队: 全队智能引力空降跟班
+    case shrine         // 祈愿神龛: 全队 +1⚡ 破盾充能 & 虚拟羁绊 +3
+    case pavilion       // 观星奇亭: 随机团队祝福或全队 +3 积分
+    case waystone       // 星界界石: 触发答题技能（捷径/扰敌）
+    case battleGate     // 本幕同步集结战门
+    case showdownGate   // 中场团队混战祭坛
+    case finalBoss      // 终极古龙圣殿
+
+    public var isBattleGate: Bool {
+        switch self {
+        case .battleGate, .showdownGate, .finalBoss: return true
+        default: return false
+        }
+    }
+
+    public var isWonder: Bool {
+        switch self {
+        case .treasure, .forge, .caravan, .shrine, .pavilion, .waystone: return true
+        default: return false
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .camp: return "⛺"
+        case .treasure: return "🎁"
+        case .forge: return "⚒️"
+        case .caravan: return "🚐"
+        case .shrine: return "⛩️"
+        case .pavilion: return "🔭"
+        case .waystone: return "🗿"
+        case .battleGate: return "⚔️"
+        case .showdownGate: return "🏟️"
+        case .finalBoss: return "👑"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .camp: return "出发大营"
+        case .treasure: return "秘宝藏箱"
+        case .forge: return "奇巧工坊"
+        case .caravan: return "神秘商队"
+        case .shrine: return "祈愿神龛"
+        case .pavilion: return "观星奇亭"
+        case .waystone: return "星界界石"
+        case .battleGate: return "集结战门"
+        case .showdownGate: return "竞技祭坛"
+        case .finalBoss: return "终极圣殿"
+        }
+    }
+
+    public var rewardHint: String {
+        switch self {
+        case .camp: return "整军待发"
+        case .treasure: return "开装备 +2⭐积分"
+        case .forge: return "全队锻造 +1 · 盲盒加速"
+        case .caravan: return "全员空降跟班"
+        case .shrine: return "全队 +1⚡ · 羁绊充能 +3"
+        case .pavilion: return "随机祝福或 +3⭐积分"
+        case .waystone: return "答题发动捷径/扰敌技"
+        case .battleGate: return "同步开战 · 率先到达奖+2分+1⚡"
+        case .showdownGate: return "中场团队混战"
+        case .finalBoss: return "终极古龙决战"
+        }
+    }
+
+    public func landmarkAsset(theme: MeadowMapTheme, variant: Int = 0) -> (asset: String, width: Double) {
+        switch (theme, self) {
+        case (.meadow, .camp): return ("CampTent", 104)
+        case (.meadow, .treasure): return ("NodeRewardCache", 74)
+        case (.meadow, .forge): return ("NodeRewardCottage", 84)
+        case (.meadow, .caravan): return ("NodeRewardWagon", 84)
+        case (.meadow, .shrine): return ("NodeShrine", 76)
+        case (.meadow, .pavilion): return ("NodePavilion", 82)
+        case (.meadow, .waystone): return ("NodeWaystone", 62)
+        case (.meadow, .battleGate):
+            return variant % 2 == 0 ? ("NodeCombatOutpost", 92) : ("NodeCombatTower", 92)
+        case (.meadow, .showdownGate): return ("NodeBossAltar", 104)
+        case (.meadow, .finalBoss): return ("NodeBossSanctum", 108)
+
+        case (.skyIsland, .camp): return ("SkyCampDock", 112)
+        case (.skyIsland, .treasure): return ("SkyRewardCache", 78)
+        case (.skyIsland, .forge): return ("SkyStonePlaza", 84)
+        case (.skyIsland, .caravan): return ("SkyRewardGreenhouse", 88)
+        case (.skyIsland, .shrine): return ("SkyEmptyGazebo", 82)
+        case (.skyIsland, .pavilion): return ("SkyEmptyGazebo", 82)
+        case (.skyIsland, .waystone): return ("SkyEmptyWaystone", 66)
+        case (.skyIsland, .battleGate):
+            return variant % 2 == 0 ? ("SkyCombatBastion", 100) : ("SkyCombatTower", 64)
+        case (.skyIsland, .showdownGate): return ("SkyBossAltar", 112)
+        case (.skyIsland, .finalBoss): return ("SkyBossSanctum", 120)
+        }
+    }
+}
+
+public struct AutoChessMapNode: Codable, Equatable, Identifiable {
+    public var id: Int
+    public var lane: Int
+    public var stage: Int
+    /// 0 = start camp, 1 = first branch node, 2 = second branch node, 3 = rally battle gate.
+    public var depth: Int
+    /// 0 = main/upper branch, 1 = lower branch.
+    public var branch: Int
+    public var kind: AutoChessMapNodeKind
+    public var title: String
+    public var x: Double
+    public var y: Double
+    public var nextIDs: [Int]
+
+    public init(
+        id: Int,
+        lane: Int,
+        stage: Int,
+        depth: Int,
+        branch: Int,
+        kind: AutoChessMapNodeKind,
+        title: String,
+        x: Double,
+        y: Double,
+        nextIDs: [Int]
+    ) {
+        self.id = id
+        self.lane = lane
+        self.stage = stage
+        self.depth = depth
+        self.branch = branch
+        self.kind = kind
+        self.title = title
+        self.x = x
+        self.y = y
+        self.nextIDs = nextIDs
+    }
+}
+
+public struct AutoChessMapEdge: Codable, Equatable, Identifiable {
+    public var id: String { "\(fromID)->\(toID)" }
+    public var fromID: Int
+    public var toID: Int
+    public var lane: Int
+
+    public init(fromID: Int, toID: Int, lane: Int) {
+        self.fromID = fromID
+        self.toID = toID
+        self.lane = lane
+    }
+}
+
+/// Six-face expedition die creating automatic fast-distance vs slow-detail trade-off with zero analysis paralysis.
+public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
+    case precision1    // 1 步 + 奇遇双倍精搜
+    case steady2       // 2 步 稳进
+    case stride3       // 3 步 疾行冲里程碑
+    case tailwind4     // 4 步 顺风大步冲里程碑
+    case buffSkill     // 2 步 + 答题触发自强技
+    case disruptSkill  // 2 步 + 答题触发扰敌技（不分组转为自强技）
+
+    public var baseSteps: Int {
+        switch self {
+        case .precision1: return 1
+        case .steady2, .buffSkill, .disruptSkill: return 2
+        case .stride3: return 3
+        case .tailwind4: return 4
+        }
+    }
+
+    public var badge: String {
+        switch self {
+        case .precision1: return "🎲 1·精搜"
+        case .steady2: return "🎲 2·稳进"
+        case .stride3: return "🎲 3·疾行"
+        case .tailwind4: return "🎲 4·顺风"
+        case .buffSkill: return "✨ 2·自强技"
+        case .disruptSkill: return "🧨 2·扰敌技"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .precision1: return "走 1 格 · 落点奇遇双倍收获！"
+        case .steady2: return "走 2 格 · 稳步收集沿途奇遇"
+        case .stride3: return "走 3 格 · 加速冲刺里程碑大奖"
+        case .tailwind4: return "走 4 格 · 疾风冲刺直逼战门与里程碑！"
+        case .buffSkill: return "走 2 格 · 答对 1 题立即发动自强特技！"
+        case .disruptSkill: return "走 2 格 · 答对 1 题向领先对手发动扰敌技！"
+        }
+    }
+}
+
+/// Quiz-gated special skills triggered by special dice faces or Waystone nodes.
+public enum AutoChessDiceSkillKind: String, Codable, CaseIterable, Equatable {
+    case rushHorn       // 自强：额外 +2 里程步 & 下战开局狂暴 5s
+    case doubleHarvest  // 自强：全队 +1⚡ 破盾充能 & 随机空降 2 只跟班
+    case aegisBlessing  // 自强：全队武器/防具锻造 +1 & 获银色圣盾祝福
+    case frostSnare     // 扰敌：领先对手下次骰点 -1 & 下战开局冰冻 5.5s
+    case ambushDrop     // 扰敌：下战开局往领先对手阵地空降捣蛋小怪（+10%杂兵血量）
+    case synergySiphon  // 扰敌：吸取对手 2 点羁绊充能给自己 & 全队 +1⭐ 积分
+
+    public var isDisruption: Bool {
+        switch self {
+        case .frostSnare, .ambushDrop, .synergySiphon: return true
+        default: return false
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .rushHorn: return "🌟 顺风冲锋号"
+        case .doubleHarvest: return "🔮 秘境双倍收获"
+        case .aegisBlessing: return "🛡️ 圣光护体阵"
+        case .frostSnare: return "🧊 霜冻路障"
+        case .ambushDrop: return "🌀 怪潮伏击空投"
+        case .synergySiphon: return "🧲 奇趣顺手牵羊"
+        }
+    }
+
+    public var effectSummary: String {
+        switch self {
+        case .rushHorn: return "额外前进 +2 里程步，且下战开局全军狂暴 5 秒"
+        case .doubleHarvest: return "全队 +1⚡ 破盾充能，并立即空降 2 只跟班"
+        case .aegisBlessing: return "全队武器锻造 +1，并激活银色圣盾护体祝福"
+        case .frostSnare: return "领先对手下次掷骰 -1 步，且下战开局冰冻 5.5 秒"
+        case .ambushDrop: return "下战开局直接向对手阵地空降捣蛋怪群 (+10%HP)"
+        case .synergySiphon: return "从领先对手偷取 2 点羁绊充能，且己方全员 +1⭐"
+        }
+    }
+
+    public static let selfBuffs: [AutoChessDiceSkillKind] = [.rushHorn, .doubleHarvest, .aegisBlessing]
+    public static let disruptions: [AutoChessDiceSkillKind] = [.frostSnare, .ambushDrop, .synergySiphon]
+}
+
+public struct AutoChessPendingMapSkill: Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var teamIndex: Int
+    public var skill: AutoChessDiceSkillKind
+    public var sourceTitle: String
+
+    public init(id: UUID = UUID(), teamIndex: Int, skill: AutoChessDiceSkillKind, sourceTitle: String) {
+        self.id = id
+        self.teamIndex = teamIndex
+        self.skill = skill
+        self.sourceTitle = sourceTitle
+    }
+}
+
+public struct AutoChessTeamMapProgress: Codable, Equatable {
+    public var teamIndex: Int
+    public var currentNodeID: Int
+    public var visitedNodeIDs: [Int]
+    public var totalSteps: Int
+    public var nextMilestoneSteps: Int
+    public var milestonesClaimed: Int
+    public var waitingAtGateStage: Int?
+    public var pendingBranchChoices: [Int]
+    public var remainingStepsAfterFork: Int
+    public var pendingPrecisionDouble: Bool
+    public var pendingSkillOnArrival: AutoChessDiceSkillKind?
+    public var pendingDiceSlow: Bool
+    public var pendingOpeningFreeze: Bool
+    public var pendingOpeningMorale: Bool
+    public var pendingOpeningBonusMob: Bool
+    public var pendingFreeGadget: Bool
+
+    public init(
+        teamIndex: Int,
+        currentNodeID: Int,
+        visitedNodeIDs: [Int] = [],
+        totalSteps: Int = 0,
+        nextMilestoneSteps: Int = 4,
+        milestonesClaimed: Int = 0,
+        waitingAtGateStage: Int? = nil,
+        pendingBranchChoices: [Int] = [],
+        remainingStepsAfterFork: Int = 0,
+        pendingPrecisionDouble: Bool = false,
+        pendingSkillOnArrival: AutoChessDiceSkillKind? = nil,
+        pendingDiceSlow: Bool = false,
+        pendingOpeningFreeze: Bool = false,
+        pendingOpeningMorale: Bool = false,
+        pendingOpeningBonusMob: Bool = false,
+        pendingFreeGadget: Bool = false
+    ) {
+        self.teamIndex = teamIndex
+        self.currentNodeID = currentNodeID
+        self.visitedNodeIDs = visitedNodeIDs
+        self.totalSteps = totalSteps
+        self.nextMilestoneSteps = nextMilestoneSteps
+        self.milestonesClaimed = milestonesClaimed
+        self.waitingAtGateStage = waitingAtGateStage
+        self.pendingBranchChoices = pendingBranchChoices
+        self.remainingStepsAfterFork = remainingStepsAfterFork
+        self.pendingPrecisionDouble = pendingPrecisionDouble
+        self.pendingSkillOnArrival = pendingSkillOnArrival
+        self.pendingDiceSlow = pendingDiceSlow
+        self.pendingOpeningFreeze = pendingOpeningFreeze
+        self.pendingOpeningMorale = pendingOpeningMorale
+        self.pendingOpeningBonusMob = pendingOpeningBonusMob
+        self.pendingFreeGadget = pendingFreeGadget
+    }
+}
+
+public struct AutoChessMapBoard: Codable, Equatable {
+    public var stage: Int
+    public var seed: UInt64
+    public var nodes: [AutoChessMapNode]
+    public var edges: [AutoChessMapEdge]
+    public var teamProgress: [Int: AutoChessTeamMapProgress]
+    public var activeTurnTeamIndex: Int
+    public var firstArrivalGateAwardedStage: Int
+    public var lastDiceFace: AutoChessDiceFace?
+    public var lastRollTeamIndex: Int?
+    public var lastRollSummary: String?
+    public var pendingSkill: AutoChessPendingMapSkill?
+
+    public init(
+        stage: Int,
+        seed: UInt64,
+        nodes: [AutoChessMapNode],
+        edges: [AutoChessMapEdge],
+        teamProgress: [Int: AutoChessTeamMapProgress],
+        activeTurnTeamIndex: Int = 0,
+        firstArrivalGateAwardedStage: Int = 0,
+        lastDiceFace: AutoChessDiceFace? = nil,
+        lastRollTeamIndex: Int? = nil,
+        lastRollSummary: String? = nil,
+        pendingSkill: AutoChessPendingMapSkill? = nil
+    ) {
+        self.stage = stage
+        self.seed = seed
+        self.nodes = nodes
+        self.edges = edges
+        self.teamProgress = teamProgress
+        self.activeTurnTeamIndex = activeTurnTeamIndex
+        self.firstArrivalGateAwardedStage = firstArrivalGateAwardedStage
+        self.lastDiceFace = lastDiceFace
+        self.lastRollTeamIndex = lastRollTeamIndex
+        self.lastRollSummary = lastRollSummary
+        self.pendingSkill = pendingSkill
+    }
+}
+
+public struct AutoChessDiceRollResult: Equatable {
+    public var teamIndex: Int
+    public var face: AutoChessDiceFace
+    public var effectiveSteps: Int
+    public var pathNodeIDs: [Int]
+    public var landedNode: AutoChessMapNode
+    public var awaitingBranchChoices: [AutoChessMapNode]
+    public var wonderHighlights: [String]
+    public var milestoneClaimed: Bool
+    public var pioneerBonusAwarded: Bool
+    public var triggeredSkill: AutoChessPendingMapSkill?
+    public var allTeamsAtGate: Bool
+
+    public init(
+        teamIndex: Int,
+        face: AutoChessDiceFace,
+        effectiveSteps: Int,
+        pathNodeIDs: [Int],
+        landedNode: AutoChessMapNode,
+        awaitingBranchChoices: [AutoChessMapNode] = [],
+        wonderHighlights: [String] = [],
+        milestoneClaimed: Bool = false,
+        pioneerBonusAwarded: Bool = false,
+        triggeredSkill: AutoChessPendingMapSkill? = nil,
+        allTeamsAtGate: Bool = false
+    ) {
+        self.teamIndex = teamIndex
+        self.face = face
+        self.effectiveSteps = effectiveSteps
+        self.pathNodeIDs = pathNodeIDs
+        self.landedNode = landedNode
+        self.awaitingBranchChoices = awaitingBranchChoices
+        self.wonderHighlights = wonderHighlights
+        self.milestoneClaimed = milestoneClaimed
+        self.pioneerBonusAwarded = pioneerBonusAwarded
+        self.triggeredSkill = triggeredSkill
+        self.allTeamsAtGate = allTeamsAtGate
+    }
+}
+
 // MARK: - Top-Level Persistent State
 
 /// Root Auto-Chess state, stored completely separate from `MeadowCampaignSave`.
@@ -1231,6 +1618,8 @@ public struct AutoChessState: Codable, Equatable, Identifiable {
     public var activeBattle: AutoChessBattleState?
     public var totalAnswersRecorded: Int
     public var rngState: UInt64
+    /// Optional branching expedition map board (nil in legacy saves -> auto-bootstrapped cleanly).
+    public var mapBoard: AutoChessMapBoard?
 
     public init(
         formatVersion: Int = AutoChessState.currentFormatVersion,
@@ -1249,7 +1638,8 @@ public struct AutoChessState: Codable, Equatable, Identifiable {
         pendingPrepQueue: [AutoChessPrepEvent] = [],
         activeBattle: AutoChessBattleState? = nil,
         totalAnswersRecorded: Int = 0,
-        rngState: UInt64 = 1
+        rngState: UInt64 = 1,
+        mapBoard: AutoChessMapBoard? = nil
     ) {
         self.formatVersion = formatVersion
         self.id = id
@@ -1268,5 +1658,6 @@ public struct AutoChessState: Codable, Equatable, Identifiable {
         self.activeBattle = activeBattle
         self.totalAnswersRecorded = totalAnswersRecorded
         self.rngState = rngState == 0 ? 1 : rngState
+        self.mapBoard = mapBoard
     }
 }
