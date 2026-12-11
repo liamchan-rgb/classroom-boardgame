@@ -502,22 +502,29 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
     // MARK: - Normalized Lane Coordinate Projection (Shared with Stage Row Cues)
 
-    static func dividerX(index: Int, laneCount: Int) -> CGFloat {
+    /// One-point perspective divider X coordinate anchored on the walkable ground plane (`y = 332...616`).
+    /// For 2-team mode, the seam runs straight down the camera centerline (`x = 640`) while widening toward the foreground.
+    /// For 3-team mode, the left & right seams diverge gracefully outward toward the camera from the vanishing horizon `(640, 145)`.
+    nonisolated static func dividerX(index: Int, laneCount: Int, atY y: CGFloat = 446) -> CGFloat {
         if laneCount <= 2 { return 640 }
-        return index == 0 ? 426 : 854
+        let t = min(1.1, max(-0.2, (y - 332.0) / (616.0 - 332.0)))
+        if index == 0 {
+            return 456.0 + (408.0 - 456.0) * t
+        }
+        return 824.0 + (872.0 - 824.0) * t
     }
 
     static func laneSpan(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (rearX: CGFloat, enemyEdgeX: CGFloat, facing: CGFloat) {
         if kind == .standardWave && laneCount == 2 {
-            // Left-Right Symmetric Mirror with generous margin around the 34pt rune-stone midline at x = 640
-            return laneIndex == 0 ? (64, 570, 1) : (1216, 710, -1)
+            // Left-Right Symmetric Mirror flanking the perspective stone boundary seam at x = 640
+            return laneIndex == 0 ? (66, 566, 1) : (1214, 714, -1)
         }
         if kind == .standardWave && laneCount >= 3 {
-            // 3 Side-by-Side Columns with clean margin around the 22pt rune-stone borders at x = 426 & x = 854
+            // 3 Side-by-Side Columns respecting the subtly angled perspective seams (~436 / ~844 at mid-ground y = 446)
             switch laneIndex {
-            case 0: return (38, 376, 1)
-            case 1: return (464, 800, 1)
-            default: return (890, 1236, 1)
+            case 0: return (40, 384, 1)
+            case 1: return (474, 804, 1)
+            default: return (896, 1236, 1)
             }
         }
         return (115, 1045, 1)
@@ -845,14 +852,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
     private func clampMobX(_ x: CGFloat, laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> CGFloat {
         if kind == .standardWave && laneCount == 2 {
-            // Keep full monster silhouettes cleanly clear of the central stone divider pillar at x = 640.
-            return laneIndex == 0 ? min(566, max(108, x)) : min(1172, max(714, x))
+            return laneIndex == 0 ? min(562, max(108, x)) : min(1172, max(718, x))
         }
         if kind == .standardWave && laneCount >= 3 {
             switch laneIndex {
-            case 0: return min(366, max(72, x))
-            case 1: return min(792, max(492, x))
-            default: return min(1224, max(918, x))
+            case 0: return min(374, max(72, x))
+            case 1: return min(796, max(496, x))
+            default: return min(1224, max(922, x))
             }
         }
         return min(1148, max(175, x))

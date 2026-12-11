@@ -271,9 +271,10 @@ final class TeacherHostController: UIViewController {
         case .select1,.select2,.select3,.select4,.select5,.select6,.select7:
             // Number keys follow the seat numbers set by long-pressing in the grant picker.
             guard let seat=action.seat,let id=game.player(forSeat:seat) else{return}
-            if game.bookTabActive {
+            if game.autoChess.active || game.bookTabActive {
                 game.grantRecipientsCustomized=true
                 if game.grantDraft.recipients.contains(id){game.grantDraft.recipients.remove(id)}else{game.grantDraft.recipients.insert(id)}
+                game.revision += 1
             } else {game.select(id)}
         case .award:game.grantKey(.coins)
         case .grantMovement:game.grantKey(.movement)

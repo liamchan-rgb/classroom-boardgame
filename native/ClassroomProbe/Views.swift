@@ -101,7 +101,18 @@ private struct TeacherBookConsole:View {
                         .overlay(alignment:.top){if game.autoChess.active {AutoChessBookTopBar(autoChess:game.autoChess,interactive:true)}}
                         // The teacher's preview shows the same countdown / scoreboard as the TV.
                         .overlay{ClassroomTVOverlays(timer:game.classTimer,overlays:game.overlays,game:game,teacherPreview:true)}
-                        .overlay{if game.autoChess.active,let q=game.autoChess.miniGameQuestion,game.miniGame != nil{AutoChessQuizTVCard(question:q,stars:q.level,showAnswer:game.autoChess.miniGameShowAnswer).allowsHitTesting(false)}}
+                        .overlay{if game.autoChess.active && game.miniGame != nil {AutoChessMiniGameLinkRibbon(autoChess:game.autoChess).allowsHitTesting(false)}}
+                        .overlay{
+                            if game.autoChess.active,let q=game.autoChess.activeBankQuestion,game.autoChess.quizContext != nil {
+                                AutoChessQuizTVCard(
+                                    question:q,
+                                    stars:game.autoChess.quizStars,
+                                    showAnswer:game.autoChess.quizShowAnswer,
+                                    headerTitle:game.autoChessQuizHeaderTitle,
+                                    startedAt:game.autoChess.quizStartedAt
+                                ).allowsHitTesting(false)
+                            }
+                        }
                         .overlay{if game.autoChess.active {AutoChessWheelPublicOverlay(autoChess:game.autoChess).allowsHitTesting(false)}}
                         .overlay{MiniGameTapLayer(game:game)}
                         .overlay{QuizCardDragLayer(game:game)}
@@ -113,11 +124,23 @@ private struct TeacherBookConsole:View {
                         if game.autoChess.wheelOpen {
                             AutoChessWheelTeacherPanel(autoChess:game.autoChess).zIndex(2)
                         }else if game.miniGame == nil {
-                            AutoChessBookTeacherBar(
-                                autoChess:game.autoChess,
-                                onEnterBattle:{game.autoChess.enterBattle();showGame()},
-                                onOpenWheel:{game.autoChess.openWheel()}
-                            ).zIndex(1)
+                            HStack(spacing:8){
+                                TeacherBookGrantBar(game:game,draft:game.grantDraft,prepare:{KeyHostingController<EmptyView>.endEditing()})
+                                HStack(spacing:6){
+                                    Button{game.autoChess.classRead()}label:{Label("齐读+1",systemImage:"megaphone.fill")}
+                                        .buttonStyle(GlassIconButtonStyle(tint:GameTheme.primary))
+                                    Button{game.autoChess.openWheel()}label:{Label("转盘",systemImage:"chart.pie.fill")}
+                                        .buttonStyle(GlassIconButtonStyle(tint:.orange))
+                                    Button{game.autoChess.enterBattle();showGame()}label:{
+                                        let pending = game.autoChess.engine?.state.pendingPrepQueue.count ?? 0
+                                        Label(pending > 0 ? "进战场 (\(pending))" : "进战场",systemImage:"flame.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint:.red,prominent:true))
+                                }
+                                .padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
+                            }.zIndex(1)
+                        }else{
+                            TeacherBookGrantBar(game:game,draft:game.grantDraft,prepare:{KeyHostingController<EmptyView>.endEditing()}).zIndex(1)
                         }
                     }else{
                         // Right under the page, next to the players' cards the boxes are dragged onto (drawn over the page while dragging).

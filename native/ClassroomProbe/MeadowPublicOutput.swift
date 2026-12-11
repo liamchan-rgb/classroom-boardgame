@@ -50,9 +50,24 @@ struct PublicSurface:View {
         // Arena is visible on the external TV instead of being covered by the mini-game backdrop.
         .overlay{if let mini=game.miniGame {MiniGameStage(model:mini).allowsHitTesting(false)}}
         .overlay{
-            if game.autoChess.active,let q=game.autoChess.miniGameQuestion,game.miniGame != nil {
-                AutoChessQuizTVCard(question:q,stars:q.level,showAnswer:game.autoChess.miniGameShowAnswer)
+            if game.autoChess.active && game.miniGame != nil {
+                AutoChessMiniGameLinkRibbon(autoChess:game.autoChess)
                     .allowsHitTesting(false)
+            }
+        }
+        .overlay{
+            if game.autoChess.active,
+               (game.surface == .book || game.miniGame != nil),
+               let q=game.autoChess.activeBankQuestion,
+               game.autoChess.quizContext != nil {
+                AutoChessQuizTVCard(
+                    question:q,
+                    stars:game.autoChess.quizStars,
+                    showAnswer:game.autoChess.quizShowAnswer,
+                    headerTitle:game.autoChessQuizHeaderTitle,
+                    startedAt:game.autoChess.quizStartedAt
+                )
+                .allowsHitTesting(false)
             }
         }
         .overlay{if game.autoChess.active {AutoChessWheelPublicOverlay(autoChess:game.autoChess).allowsHitTesting(false)}}

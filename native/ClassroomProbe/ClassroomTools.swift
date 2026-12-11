@@ -96,9 +96,10 @@ struct ClassroomTVOverlays:View {
             ZStack(alignment:.top){
                 if showMiniGame,let mini=game.miniGame {MiniGameStage(model:mini).frame(width:g.size.width,height:g.size.height)}
                 if overlays.scoreboard {
+                    let boardState = game.autoChess.active ? game.autoChess.makeMiniGameBridgeState() : game.campaign?.engine.state
                     Group{
-                        if overlays.teamScores {ClassroomTeamScoreboard(state:game.campaign?.engine.state,unit:unit)}
-                        else {ClassroomScoreboard(players:game.campaign?.engine.state.players ?? [],state:game.campaign?.engine.state,unit:unit)}
+                        if overlays.teamScores {ClassroomTeamScoreboard(state:boardState,unit:unit)}
+                        else {ClassroomScoreboard(players:boardState?.players ?? [],state:boardState,unit:unit)}
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
                 if game.quiz != nil {QuizOverlayHost(game:game,teacherPreview:teacherPreview,timerTopCenter:timer.visible && game.miniGame == nil)}
@@ -502,9 +503,16 @@ enum ClassroomGrantKind:Equatable {case coins,movement
 struct ClassroomGrantCapture:Equatable {var kind:ClassroomGrantKind;var digits:String}
 
 extension MeadowTeacherCoordinator {
+    var activeGrantPlayerIDs:[String] {
+        if autoChess.active { return autoChess.engine?.state.heroes.map(\.id) ?? [] }
+        return campaign?.engine.state.players.map(\.id) ?? []
+    }
+    func activeGrantDisplayName(for id:String)->String {
+        if autoChess.active { return autoChess.engine?.state.heroes.first(where:{$0.id==id})?.name ?? id }
+        return campaign?.engine.state.units[id]?.shortName ?? id
+    }
     var grantTargets:[String] {
-        guard let c=campaign else{return []}
-        return c.engine.state.players.map(\.id).filter{grantDraft.recipients.contains($0)}
+        activeGrantPlayerIDs.filter{grantDraft.recipients.contains($0)}
     }
     /// The grant key was pressed.
     func grantKey(_ kind:ClassroomGrantKind) {
@@ -512,11 +520,18 @@ extension MeadowTeacherCoordinator {
         if let last=lastGrantKey,last.kind==kind,now.timeIntervalSince(last.at)<0.45 {
             // Double press: the amounts from the book bar's fields.
             lastGrantKey=nil;grantCapture=nil
-            let amount=BookGrantDraft.amount(kind == .coins ? grantDraft.coins:grantDraft.steps)
+            let fieldText:String
+            if autoChess.active {
+                fieldText = (kind == .coins) ? grantDraft.score : grantDraft.steps
+            } else {
+                fieldText = (kind == .coins) ? grantDraft.coins : grantDraft.steps
+            }
+            let amount=BookGrantDraft.amount(fieldText)
             grantNow(kind,amount:amount);return
         }
         lastGrantKey=(kind,now);grantCapture=ClassroomGrantCapture(kind:kind,digits:"")
-        message="输入\(kind.title)数量后按回车发放（Esc取消）"
+        let label = autoChess.active ? (kind == .coins ? "积分/XP" : "大招电池") : kind.title
+        message="输入\(label)数量后按回车发放（Esc取消）"
     }
     func grantCaptureDigit(_ d:Character) {guard var c=grantCapture,c.digits.count<5 else{return};c.digits.append(d);grantCapture=c}
     func grantCaptureBackspace() {guard var c=grantCapture else{return};if !c.digits.isEmpty{c.digits.removeLast()};grantCapture=c}
@@ -529,21 +544,30 @@ extension MeadowTeacherCoordinator {
     private func grantNow(_ kind:ClassroomGrantKind,amount:Int) {
         let ids=grantTargets
         guard amount>0 else{message="数量为0，未发放。";return}
-        guard !ids.isEmpty else{message="请先选择发放对象。";return}
+        guard !ids.isEmpty else{message="请先选择发放对象（可按 1–7 勾选或点人数圆点）。";return}
+        if autoChess.active {
+            autoChess.grantManual(studentIDs:ids,score:kind == .coins ? amount:0,batteries:kind == .movement ? amount:0)
+            message = autoChess.statusMessage
+            revision += 1
+            return
+        }
         grantBookPlayers(ids,movement:kind == .movement ? amount:0,coins:kind == .coins ? amount:0)
     }
 
     // Seat numbers: which number key (1–7) means which player; changed by long-pressing a player in the grant picker.
-    private var seatKey:String {"classroom.seats."+(campaign?.engine.state.gameID ?? "none")}
+    private var seatKey:String {
+        if autoChess.active { return "classroom.seats.ac." + (autoChess.engine?.state.id.uuidString ?? "none") }
+        return "classroom.seats."+(campaign?.engine.state.gameID ?? "none")
+    }
     func seatNumber(_ id:String)->Int {
-        let ids=campaign?.engine.state.players.map(\.id) ?? []
+        let ids=activeGrantPlayerIDs
         let saved=(UserDefaults.standard.dictionary(forKey:seatKey) as? [String:Int]) ?? [:]
         return saved[id] ?? ((ids.firstIndex(of:id) ?? 0)+1)
     }
-    func player(forSeat n:Int)->String? {campaign?.engine.state.players.map(\.id).first{seatNumber($0)==n}}
+    func player(forSeat n:Int)->String? {activeGrantPlayerIDs.first{seatNumber($0)==n}}
     /// The students in seat-number order (as the number keys pick them).
     var seatOrderedPlayers:[GameUnit] {
-        let list=campaign?.engine.state.players ?? []
+        let list = autoChess.active ? (autoChess.makeMiniGameBridgeState()?.players ?? []) : (campaign?.engine.state.players ?? [])
         return list.sorted{a,b in let x=seatNumber(a.id),y=seatNumber(b.id);return x==y ? a.id<b.id:x<y}
     }
     /// The player cards (book page, game corner) in seat-number order, so renumbering moves the cards too.
@@ -553,13 +577,13 @@ extension MeadowTeacherCoordinator {
     }
     /// Give `id` number `n`; whoever had `n` takes `id`'s old number.
     func setSeatNumber(_ id:String,_ n:Int) {
-        let ids=campaign?.engine.state.players.map(\.id) ?? []
+        let ids=activeGrantPlayerIDs
         var all=Dictionary(uniqueKeysWithValues:ids.map{($0,seatNumber($0))})
         let old=all[id] ?? n
         if let other=all.first(where:{$0.value==n && $0.key != id})?.key {all[other]=old}
         all[id]=n
         UserDefaults.standard.set(all,forKey:seatKey);revision += 1
-        message="已把编号 \(n) 给 \(campaign?.engine.state.units[id]?.shortName ?? id)。"
+        message="已把编号 \(n) 给 \(activeGrantDisplayName(for:id))。"
     }
 }
 
@@ -568,9 +592,11 @@ struct ClassroomGrantCaptureBanner:View {
     @ObservedObject var game:MeadowTeacherCoordinator
     var body:some View {
         if let c=game.grantCapture {
+            let icon = game.autoChess.active ? (c.kind == .coins ? "star.fill" : "bolt.fill") : c.kind.icon
+            let title = game.autoChess.active ? (c.kind == .coins ? "积分/XP" : "大招电池") : c.kind.title
             HStack(spacing:10){
-                Image(systemName:c.kind.icon).font(.title2.bold()).foregroundStyle(GameTheme.accent)
-                Text("发\(c.kind.title)").font(.headline)
+                Image(systemName:icon).font(.title2.bold()).foregroundStyle(GameTheme.accent)
+                Text("发\(title)").font(.headline)
                 Text(c.digits.isEmpty ? "输入数字":c.digits).font(.system(size:28,weight:.heavy,design:.rounded)).monospacedDigit()
                     .foregroundStyle(c.digits.isEmpty ? GameTheme.muted:GameTheme.ink).frame(minWidth:80)
                 Text("→ \(game.grantTargets.count)人 · 回车发放 · Esc取消").font(.subheadline).foregroundStyle(GameTheme.muted)

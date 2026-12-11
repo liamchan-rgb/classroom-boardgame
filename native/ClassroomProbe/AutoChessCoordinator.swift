@@ -76,6 +76,21 @@ struct AutoChessBattleSummary: Equatable {
     let isFinalStage: Bool
 }
 
+/// Purpose driving the unified native right-hand `QuizDock` inside Auto-Chess mode.
+enum AutoChessQuizContext: Equatable {
+    case bossShield(laneIndex: Int)
+    case miniGame(kind: MiniGameModel.Kind)
+    case classroomBonus(singleStudentID: String?, flashcardsOnly: Bool)
+
+    var title: String {
+        switch self {
+        case .bossShield: return "破盾验收题"
+        case .miniGame(let kind): return "\(kind.title) · 本轮出题"
+        case .classroomBonus(_, let flash): return flash ? "全班闪卡练习" : "课堂加星题"
+        }
+    }
+}
+
 /// Independent presentation coordinator for the Auto-Chess test mode (v2).
 /// Owns `AutoChessEngine`, `AutoChessSaveStore`, and `AutoChessBattleChoreographer`.
 @MainActor
@@ -107,17 +122,31 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var battleSpeed: Double = 1.0
     @Published var pendingBattleSummary: AutoChessBattleSummary? = nil
 
-    // Shield-break quiz state (aligned with ClassQuizPanel UX!)
+    // Unified QuizDock state (Boss shield lock, Mini-games & Top-bar classroom quiz/flashcards)
+    @Published var quizContext: AutoChessQuizContext? = nil
     @Published var activeQuizLane: Int?
     @Published var activeBankQuestion: QuizQuestion?
+    @Published var quizOralMode = false
+    @Published var quizStartedAt = Date()
     @Published var quizShowAnswer = false
     @Published var quizStars: Int = 2
     @Published var quizSelectedCorrect: Set<String> = []
     @Published var quizSelectedWrong: Set<String> = []
     @Published var quizChoices: [String: Int] = [:] // studentID -> option index (0..N-1) or -1 for 不会
+    @Published var quizFocusedStudents: Set<String> = []
+    @Published var quizFilterTab: Int = 0 // 0 全部, 1 ★, 2 ★★, 3 ★★★, 4 未考察, 5 有错, 6 闪卡
     @Published var quizPickerOpen = false
     @Published var quizRevealing = false
+    @Published private(set) var quizAskCounts: [String: Int] = [:]
+    @Published private(set) var quizMistakenPrompts: Set<String> = []
+    @Published private(set) var canUndo = false
+    private var quizLastMarkedOrder: [String] = []
     private var askedQuizPrompts: Set<String> = []
+    private var undoStack: [AutoChessState] = []
+    private var revealWork: DispatchWorkItem?
+    private var pendingRevealFinish: (() -> Void)?
+    /// Host callback to dismiss the trailing native `QuizDock` when a session finishes or exits.
+    var onCloseHostQuizDock: (() -> Void)?
 
     // Mini-game standalone quiz bar (when running mini-games without legacy campaign)
     @Published var miniGameQuestion: QuizQuestion?
@@ -176,11 +205,13 @@ final class AutoChessCoordinator: ObservableObject {
         showSettlement = false
         pendingBattleSummary = nil
         wheelOpen = false
+        clearQuizFields(closeHostDock: true)
         activeQuizLane = nil
-        activeBankQuestion = nil
-        quizChoices.removeAll()
-        quizPickerOpen = false
-        quizRevealing = false
+        undoStack.removeAll()
+        canUndo = false
+        quizAskCounts.removeAll()
+        quizMistakenPrompts.removeAll()
+        askedQuizPrompts.removeAll()
         battlePausedForBook = false
         studentSpriteCache.removeAll()
         warmSprites()
@@ -198,6 +229,9 @@ final class AutoChessCoordinator: ObservableObject {
         showSettlement = false
         pendingBattleSummary = nil
         wheelOpen = false
+        clearQuizFields(closeHostDock: true)
+        undoStack.removeAll()
+        canUndo = false
         battlePausedForBook = false
         studentSpriteCache.removeAll()
         warmSprites()
@@ -241,9 +275,11 @@ final class AutoChessCoordinator: ObservableObject {
         stopTimersAndTransitions()
         choreographer.reset()
         wheelOpen = false
+        clearQuizFields(closeHostDock: true)
         activeQuizLane = nil
-        activeBankQuestion = nil
         miniGameQuestion = nil
+        undoStack.removeAll()
+        canUndo = false
         showSettlement = false
         active = false
         pendingBattleSummary = nil
@@ -353,10 +389,66 @@ final class AutoChessCoordinator: ObservableObject {
         return GameState(units: units, teams: teams, map: map)
     }
 
+    // MARK: - Undo Stack & Unified Manual Reward Grants (1–6 / G / M / Drag-and-Drop)
+
+    private func pushUndoSnapshot() {
+        guard let snapshot = engine?.state else { return }
+        undoStack.append(snapshot)
+        if undoStack.count > 20 { undoStack.removeFirst(undoStack.count - 20) }
+        canUndo = true
+    }
+
+    func undoLastAction() {
+        guard let previous = undoStack.popLast() else { return }
+        canUndo = !undoStack.isEmpty
+        let restored = AutoChessEngine(state: previous)
+        engine = restored
+        if previous.activeBattle?.finished != true {
+            pendingBattleSummary = nil
+        }
+        choreographer.syncBattleSetup(engine: restored, catalog: catalog)
+        saveNow()
+        statusMessage = "已撤销上一步自走棋奖励/操作"
+        showToast("↩ 已撤销上一步", tint: .secondary)
+    }
+
+    func grantManual(studentIDs: [String], score: Int, batteries: Int) {
+        let clampedScore = min(50, max(0, score))
+        let clampedBatteries = min(3, max(0, batteries))
+        guard (clampedScore > 0 || clampedBatteries > 0), var eng = engine else { return }
+        let validIDs = studentIDs.filter { id in eng.state.heroes.contains(where: { $0.id == id }) }
+        guard !validIDs.isEmpty else {
+            statusMessage = "请先勾选发放对象（按 1–6 或点选人数按钮）"
+            return
+        }
+        pushUndoSnapshot()
+        var allEvents: [AutoChessPrepEvent] = []
+        for id in validIDs {
+            if clampedScore > 0 {
+                for _ in 0..<clampedScore {
+                    allEvents.append(contentsOf: eng.recordAnswer(studentID: id, kind: .bookPraise, catalog: catalog))
+                }
+            }
+            if clampedBatteries > 0 {
+                _ = try? eng.applyWheelReward(.batteries(clampedBatteries), to: id, catalog: catalog)
+            }
+            emitStarBurst(studentID: id, points: max(1, clampedScore))
+        }
+        engine = eng
+        warmSprites()
+        var parts: [String] = []
+        if clampedScore > 0 { parts.append("+\(clampedScore) 积分/XP") }
+        if clampedBatteries > 0 { parts.append("+\(clampedBatteries)⚡") }
+        let names = validIDs.count == eng.state.heroes.count ? "全员" : validIDs.map(heroName).joined(separator: "、")
+        announceEvents(allEvents, fallback: "\(names) \(parts.joined(separator: " · "))")
+        saveNow()
+    }
+
     // MARK: - Picture-Book Quick Feeding
 
     func praise(studentID: String) {
         guard var eng = engine else { return }
+        pushUndoSnapshot()
         let events = eng.recordAnswer(studentID: studentID, kind: .bookPraise, catalog: catalog)
         engine = eng
         emitStarBurst(studentID: studentID, points: 1)
@@ -366,6 +458,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     func highlight(studentID: String) {
         guard var eng = engine else { return }
+        pushUndoSnapshot()
         let events = eng.recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog)
         engine = eng
         emitStarBurst(studentID: studentID, points: 2)
@@ -375,6 +468,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     func classRead() {
         guard var eng = engine else { return }
+        pushUndoSnapshot()
         let events = eng.recordClassRead(catalog: catalog)
         engine = eng
         for hero in eng.state.heroes {
@@ -387,6 +481,7 @@ final class AutoChessCoordinator: ObservableObject {
     func ingestMiniGame(_ rewards: [AutoChessMiniGameReward], summary: String? = nil) {
         guard var eng = engine else { return }
         do {
+            pushUndoSnapshot()
             let events = try eng.ingestMiniGameRewards(rewards, catalog: catalog)
             engine = eng
             warmSprites()
@@ -639,29 +734,25 @@ final class AutoChessCoordinator: ObservableObject {
 
     private func openShieldQuiz(forLane laneIndex: Int) {
         activeQuizLane = laneIndex
-        quizSelectedCorrect.removeAll()
-        quizSelectedWrong.removeAll()
-        quizChoices.removeAll()
-        quizShowAnswer = false
-        quizRevealing = false
-        quizPickerOpen = (QuizDrawSettings.shared.mode == .manual)
-        if QuizDrawSettings.shared.mode != .manual {
-            drawBankQuestionForQuiz(silentIfEmpty: true)
-        } else if activeBankQuestion == nil {
-            let bank = currentQuizBank()
-            if bank.isEmpty { quizPickerOpen = false }
+        // Never auto-pop a question onto the TV! Wait for the teacher to open the dock & choose a question.
+        if case .bossShield = quizContext {
+            // Keep whichever shield question the teacher is actively handling undisturbed.
+        } else {
+            clearQuizFields(closeHostDock: false)
         }
-        statusMessage = "Boss 触发 3D 锁血护盾（计时已暂停）！请完成破盾答题！"
+        let teamTitle: String = {
+            guard let st = engine?.state, st.config.mode.isTeamMode,
+                  let lane = st.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else { return "Boss" }
+            return "\(AutoChessTeamTheme.name(for: lane.teamIndices.first ?? laneIndex)) Boss"
+        }()
+        statusMessage = "⚡ \(teamTitle) 护盾已锁定（计时已暂停）！请点下方「选题破盾」亲自出题"
     }
 
     private func onBattleCompleted() {
         guard let eng = engine, let battle = eng.state.activeBattle else { return }
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         activeQuizLane = nil
-        activeBankQuestion = nil
-        quizShowAnswer = false
-        quizPickerOpen = false
-        quizRevealing = false
+        clearQuizFields(closeHostDock: true)
         saveNow()
 
         let isFinal = battle.stage >= eng.state.config.totalStages
@@ -754,50 +845,214 @@ final class AutoChessCoordinator: ObservableObject {
         statusMessage = events[0].banner
     }
 
-    // MARK: - Shield Quiz Resolution (Aligned with ClassQuizPanel UX)
+    // MARK: - Unified Quiz Session & Native Keyboard Shortcuts (QuizDock Parity)
+
+    var projectedQuizQuestion: QuizQuestion? {
+        activeBankQuestion ?? miniGameQuestion
+    }
+
+    func clearQuizFields(closeHostDock: Bool) {
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
+        quizContext = nil
+        activeBankQuestion = nil
+        miniGameQuestion = nil
+        quizOralMode = false
+        quizShowAnswer = false
+        quizPickerOpen = false
+        quizRevealing = false
+        quizChoices.removeAll()
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizFocusedStudents.removeAll()
+        quizLastMarkedOrder.removeAll()
+        if closeHostDock {
+            onCloseHostQuizDock?()
+        }
+    }
 
     func currentQuizBank() -> [QuizQuestion] {
         let active = QuizLibrary.shared.activeQuestions
         return active.isEmpty ? QuizLibrary.shared.questions : active
     }
 
-    func drawBankQuestionForQuiz(silentIfEmpty: Bool = false) {
-        let bank = currentQuizBank()
-        guard !bank.isEmpty else {
+    /// Filter tabs matching native `QuizPicker`: 0 全部, 1 ★, 2 ★★, 3 ★★★, 4 未考察, 5 有错, 6 闪卡.
+    func filteredQuizBank(tab: Int) -> [QuizQuestion] {
+        let all = currentQuizBank()
+        switch tab {
+        case 1, 2, 3:
+            return all.filter { max(1, min(3, $0.difficulty ?? $0.level)) == tab }
+        case 4:
+            return all.filter { quizAskCounts[$0.prompt, default: 0] == 0 }
+        case 5:
+            return all.filter { quizMistakenPrompts.contains($0.prompt) }
+        case 6:
+            return all.filter { $0.type == .flashcard }
+        default:
+            return all
+        }
+    }
+
+    func beginQuizSession(
+        context: AutoChessQuizContext,
+        initialQuestion: QuizQuestion? = nil,
+        oralMode: Bool = false
+    ) {
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
+        quizContext = context
+        if case .bossShield(let laneIndex) = context {
+            activeQuizLane = laneIndex
+        }
+        if case .classroomBonus(let singleID, let flashOnly) = context {
+            if flashOnly { quizFilterTab = 6 }
+            quizFocusedStudents = singleID.map { [$0] } ?? []
+        } else {
+            quizFocusedStudents.removeAll()
+        }
+        quizOralMode = oralMode
+        quizShowAnswer = false
+        quizRevealing = false
+        quizChoices.removeAll()
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizLastMarkedOrder.removeAll()
+        miniGameQuestion = nil
+        if let q = initialQuestion {
+            pickBankQuestion(q)
+        } else {
+            activeBankQuestion = nil
+            quizPickerOpen = !oralMode
+            quizStartedAt = Date()
+        }
+    }
+
+    func drawBankQuestionForQuiz(fromTab tab: Int? = nil, silentIfEmpty: Bool = false) {
+        let base = tab.map { filteredQuizBank(tab: $0) } ?? currentQuizBank()
+        let pool = base.isEmpty ? currentQuizBank() : base
+        guard !pool.isEmpty else {
             if !silentIfEmpty {
-                statusMessage = "当前题库课程暂无题目，可直接口头判题（点学生对/错）"
+                statusMessage = "当前题库课程暂无题目，可直接点「口头判题」或切换课程"
             }
             return
         }
-        let unseen = bank.filter { !askedQuizPrompts.contains($0.prompt) }
-        let pool = unseen.isEmpty ? bank : unseen
-        let picked = pool[Int.random(in: 0..<pool.count)]
-        pickBankQuestion(picked)
+        // Prefer unasked or previously mistaken questions first (matches native QuizPicker strategy).
+        let priority = pool.filter { quizAskCounts[$0.prompt, default: 0] == 0 || quizMistakenPrompts.contains($0.prompt) }
+        let unseen = priority.filter { !askedQuizPrompts.contains($0.prompt) }
+        let candidates = !unseen.isEmpty ? unseen : (!priority.isEmpty ? priority : pool)
+        let avoidCurrent = candidates.filter { $0.prompt != activeBankQuestion?.prompt }
+        let finalPool = avoidCurrent.isEmpty ? candidates : avoidCurrent
+        pickBankQuestion(finalPool[Int.random(in: 0..<finalPool.count)])
     }
 
     func pickBankQuestion(_ question: QuizQuestion) {
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
         activeBankQuestion = question
+        quizOralMode = false
         askedQuizPrompts.insert(question.prompt)
-        quizStars = question.level
+        quizStars = max(1, min(3, question.difficulty ?? question.level))
+        quizStartedAt = Date()
         quizShowAnswer = false
+        quizRevealing = false
         quizPickerOpen = false
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
+        quizLastMarkedOrder.removeAll()
+    }
+
+    func enterOralQuizMode() {
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
+        activeBankQuestion = nil
+        quizOralMode = true
+        quizStartedAt = Date()
+        quizShowAnswer = false
+        quizRevealing = false
+        quizPickerOpen = false
+        quizChoices.removeAll()
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizLastMarkedOrder.removeAll()
+    }
+
+    func returnToQuizPicker() {
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
+        activeBankQuestion = nil
+        quizOralMode = false
+        quizShowAnswer = false
+        quizRevealing = false
+        quizPickerOpen = true
+        quizChoices.removeAll()
+        quizSelectedCorrect.removeAll()
+        quizSelectedWrong.removeAll()
+        quizLastMarkedOrder.removeAll()
     }
 
     func clearBankQuestion() {
-        activeBankQuestion = nil
-        quizShowAnswer = false
-        quizChoices.removeAll()
+        enterOralQuizMode()
     }
 
-    /// Per-student choice recording (mirrors ClassQuizModel.assign): tapping option A–D auto-marks right/wrong!
+    func cancelQuizSession() {
+        clearQuizFields(closeHostDock: true)
+    }
+
+    func toggleQuizFocus(_ studentID: String) {
+        if quizFocusedStudents.contains(studentID) {
+            quizFocusedStudents.remove(studentID)
+        } else {
+            quizFocusedStudents.insert(studentID)
+        }
+    }
+
+    func toggleSelectAllQuizFocus(eligibleHeroes: [AutoChessHero]) {
+        let all = Set(eligibleHeroes.map(\.id))
+        if quizFocusedStudents == all {
+            quizFocusedStudents.removeAll()
+        } else {
+            quizFocusedStudents = all
+        }
+    }
+
+    func clearQuizMarks(for ids: Set<String>? = nil) {
+        if let ids {
+            for id in ids {
+                quizChoices.removeValue(forKey: id)
+                quizSelectedCorrect.remove(id)
+                quizSelectedWrong.remove(id)
+                quizLastMarkedOrder.removeAll { $0 == id }
+            }
+        } else {
+            quizChoices.removeAll()
+            quizSelectedCorrect.removeAll()
+            quizSelectedWrong.removeAll()
+            quizLastMarkedOrder.removeAll()
+        }
+    }
+
+    /// True when the active question is graded with per-student A–F choice chips rather than ✓/✗.
+    var activeQuizUsesChoiceGrid: Bool {
+        guard let q = activeBankQuestion else { return false }
+        let opts = q.parts.first?.options ?? []
+        return (q.type == .choice || q.type == .fill) && opts.count >= 2 && q.parts.count == 1
+    }
+
+    private func recordMarkOrder(_ studentID: String) {
+        quizLastMarkedOrder.removeAll { $0 == studentID }
+        quizLastMarkedOrder.append(studentID)
+    }
+
+    /// Per-student choice recording (mirrors ClassQuizModel.assign): tapping option A–F auto-marks right/wrong!
     func setStudentChoice(_ studentID: String, optionIndex: Int) {
         if quizChoices[studentID] == optionIndex {
-            quizChoices.removeValue(forKey: studentID)
-            quizSelectedCorrect.remove(studentID)
-            quizSelectedWrong.remove(studentID)
+            clearQuizMarks(for: [studentID])
             return
         }
         quizChoices[studentID] = optionIndex
@@ -809,13 +1064,12 @@ final class AutoChessCoordinator: ObservableObject {
             quizSelectedWrong.insert(studentID)
             quizSelectedCorrect.remove(studentID)
         }
+        recordMarkOrder(studentID)
     }
 
     func markAllQuizStudents(laneHeroes: [AutoChessHero], correct: Bool) {
         let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
-        quizSelectedCorrect.removeAll()
-        quizSelectedWrong.removeAll()
-        quizChoices.removeAll()
+        clearQuizMarks()
         for hero in laneHeroes {
             if correct {
                 quizSelectedCorrect.insert(hero.id)
@@ -824,52 +1078,250 @@ final class AutoChessCoordinator: ObservableObject {
                 quizSelectedWrong.insert(hero.id)
                 quizChoices[hero.id] = -1
             }
+            recordMarkOrder(hero.id)
         }
+        quizFocusedStudents.removeAll()
     }
 
     func toggleQuizStudent(_ studentID: String, correct: Bool) {
         let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
         if correct {
             if quizSelectedCorrect.contains(studentID) {
-                quizSelectedCorrect.remove(studentID)
-                quizChoices.removeValue(forKey: studentID)
+                clearQuizMarks(for: [studentID])
             } else {
                 quizSelectedCorrect.insert(studentID)
                 quizSelectedWrong.remove(studentID)
                 quizChoices[studentID] = rightAns
+                recordMarkOrder(studentID)
             }
         } else {
             if quizSelectedWrong.contains(studentID) {
-                quizSelectedWrong.remove(studentID)
-                quizChoices.removeValue(forKey: studentID)
+                clearQuizMarks(for: [studentID])
             } else {
                 quizSelectedWrong.insert(studentID)
                 quizSelectedCorrect.remove(studentID)
                 quizChoices[studentID] = -1
+                recordMarkOrder(studentID)
             }
         }
     }
 
-    /// Reveals the correct answer on TV briefly (just like ClassQuizPanel!) then fires the 3D shield break/rebound.
-    func submitShieldQuizWithReveal(laneIndex: Int) {
-        let correctIDs = Array(quizSelectedCorrect)
-        let wrongIDs = Array(quizSelectedWrong)
+    @discardableResult
+    func skipAutoChessReveal() -> Bool {
+        guard quizRevealing, let finish = pendingRevealFinish else { return false }
+        revealWork?.cancel()
+        revealWork = nil
+        pendingRevealFinish = nil
+        quizRevealing = false
+        finish()
+        return true
+    }
+
+    /// Unified reveal-then-commit submission for Boss shield break, mini-game rounds, and standalone classroom questions.
+    func submitActiveQuiz(eligibleHeroes: [AutoChessHero], miniGameModel: MiniGameModel?) {
+        guard let context = quizContext else { return }
+        if quizRevealing {
+            _ = skipAutoChessReveal()
+            return
+        }
+        let correctIDs = eligibleHeroes.map(\.id).filter { quizSelectedCorrect.contains($0) }
+        let wrongIDs = eligibleHeroes.map(\.id).filter { quizSelectedWrong.contains($0) }
         guard !correctIDs.isEmpty || !wrongIDs.isEmpty else {
-            statusMessage = "请先为至少 1 名学生记下答案或对错"
+            statusMessage = "请先为至少 1 名学生记下答案或对错（按 1–6 选人）"
             return
         }
         let stars = quizStars
+        let askedPrompt = activeBankQuestion?.prompt
+        let commit: () -> Void = { [weak self] in
+            guard let self else { return }
+            if let askedPrompt {
+                self.quizAskCounts[askedPrompt, default: 0] += 1
+                if !wrongIDs.isEmpty {
+                    self.quizMistakenPrompts.insert(askedPrompt)
+                } else if !correctIDs.isEmpty {
+                    self.quizMistakenPrompts.remove(askedPrompt)
+                }
+            }
+            switch context {
+            case .bossShield(let laneIndex):
+                self.submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
+            case .miniGame(let kind):
+                if let model = miniGameModel, !model.finished {
+                    var roundAnswers: [MiniGameAnswer] = []
+                    for id in correctIDs { roundAnswers.append(MiniGameAnswer(player: id, right: true)) }
+                    for id in wrongIDs { roundAnswers.append(MiniGameAnswer(player: id, right: false)) }
+                    model.queue(MiniGameRound(level: stars, answers: roundAnswers), quiz: nil)
+                    model.flushNow()
+                }
+                // `boss` mini-game only fires `.bossLoot` on final kill, so feed per-round hits directly too.
+                if kind == .boss && !correctIDs.isEmpty {
+                    let rewards = correctIDs.map { AutoChessMiniGameReward.bossOrCampAnswer(studentID: $0, stars: stars) }
+                    self.ingestMiniGame(rewards, summary: "全班打Boss \(correctIDs.count) 人命中 → 已汇入自走棋军团！")
+                }
+                self.clearQuizFields(closeHostDock: true)
+            case .classroomBonus:
+                self.pushUndoSnapshot()
+                if var eng = self.engine {
+                    var events: [AutoChessPrepEvent] = []
+                    for id in correctIDs {
+                        events.append(contentsOf: eng.recordAnswer(studentID: id, kind: .quiz(stars: stars), catalog: self.catalog))
+                        self.emitStarBurst(studentID: id, points: AutoChessAnswerKind.quiz(stars: stars).scoreValue)
+                    }
+                    self.engine = eng
+                    self.warmSprites()
+                    let names = correctIDs.isEmpty ? "无人答对" : "\(correctIDs.map(self.heroName).joined(separator: "、")) 答对 (+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)分)"
+                    self.announceEvents(events, fallback: "课堂答题结算：\(names)")
+                    self.saveNow()
+                }
+                self.clearQuizFields(closeHostDock: true)
+            }
+        }
+
         if activeBankQuestion != nil && !quizShowAnswer {
             quizShowAnswer = true
             quizRevealing = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
-                guard let self else { return }
+            pendingRevealFinish = commit
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let fn = self.pendingRevealFinish else { return }
+                self.revealWork = nil
+                self.pendingRevealFinish = nil
                 self.quizRevealing = false
-                self.submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
+                fn()
             }
+            revealWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
         } else {
-            submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
+            commit()
         }
+    }
+
+    /// Native `ClassQuizPanel`-parity keyboard routing (called globally through `DockContent.onKey`).
+    func handleQuizKey(
+        _ token: String,
+        eligibleHeroes: [AutoChessHero],
+        miniGameModel: MiniGameModel?,
+        seatLookup: (Int) -> String?
+    ) -> Bool {
+        if token == "⇥" {
+            QuizCardLayout.shared.toggleCompactFromKey()
+            return true
+        }
+        if quizRevealing {
+            if token == "⎋" || token == " " || token == "⏎" {
+                return skipAutoChessReveal()
+            }
+            return true
+        }
+        let inGrading = activeBankQuestion != nil || quizOralMode
+        if !inGrading {
+            // Picker screen shortcuts
+            switch token {
+            case "⎋":
+                cancelQuizSession()
+                return true
+            case " ":
+                drawBankQuestionForQuiz(fromTab: quizFilterTab)
+                return true
+            case "0", "1", "2", "3", "4", "5", "6":
+                if let t = Int(token) { quizFilterTab = t }
+                return true
+            default:
+                return false
+            }
+        }
+
+        let eligibleSet = Set(eligibleHeroes.map(\.id))
+        let targetIDs: () -> [String] = {
+            let focused = eligibleHeroes.map(\.id).filter { self.quizFocusedStudents.contains($0) }
+            if !focused.isEmpty { return focused }
+            if let firstOpen = eligibleHeroes.first(where: { !self.quizSelectedCorrect.contains($0.id) && !self.quizSelectedWrong.contains($0.id) }) {
+                return [firstOpen.id]
+            }
+            return eligibleHeroes.first.map { [$0.id] } ?? []
+        }
+
+        switch token {
+        case "⎋":
+            if activeBankQuestion != nil && !quizShowAnswer {
+                quizShowAnswer = true
+            } else {
+                cancelQuizSession()
+            }
+            return true
+        case " ":
+            returnToQuizPicker()
+            return true
+        case "⏎":
+            submitActiveQuiz(eligibleHeroes: eligibleHeroes, miniGameModel: miniGameModel)
+            return true
+        case "⌫":
+            if !quizFocusedStudents.isEmpty {
+                clearQuizMarks(for: quizFocusedStudents)
+            } else if let last = quizLastMarkedOrder.last {
+                clearQuizMarks(for: [last])
+            }
+            return true
+        default:
+            if let n = Int(token), (1...7).contains(n), let id = seatLookup(n), eligibleSet.contains(id) {
+                toggleQuizFocus(id)
+                return true
+            }
+            if activeQuizUsesChoiceGrid {
+                if token == "⇧a" {
+                    toggleSelectAllQuizFocus(eligibleHeroes: eligibleHeroes)
+                    return true
+                }
+                if token == "0" {
+                    for id in targetIDs() { setStudentChoice(id, optionIndex: -1) }
+                    quizFocusedStudents.removeAll()
+                    return true
+                }
+                let letters = ["a", "b", "c", "d", "e", "f", "g", "h"]
+                let optCount = activeBankQuestion?.parts.first?.options.count ?? 0
+                if let idx = letters.firstIndex(of: token), idx < optCount {
+                    for id in targetIDs() { setStudentChoice(id, optionIndex: idx) }
+                    quizFocusedStudents.removeAll()
+                    return true
+                }
+            } else {
+                if token == "a" {
+                    toggleSelectAllQuizFocus(eligibleHeroes: eligibleHeroes)
+                    return true
+                }
+                if token == "d" {
+                    let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
+                    for id in targetIDs() {
+                        quizSelectedCorrect.insert(id)
+                        quizSelectedWrong.remove(id)
+                        quizChoices[id] = rightAns
+                        recordMarkOrder(id)
+                    }
+                    quizFocusedStudents.removeAll()
+                    return true
+                }
+                if token == "c" || token == "0" {
+                    for id in targetIDs() {
+                        quizSelectedWrong.insert(id)
+                        quizSelectedCorrect.remove(id)
+                        quizChoices[id] = -1
+                        recordMarkOrder(id)
+                    }
+                    quizFocusedStudents.removeAll()
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    func submitShieldQuizWithReveal(laneIndex: Int) {
+        let heroes = engine?.state.heroes.filter { hero in
+            guard let st = engine?.state, st.config.mode.isTeamMode,
+                  let lane = st.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else { return true }
+            return lane.teamIndices.contains(hero.teamIndex)
+        } ?? []
+        if quizContext == nil { quizContext = .bossShield(laneIndex: laneIndex) }
+        submitActiveQuiz(eligibleHeroes: heroes, miniGameModel: nil)
     }
 
     func submitShieldQuiz(
@@ -889,6 +1341,7 @@ final class AutoChessCoordinator: ObservableObject {
         }
 
         do {
+            pushUndoSnapshot()
             let outcome = try eng.resolveShieldQuiz(
                 laneIndex: laneIndex,
                 answers: pairs,
@@ -914,12 +1367,7 @@ final class AutoChessCoordinator: ObservableObject {
                 }
                 let reviveText = outcome.revivedStudentIDs.isEmpty ? "" : " · 雪耻复活×200%暴击！"
                 statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(reviveText)"
-                activeBankQuestion = nil
-                quizShowAnswer = false
-                quizPickerOpen = false
-                quizChoices.removeAll()
-                quizSelectedCorrect.removeAll()
-                quizSelectedWrong.removeAll()
+                clearQuizFields(closeHostDock: true)
                 if let nextWaiting = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex {
                     openShieldQuiz(forLane: nextWaiting)
                 } else {
@@ -938,11 +1386,9 @@ final class AutoChessCoordinator: ObservableObject {
                     bossSpecies: bossSpecies,
                     stunnedIDs: outcome.stunnedStudentIDs
                 )
-                statusMessage = "Boss 护盾反击！震倒前排并回血，点「换一题」或继续答题雪耻复活！"
+                statusMessage = "Boss 护盾反击！震倒前排并回血，按空格重新选题或继续答题雪耻复活！"
+                clearQuizMarks()
                 quizShowAnswer = true
-                quizChoices.removeAll()
-                quizSelectedCorrect.removeAll()
-                quizSelectedWrong.removeAll()
             }
             saveNow()
         } catch {
@@ -1037,6 +1483,7 @@ final class AutoChessCoordinator: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.25) { [weak self] in
             guard let self, self.wheelSpinToken == tokenSnapshot, var eng = self.engine else { return }
             do {
+                self.pushUndoSnapshot()
                 let events = try eng.applyWheelReward(chosen.kind, to: studentID, catalog: self.catalog)
                 self.engine = eng
                 self.warmSprites()

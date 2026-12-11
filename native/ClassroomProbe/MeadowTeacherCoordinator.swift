@@ -174,6 +174,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     func abortQuiz(){
         challengeTimer?.invalidate();challengeTimer=nil
         practiceModel=nil;classModel=nil;quizDraft=nil;quizReward=nil;quizGainBase=nil;skippedPrompt=nil
+        if autoChess.active {autoChess.clearQuizFields(closeHostDock:false)}
         closePanel()
         dockPanel=nil;dockContent=nil
         withAnimation(.easeIn(duration:0.15)){quiz=nil;challenge=nil}
@@ -181,6 +182,11 @@ final class MeadowTeacherCoordinator:ObservableObject {
     }
     /// Q: a timed challenge for one student (setup: who, how questions are drawn, how long).
     func openQuiz(){
+        if autoChess.active {
+            let sid = grantDraft.recipients.first ?? activeGrantPlayerIDs.first
+            openAutoChessQuizDock(context: .classroomBonus(singleStudentID: sid, flashcardsOnly: false), autoDraw: false)
+            return
+        }
         guard quiz == nil,challenge == nil,quizPanel == nil,presentationHost != nil else{return}
         let model=QuizLauncherModel();model.player=campaign?.selectedPlayerID
         let start={[weak self,weak model] in
@@ -428,6 +434,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
 
     /// Notes double-click / selection+K may summon a flashcard when idle, between class questions, or while another flashcard is up (quick swap).
     var canSwitchNotesFlashcard:Bool {
+        if autoChess.active {return true}
         if let model=practiceModel {return model.editing==nil}
         if let model=challenge {return model.phase != .finished && (quiz==nil || quiz?.question.type == .flashcard)}
         if let live=quiz {
@@ -437,6 +444,10 @@ final class MeadowTeacherCoordinator:ObservableObject {
     }
     /// Opens or swaps to a course flashcard triggered from the notes.
     func askNoteCard(at index:Int,englishFront:Bool=false){
+        if autoChess.active {
+            openClassQuiz(index:index,englishFront:englishFront,instant:autoChess.activeBankQuestion != nil)
+            return
+        }
         guard let c=campaign,c.quizBank.indices.contains(index),canSwitchNotesFlashcard else{return}
         if let live=quiz,live.index==index,live.attempt==nil,live.question.type == .flashcard {return}
         let instant=quiz != nil
@@ -456,6 +467,41 @@ final class MeadowTeacherCoordinator:ObservableObject {
     /// ⇧Q: a question to the whole class (drawn the teacher's way, or picked from the list); the teacher picks who
     /// answered and sends rewards by hand.
     func openClassQuiz(index:Int?=nil,excluding:Set<Int>=[],englishFront:Bool=false,instant:Bool=false){
+        if autoChess.active {
+            let bank = autoChess.currentQuizBank()
+            if let index, bank.indices.contains(index) {
+                var q = bank[index]
+                if englishFront, q.type == .flashcard,
+                   q.prompt.range(of: "[A-Za-z]", options: .regularExpression) == nil,
+                   let w = QuizReport.word(q, part: 0), let meaning = w.meaning {
+                    q.prompt = w.word
+                    q.items = [QuizItem(options: [meaning], answer: 0)]
+                }
+                openAutoChessQuizDock(
+                    context: .classroomBonus(singleStudentID: nil, flashcardsOnly: false),
+                    autoDraw: false,
+                    initialQuestion: q
+                )
+                return
+            }
+            if let mini = miniGame, mini.kind != .memory, mini.kind != .brawl, !mini.finished {
+                miniGameAsk()
+                return
+            }
+            if let waitingLane = autoChess.engine?.state.activeBattle?.lanes.first(where: { !$0.completed && !$0.failed && $0.shieldActive })?.laneIndex {
+                // Shield break quiz ALWAYS opens the teacher picker first (never auto-pops onto TV).
+                openAutoChessQuizDock(context: .bossShield(laneIndex: waitingLane), autoDraw: false)
+                return
+            }
+            let emptyBank = bank.isEmpty
+            let shouldAutoDraw = !emptyBank && QuizDrawSettings.shared.draw != nil
+            openAutoChessQuizDock(
+                context: .classroomBonus(singleStudentID: nil, flashcardsOnly: false),
+                autoDraw: shouldAutoDraw,
+                oralMode: emptyBank
+            )
+            return
+        }
         // No trip open yet: the launcher offers to continue the last one.
         if campaign == nil {openQuiz();return}
         // Replacing the class picker, a completed class reveal, or an active classwide flashcard.
@@ -684,6 +730,11 @@ final class MeadowTeacherCoordinator:ObservableObject {
     /// K: endless flash-card practice, for the whole class by default (the panel switches to one student; A picks
     /// everybody).
     func openPractice(classwide:Bool=true){
+        if autoChess.active {
+            let sid = classwide ? nil : (grantDraft.recipients.first ?? activeGrantPlayerIDs.first)
+            openAutoChessQuizDock(context: .classroomBonus(singleStudentID: sid, flashcardsOnly: true), autoDraw: false)
+            return
+        }
         if campaign == nil {openQuiz();return}
         guard let c=campaign,quiz == nil,quizPanel == nil,presentationHost != nil else{return}
         let model=PracticeModel(player:c.selectedPlayerID,classwide:classwide)
@@ -882,6 +933,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     /// Esc or a tap on the preview while an answer is showing: the reveal ends now (what follows it, the next
     /// challenge question or flash card, comes straight away).
     @discardableResult func skipQuizReveal()->Bool {
+        if autoChess.active, autoChess.skipAutoChessReveal() {return true}
         guard let live=quiz,live.attempt != nil else{return false}
         quizCardFinished(live.token);return true
     }
@@ -1021,6 +1073,9 @@ final class MeadowTeacherCoordinator:ObservableObject {
         ClassroomGlobalTools.openTimer={[weak self] in MainActor.assumeIsolated{self?.openTimer()}}
         autoChessCancellable=autoChess.objectWillChange.sink{[weak self] _ in
             Task{@MainActor in self?.objectWillChange.send()}
+        }
+        autoChess.onCloseHostQuizDock={[weak self] in
+            self?.closeAutoChessQuizDock()
         }
     }
     private func publishMirrorFrame(){
@@ -1393,3 +1448,92 @@ final class MeadowRendererContainer:UIViewController {
 
 /// The timer sheet's own controller type, so a second request does not stack another one.
 final class ClassTimerHost:UIHostingController<ClassTimerPanel> {}
+
+// MARK: - Auto-Chess Native QuizDock Bridge
+
+extension MeadowTeacherCoordinator {
+    var autoChessQuizHeaderTitle: String {
+        guard let state = autoChess.engine?.state else { return "破盾验收题" }
+        switch autoChess.quizContext {
+        case .bossShield(let laneIdx):
+            if state.config.mode.isTeamMode {
+                let tIdx = state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIdx })?.teamIndices.first ?? laneIdx
+                return "\(AutoChessTeamTheme.name(for: tIdx)) · 破盾验收题"
+            }
+            return "全班 · 破盾验收题"
+        case .miniGame(let kind):
+            return "\(kind.title) · 全班作答"
+        case .classroomBonus(let sid, let flash):
+            if let sid, let h = state.heroes.first(where: { $0.id == sid }) {
+                return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
+            }
+            return flash ? "全班 · 闪卡练习" : "全班 · 课堂加星题"
+        case nil:
+            return "破盾验收题"
+        }
+    }
+
+    func autoChessEligibleQuizHeroes(for context: AutoChessQuizContext) -> [AutoChessHero] {
+        guard let state = autoChess.engine?.state else { return [] }
+        let ordered = state.heroes.sorted { a, b in
+            let sa = seatNumber(a.id), sb = seatNumber(b.id)
+            return sa == sb ? a.id < b.id : sa < sb
+        }
+        switch context {
+        case .bossShield(let laneIdx):
+            guard state.config.mode.isTeamMode,
+                  let lane = state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIdx }) else {
+                return ordered
+            }
+            let teamSet = Set(lane.teamIndices)
+            let filtered = ordered.filter { teamSet.contains($0.teamIndex) }
+            return filtered.isEmpty ? ordered : filtered
+        case .miniGame(let kind):
+            if kind == .arena, let arena = miniGame?.arena {
+                let duo = [arena.champion, arena.challenger]
+                let front = duo.compactMap { id in ordered.first { $0.id == id } }
+                let rest = ordered.filter { !duo.contains($0.id) }
+                return front + rest
+            }
+            return ordered
+        case .classroomBonus(let singleID, _):
+            if let singleID, let target = ordered.first(where: { $0.id == singleID }) {
+                return [target] + ordered.filter { $0.id != singleID }
+            }
+            return ordered
+        }
+    }
+
+    func openAutoChessQuizDock(
+        context: AutoChessQuizContext,
+        autoDraw: Bool = false,
+        oralMode: Bool = false,
+        initialQuestion: QuizQuestion? = nil
+    ) {
+        autoChess.beginQuizSession(context: context, initialQuestion: initialQuestion, oralMode: oralMode)
+        if initialQuestion == nil && autoDraw && !oralMode {
+            autoChess.drawBankQuestionForQuiz(fromTab: autoChess.quizFilterTab, silentIfEmpty: true)
+        }
+        dockContent = DockContent(
+            view: AnyView(AutoChessQuizDockView(game: self, autoChess: autoChess)),
+            onKey: { [weak self] token in
+                guard let self, let ctx = self.autoChess.quizContext else { return false }
+                let heroes = self.autoChessEligibleQuizHeroes(for: ctx)
+                return self.autoChess.handleQuizKey(
+                    token,
+                    eligibleHeroes: heroes,
+                    miniGameModel: self.miniGame,
+                    seatLookup: { self.player(forSeat: $0) }
+                )
+            }
+        )
+        revision += 1
+    }
+
+    func closeAutoChessQuizDock() {
+        if autoChess.quizContext == nil {
+            dockContent = nil
+            revision += 1
+        }
+    }
+}

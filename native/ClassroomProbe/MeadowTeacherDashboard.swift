@@ -165,13 +165,16 @@ struct MeadowTeacherDashboard:View {
             if game.autoChess.active {
                 if game.autoChess.wheelOpen {
                     AutoChessWheelTeacherPanel(autoChess:game.autoChess).zIndex(2)
-                }else if !miniGameActive {
-                    AutoChessTeacherBattleBar(
-                        game:game,
-                        autoChess:game.autoChess,
-                        onGoBook:{TeacherSession.shared.bookTabRequest += 1},
-                        onStartMiniGame:{kind in game.startMiniGame(kind)}
-                    ).zIndex(1)
+                }else{
+                    if !miniGameActive {
+                        AutoChessTeacherBattleBar(
+                            game:game,
+                            autoChess:game.autoChess,
+                            onGoBook:{TeacherSession.shared.bookTabRequest += 1},
+                            onStartMiniGame:{kind in game.startMiniGame(kind)}
+                        )
+                    }
+                    TeacherBookGrantBar(game:game,draft:game.grantDraft).zIndex(1)
                 }
             }else if game.campaign != nil {
                 TeacherBookGrantBar(game:game,draft:game.grantDraft).zIndex(1)
@@ -232,6 +235,7 @@ private struct TeacherGamePreview:View {
                 }
             }
             .overlay{if dropTargets.isDragging,game.surface != .book,game.miniGame == nil,game.campaign?.engine.state.battle != nil {GameDropTargetOverlay(game:game)}}
+            .overlay{if dropTargets.isDragging,game.autoChess.active,game.surface != .book {AutoChessGameDropTargetOverlay(game:game)}}
             .overlay{MiniGameTapLayer(game:game)}
             .overlay{if let mini=game.miniGame,mini.kind == .tower,mini.tower?.finished == true {TrialTowerSettlementTeacherOverlay(game:game,model:mini)}}
             .overlay{QuizCardDragLayer(game:game)}
@@ -281,5 +285,72 @@ private struct GameDropTargetOverlay:View {
             .onChange(of:game.revision){_,_ in sync(g.size,origin)}
             .onDisappear{targets.setAllFrames([:],source:.game)}
         }.allowsHitTesting(false)
+    }
+}
+
+/// Bottom row of glowing hero drop badges that appears while dragging ⭐ / ⚡ from `TeacherBookGrantBar` in Auto-Chess mode.
+private struct AutoChessGameDropTargetOverlay:View {
+    @ObservedObject var game:MeadowTeacherCoordinator
+    @ObservedObject private var targets=BookDropTargets.shared
+    var body:some View {
+        if let state=game.autoChess.engine?.state {
+            let heroes = state.heroes.sorted { a, b in
+                let sa = game.seatNumber(a.id), sb = game.seatNumber(b.id)
+                return sa == sb ? a.id < b.id : sa < sb
+            }
+            VStack {
+                Spacer()
+                HStack(spacing:10) {
+                    ForEach(Array(heroes.enumerated()), id:\.element.id) { idx, hero in
+                        let hovered = targets.hover == hero.id
+                        let teamColor = state.config.mode.isTeamMode
+                            ? AutoChessTeamTheme.color(for: hero.teamIndex)
+                            : MiniGamePalette.side(idx)
+                        HStack(spacing:6) {
+                            Text("\(game.seatNumber(hero.id))")
+                                .font(.system(size:12,weight:.heavy,design:.rounded))
+                                .foregroundStyle(.white)
+                                .frame(width:22,height:22)
+                                .background(teamColor, in: Circle())
+                            VStack(alignment:.leading,spacing:1) {
+                                Text(hero.name)
+                                    .font(.system(size:13,weight:.bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text("\(hero.personalScore)分 · \(hero.star)★ · ⚡\(hero.batteries)")
+                                    .font(.system(size:10,weight:.heavy,design:.rounded))
+                                    .foregroundStyle(Color(red:1.0,green:0.88,blue:0.42))
+                                    .monospacedDigit()
+                            }
+                        }
+                        .padding(.horizontal,12).padding(.vertical,8)
+                        .background(
+                            (hovered ? teamColor.opacity(0.88) : Color.black.opacity(0.76)),
+                            in: RoundedRectangle(cornerRadius:14,style:.continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius:14,style:.continuous)
+                                .stroke(hovered ? Color(red:1.0,green:0.88,blue:0.38) : teamColor.opacity(0.8), lineWidth:hovered ? 3 : 1.5)
+                        )
+                        .scaleEffect(hovered ? 1.09 : 1.0)
+                        .shadow(color:hovered ? Color.yellow.opacity(0.7) : .black.opacity(0.35), radius:hovered ? 10 : 4, y:2)
+                        .background(
+                            GeometryReader { g in
+                                Color.clear
+                                    .onAppear { targets.setFrame(g.frame(in:.global), for: hero.id, source: .game) }
+                                    .onChange(of: g.frame(in:.global)) { _, rect in
+                                        targets.setFrame(rect, for: hero.id, source: .game)
+                                    }
+                                    .onDisappear { targets.setFrame(nil, for: hero.id, source: .game) }
+                            }
+                        )
+                        .animation(.spring(response:0.18,dampingFraction:0.72), value: hovered)
+                    }
+                }
+                .padding(.horizontal,16).padding(.bottom,18)
+            }
+            .allowsHitTesting(false)
+            .onDisappear { targets.setAllFrames([:], source: .game) }
+        }
     }
 }

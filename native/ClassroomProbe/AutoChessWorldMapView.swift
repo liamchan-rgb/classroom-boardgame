@@ -1388,6 +1388,33 @@ enum AutoChessVisualAudit {
         }
         savePNG(renderStageImage(), name: "15_combat_3team_sky_dividers.png")
 
+        // 16: New bright glass TV quiz card — flashcard BEFORE reveal (must hide Chinese back / zero spoiler leak)
+        let quizFlash = QuizQuestion(
+            prompt: "ear",
+            options: ["耳朵"],
+            answer: 0,
+            kind: .flashcard,
+            difficulty: 2
+        )
+        coord.beginQuizSession(context: .bossShield(laneIndex: 0), initialQuestion: quizFlash)
+        coord.quizShowAnswer = false
+        QuizCardLayout.shared.compact = false
+        savePNG(renderStageImage(), name: "16_quiz_tv_flashcard_hidden.png")
+
+        // 17: New bright glass TV quiz card — 4-option choice AFTER reveal (green correct option + explanation)
+        let quizChoice = QuizQuestion(
+            prompt: "Which animal says \"meow\"?",
+            options: ["A dog", "A cat", "A rabbit", "A tiger"],
+            answer: 1,
+            explanation: "Cat means 小猫，叫声是 meow。",
+            kind: .choice,
+            difficulty: 2
+        )
+        coord.beginQuizSession(context: .bossShield(laneIndex: 0), initialQuestion: quizChoice)
+        coord.quizShowAnswer = true
+        savePNG(renderStageImage(), name: "17_quiz_tv_choice_revealed.png")
+        coord.clearQuizFields(closeHostDock: false)
+
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)
     }

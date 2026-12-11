@@ -704,6 +704,9 @@ extension MeadowTeacherCoordinator {
         if quizActive { abortQuiz() }
         miniGame?.stopTowerTimer()
         autoChess.miniGameQuestion = nil
+        if autoChess.active, case .miniGame = autoChess.quizContext {
+            autoChess.clearQuizFields(closeHostDock: true)
+        }
         // Freeze underlying map movement & battle AI while the mini-game covers the stage.
         if let c = campaign, c.isMoving { try? c.setPaused(true); renderer?.classroomRefresh() }
         cancelEnemyWork()
@@ -747,6 +750,9 @@ extension MeadowTeacherCoordinator {
         miniGame?.stopTowerTimer()
         miniGame?.brawl?.stop()
         autoChess.miniGameQuestion = nil
+        if autoChess.active, case .miniGame = autoChess.quizContext {
+            autoChess.clearQuizFields(closeHostDock: true)
+        }
         if var p = skippedPrompt, p.pendingMiniGame != nil {
             p.pendingMiniGame = nil
             skippedPrompt = p
@@ -826,15 +832,9 @@ extension MeadowTeacherCoordinator {
     func miniGameAsk() {
         guard let g = miniGame, g.kind != .memory, g.kind != .brawl, !g.finished else { return }
         if autoChess.active {
-            if QuizLibrary.shared.activeQuestions.isEmpty && QuizLibrary.shared.questions.isEmpty {
-                autoChess.miniGameQuestion = QuizQuestion(prompt: "口头验收题（答对进入自走棋军团！）", options: [], answer: 0, difficulty: 2)
-                autoChess.miniGameShowAnswer = false
-                autoChess.miniGamePickedCorrect.removeAll()
-                autoChess.miniGamePickedWrong.removeAll()
-            } else {
-                autoChess.drawMiniGameQuestion()
-            }
-            revision += 1
+            let emptyBank = QuizLibrary.shared.activeQuestions.isEmpty && QuizLibrary.shared.questions.isEmpty
+            let autoDraw = !emptyBank && QuizDrawSettings.shared.draw != nil
+            openAutoChessQuizDock(context: .miniGame(kind: g.kind), autoDraw: autoDraw, oralMode: emptyBank)
             return
         }
         if quiz?.mode == .classwide, quiz?.attempt != nil { quiz = nil }
@@ -1073,7 +1073,7 @@ private struct MiniGameBarContent: View {
                                 .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
                     } else if model.kind == .brawl {
-                        Label("奖品已放进行囊", systemImage: "gift.fill").font(.subheadline.bold()).foregroundStyle(.orange)
+                        Label(game.autoChess.active ? "战果已自动穿戴/锻造至自走棋！" : "奖品已放进行囊", systemImage: "gift.fill").font(.subheadline.bold()).foregroundStyle(.orange)
                     } else if model.kind == .camp && model.camp?.outcome != .won {
                         Label("营地失守，没有转盘", systemImage: "shield.slash").font(.subheadline.bold()).foregroundStyle(.secondary)
                     } else {
@@ -1098,17 +1098,15 @@ private struct MiniGameBarContent: View {
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(Capsule().fill(Color.orange.opacity(0.14)))
-                    } else if model.hasPendingRound || game.quiz?.attempt != nil {
+                    } else if model.hasPendingRound || game.quiz?.attempt != nil || (game.autoChess.active && game.autoChess.quizRevealing) {
                         Button { if !game.skipQuizReveal() { model.flushNow() } } label: { Label("立即推进", systemImage: "forward.fill") }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                     }
                     Button { game.miniGameAsk() } label: { Label("出题 ⇧Q", systemImage: "questionmark.bubble.fill") }
-                        .buttonStyle(GlassIconButtonStyle(prominent: true)).disabled(game.quiz?.mode == .classwide && game.quiz?.attempt == nil)
+                        .buttonStyle(GlassIconButtonStyle(prominent: true))
+                        .disabled((game.quiz?.mode == .classwide && game.quiz?.attempt == nil) || (game.autoChess.active && game.dockContent != nil && !game.autoChess.quizRevealing))
                 }
                 Button { game.endMiniGame() } label: { Label("结束", systemImage: "xmark.circle") }.buttonStyle(GlassIconButtonStyle(tint: .red))
-            }
-            if game.autoChess.active, let q = game.autoChess.miniGameQuestion, !model.finished {
-                AutoChessMiniGameQuizRow(autoChess: game.autoChess, model: model, question: q)
             }
             if let run = model.brawl, !run.started { BrawlPowerRow(model: model, run: run) }
         }

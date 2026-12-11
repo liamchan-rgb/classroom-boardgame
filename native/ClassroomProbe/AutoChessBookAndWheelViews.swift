@@ -32,6 +32,7 @@ enum AutoChessTeamTheme {
 
 struct AutoChessBookTopBar: View {
     @ObservedObject var autoChess: AutoChessCoordinator
+    @ObservedObject private var dropTargets = BookDropTargets.shared
     var interactive = false
 
     var body: some View {
@@ -114,9 +115,37 @@ struct AutoChessBookTopBar: View {
                                 }
                                 .padding(.horizontal, 7)
                                 .frame(height: 24)
-                                .background(Color.white.opacity(burst != nil ? 0.28 : 0.14), in: Capsule())
-                                .overlay(Capsule().stroke(burst != nil ? Color.yellow : teamColor.opacity(0.65), lineWidth: burst != nil ? 1.5 : 0.8))
+                                .background(
+                                    Color.white.opacity((interactive && dropTargets.hover == hero.id) ? 0.42 : (burst != nil ? 0.28 : 0.14)),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().stroke(
+                                        (interactive && dropTargets.hover == hero.id) ? Color.yellow : (burst != nil ? Color.yellow : teamColor.opacity(0.65)),
+                                        lineWidth: (interactive && dropTargets.hover == hero.id) ? 2.4 : (burst != nil ? 1.5 : 0.8)
+                                    )
+                                )
+                                .scaleEffect((interactive && dropTargets.hover == hero.id) ? 1.12 : 1.0)
+                                .background {
+                                    if interactive {
+                                        GeometryReader { g in
+                                            Color.clear
+                                                .onAppear { dropTargets.setFrame(g.frame(in: .global), for: hero.id, source: .book) }
+                                                .onChange(of: g.frame(in: .global)) { _, rect in
+                                                    dropTargets.setFrame(rect, for: hero.id, source: .book)
+                                                }
+                                                .onDisappear { dropTargets.setFrame(nil, for: hero.id, source: .book) }
+                                        }
+                                    }
+                                }
+                                .onTapGesture {
+                                    if interactive { autoChess.praise(studentID: hero.id) }
+                                }
+                                .onLongPressGesture(minimumDuration: 0.35) {
+                                    if interactive { autoChess.highlight(studentID: hero.id) }
+                                }
                                 .animation(.spring(response: 0.28, dampingFraction: 0.65), value: burst?.id)
+                                .animation(.spring(response: 0.18, dampingFraction: 0.72), value: dropTargets.hover == hero.id)
                             }
                         }
 

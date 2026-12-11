@@ -61,12 +61,33 @@ private struct AutoChessStageObservedCanvas: View {
                 .frame(width: 1280, height: 720)
                 .allowsHitTesting(false)
 
-                // Bank Quiz Card on TV when teacher draws a shield-break question
-                if let q = autoChess.activeBankQuestion, autoChess.activeQuizLane != nil {
+                // Bank Quiz Card on TV — appears ONLY after the teacher picks/projects a question!
+                if let q = autoChess.activeBankQuestion, autoChess.quizContext != nil {
+                    let contextTitle: String = {
+                        switch autoChess.quizContext {
+                        case .bossShield(let laneIdx):
+                            if state.config.mode.isTeamMode {
+                                let tIdx = battle?.lanes.first(where: { $0.laneIndex == laneIdx })?.teamIndices.first ?? laneIdx
+                                return "\(AutoChessTeamTheme.name(for: tIdx)) · 破盾验收题"
+                            }
+                            return "全班 · 破盾验收题"
+                        case .miniGame(let kind):
+                            return "\(kind.title) · 全班作答"
+                        case .classroomBonus(let sid, let flash):
+                            if let sid, let h = state.heroes.first(where: { $0.id == sid }) {
+                                return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
+                            }
+                            return flash ? "全班 · 闪卡练习" : "全班 · 课堂加星题"
+                        case nil:
+                            return "破盾验收题"
+                        }
+                    }()
                     AutoChessQuizTVCard(
                         question: q,
                         stars: autoChess.quizStars,
-                        showAnswer: autoChess.quizShowAnswer
+                        showAnswer: autoChess.quizShowAnswer,
+                        headerTitle: contextTitle,
+                        startedAt: autoChess.quizStartedAt
                     )
                 }
 
@@ -396,286 +417,391 @@ private struct AutoChessStageObservedCanvas: View {
         tint.allowsHitTesting(false)
     }
 
-    /// Bold HD-2D territory turf washes, zone ribbons, and substantial rune-stone dividing pillars flanked by dual team rims.
+    private static func mutedTurfTint(for teamIndex: Int) -> Color {
+        switch ((teamIndex % 3) + 3) % 3 {
+        case 0: return Color(red: 0.72, green: 0.27, blue: 0.22) // Warm terracotta crimson
+        case 1: return Color(red: 0.19, green: 0.42, blue: 0.68) // Soft slate cerulean
+        default: return Color(red: 0.76, green: 0.56, blue: 0.18) // Sunlit ochre amber
+        }
+    }
+
+    /// Grounded 2.5D one-point perspective dividing flagstone/marble path (narrow at the distant treeline,
+    /// widening naturally toward the camera foreground) with foreshortened pixel pillars, muted ground-only
+    /// lighting glaze, and refined parchment camp pennants — zero flat neon strips or floating horizon bars.
     @ViewBuilder
     private func teamTerritoryAndDividers(battle: AutoChessBattleState, theme: MeadowMapTheme, now: Date) -> some View {
         let t = now.timeIntervalSinceReferenceDate
-        let pulse = 0.72 + 0.28 * abs(sin(t * 3.8))
+        let pulse = 0.68 + 0.32 * sin(t * 2.8)
         let laneCount = battle.lanes.count
-        let pillarAsset = theme == .skyIsland ? "SkyMarblePillar" : "MapPropRuinedPillar"
-        let accentAsset = theme == .skyIsland ? "SkyCrystalCluster" : "MiniGameBrazier"
+        let dividerCount = max(1, laneCount - 1)
+        let isSky = theme == .skyIsland
+        let pillarAsset = isSky ? "SkyMarblePillar" : "MapPropRuinedPillar"
+        let accentAsset = isSky ? "SkyCrystalCluster" : "MiniGameBrazier"
+        let yFar: CGFloat = isSky ? 446 : 334
+        let yNear: CGFloat = 626
+        let daisY: CGFloat = isSky ? 508 : 468
+        let topHalfW: CGFloat = laneCount == 2 ? (isSky ? 12 : 7) : (isSky ? 8.5 : 5)
+        let botHalfW: CGFloat = laneCount == 2 ? 27 : 19
+
+        let flashes: [CGFloat] = (0..<dividerCount).map { divIdx in
+            guard let fAt = choreographer.barrierFlashAt[divIdx] else { return 0 }
+            let age = now.timeIntervalSince(fAt)
+            guard age >= 0 && age < 0.75 else { return 0 }
+            return CGFloat(1.0 - age / 0.75)
+        }
 
         ZStack {
-            // 1. Per-team territory atmospheric turf washes, upper horizon stripe & frost/giant tactical tints
-            ForEach(battle.lanes) { lane in
-                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
-                let teamColor = AutoChessTeamTheme.color(for: teamIdx)
-                let zoneRect: CGRect = {
-                    if laneCount == 2 {
-                        return lane.laneIndex == 0
-                            ? CGRect(x: 0, y: 0, width: 640, height: 720)
-                            : CGRect(x: 640, y: 0, width: 640, height: 720)
-                    }
-                    let w: CGFloat = 1280.0 / 3.0
-                    return CGRect(x: CGFloat(lane.laneIndex) * w, y: 0, width: w, height: 720)
-                }()
-                let isChilled = lane.chillRemaining > 0
-                let isGiant = lane.giantBoostRemaining > 0
-
-                // Soft team ground tint (keeps HD-2D scenery lush while unmistakably marking ownership)
-                LinearGradient(
-                    colors: [
-                        .clear,
-                        teamColor.opacity(0.08),
-                        teamColor.opacity(0.18),
-                        teamColor.opacity(0.22)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(width: zoneRect.width, height: 420)
-                .position(x: zoneRect.midX, y: 495)
-
-                // Frost Freeze debuff icy territory wash
-                if isChilled {
-                    LinearGradient(
-                        colors: [.clear, Color.cyan.opacity(0.22), Color(red: 0.45, green: 0.88, blue: 1.0).opacity(0.32)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(width: zoneRect.width - 12, height: 370)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.cyan.opacity(0.75 * pulse), style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
-                    )
-                    .position(x: zoneRect.midX, y: 475)
+            // 1. Perspective-projected Canvas strictly resting on the walkable ground plane (`y = 334...626`)
+            Canvas { ctx, size in
+                func seamX(_ divIdx: Int, _ y: CGFloat) -> CGFloat {
+                    AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: laneCount, atY: y)
+                }
+                func zoneTrapezoid(_ laneIdx: Int) -> Path {
+                    let leftFar: CGFloat = laneIdx == 0 ? 0 : seamX(laneIdx - 1, yFar)
+                    let rightFar: CGFloat = laneIdx == laneCount - 1 ? size.width : seamX(laneIdx, yFar)
+                    let leftNear: CGFloat = laneIdx == 0 ? 0 : seamX(laneIdx - 1, yNear)
+                    let rightNear: CGFloat = laneIdx == laneCount - 1 ? size.width : seamX(laneIdx, yNear)
+                    var p = Path()
+                    p.move(to: CGPoint(x: leftFar, y: yFar))
+                    p.addLine(to: CGPoint(x: rightFar, y: yFar))
+                    p.addLine(to: CGPoint(x: rightNear, y: yNear))
+                    p.addLine(to: CGPoint(x: leftNear, y: yNear))
+                    p.closeSubpath()
+                    return p
                 }
 
-                // Giant Potion warm golden aura along bottom edge of turf
-                if isGiant {
-                    LinearGradient(
-                        colors: [.clear, Color.yellow.opacity(0.14), Color.orange.opacity(0.24)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(width: zoneRect.width - 12, height: 340)
-                    .position(x: zoneRect.midX, y: 485)
-                }
-
-                // Crisp horizontal colored territory border band just under the upper grass edge
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [teamColor.opacity(0.25), teamColor.opacity(0.88), teamColor.opacity(0.88), teamColor.opacity(0.25)],
-                            startPoint: .leading,
-                            endPoint: .trailing
+                // Delicate atmospheric tint glaze per trapezoidal turf (fades invisibly into the painted treeline)
+                for lane in battle.lanes {
+                    let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                    let tint = Self.mutedTurfTint(for: teamIdx)
+                    let trap = zoneTrapezoid(lane.laneIndex)
+                    ctx.fill(
+                        trap,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                tint.opacity(0.0),
+                                tint.opacity(isSky ? 0.07 : 0.08),
+                                tint.opacity(isSky ? 0.13 : 0.15)
+                            ]),
+                            startPoint: CGPoint(x: 0, y: yFar),
+                            endPoint: CGPoint(x: 0, y: yNear)
                         )
                     )
-                    .frame(width: zoneRect.width - (laneCount == 2 ? 48 : 34), height: 4)
-                    .shadow(color: teamColor.opacity(0.65), radius: 5)
-                    .position(x: zoneRect.midX, y: 294)
-
-                // Team Zone Pennant Badge (immediately anchors Red / Blue / Yellow turf at classroom distance)
-                let labelX: CGFloat = {
-                    if laneCount == 2 {
-                        return lane.laneIndex == 0 ? 116 : 1164
-                    }
-                    return zoneRect.minX + 68
-                }()
-                HStack(spacing: 4) {
-                    Text(AutoChessTeamTheme.badge(for: teamIdx))
-                        .font(.system(size: laneCount == 2 ? 11 : 10))
-                    Text("\(AutoChessTeamTheme.name(for: teamIdx))阵地")
-                        .font(.system(size: laneCount == 2 ? 12 : 10.5, weight: .black, design: .rounded))
-                    if isChilled {
-                        Text("❄\(Int(ceil(lane.chillRemaining)))s")
-                            .font(.system(size: 9.5, weight: .black))
-                            .foregroundStyle(.cyan)
-                    } else if isGiant {
-                        Text("🍄\(Int(ceil(lane.giantBoostRemaining)))s")
-                            .font(.system(size: 9.5, weight: .black))
-                            .foregroundStyle(.yellow)
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, laneCount == 2 ? 10 : 7)
-                .padding(.vertical, 3)
-                .background(
-                    LinearGradient(
-                        colors: [teamColor.opacity(0.92), teamColor.opacity(0.68)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    ),
-                    in: Capsule()
-                )
-                .overlay(Capsule().stroke(Color.white.opacity(0.82), lineWidth: 1.2))
-                .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
-                .position(x: labelX, y: 274)
-            }
-
-            // 2. Substantial Physical Rune-Stone Dividing Barriers (widen + flare brightly when crossed!)
-            let dividerCount = max(1, laneCount - 1)
-            ForEach(0..<dividerCount, id: \.self) { divIdx in
-                let baseX = AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: laneCount)
-                let leftTeam = battle.lanes[divIdx].teamIndices.first ?? divIdx
-                let rightTeam = battle.lanes[min(laneCount - 1, divIdx + 1)].teamIndices.first ?? (divIdx + 1)
-                let leftColor = AutoChessTeamTheme.color(for: leftTeam)
-                let rightColor = AutoChessTeamTheme.color(for: rightTeam)
-                let flashFrac: CGFloat = {
-                    guard let fAt = choreographer.barrierFlashAt[divIdx] else { return 0 }
-                    let age = now.timeIntervalSince(fAt)
-                    guard age >= 0 && age < 0.75 else { return 0 }
-                    return CGFloat(1.0 - age / 0.75)
-                }()
-                let jitterX: CGFloat = flashFrac > 0 ? CGFloat(sin(t * 58)) * 3.2 * flashFrac : 0
-                let dx = baseX + jitterX
-                let wallW: CGFloat = laneCount == 2 ? 32 : 22
-                let wallH: CGFloat = 392
-                let wallMidY: CGFloat = 428
-
-                ZStack {
-                    // Wide drop shadow anchoring the dividing stone border firmly onto the terrain
-                    Rectangle()
-                        .fill(Color.black.opacity(0.52))
-                        .frame(width: wallW + 14, height: wallH)
-                        .blur(radius: 4)
-
-                    // Beveled vertical rune-stone / obsidian border corridor
-                    Rectangle()
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.12, green: 0.11, blue: 0.15).opacity(0.92),
-                                    Color(red: 0.27, green: 0.25, blue: 0.30).opacity(0.94),
-                                    Color(red: 0.18, green: 0.16, blue: 0.21).opacity(0.94),
-                                    Color(red: 0.10, green: 0.09, blue: 0.13).opacity(0.92)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
+                    if lane.chillRemaining > 0 {
+                        ctx.fill(
+                            trap,
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    Color.cyan.opacity(0.0),
+                                    Color(red: 0.42, green: 0.84, blue: 0.98).opacity(0.20),
+                                    Color(red: 0.56, green: 0.90, blue: 1.0).opacity(0.30)
+                                ]),
+                                startPoint: CGPoint(x: 0, y: yFar),
+                                endPoint: CGPoint(x: 0, y: yNear)
                             )
                         )
-                        .frame(width: wallW, height: wallH)
+                    } else if lane.giantBoostRemaining > 0 {
+                        ctx.fill(
+                            trap,
+                            with: .linearGradient(
+                                Gradient(colors: [
+                                    Color.orange.opacity(0.0),
+                                    Color(red: 0.98, green: 0.78, blue: 0.32).opacity(0.16),
+                                    Color(red: 0.94, green: 0.62, blue: 0.18).opacity(0.22)
+                                ]),
+                                startPoint: CGPoint(x: 0, y: yFar),
+                                endPoint: CGPoint(x: 0, y: yNear)
+                            )
+                        )
+                    }
+                }
 
-                    // Repeating diagonal glowing chevron rune seals embedded in the barrier floor
-                    VStack(spacing: 16) {
-                        ForEach(0..<14, id: \.self) { _ in
-                            Image(systemName: "diamond.fill")
-                                .font(.system(size: laneCount == 2 ? 9 : 7))
-                                .foregroundStyle(
-                                    flashFrac > 0.05
-                                        ? Color.white
-                                        : MiniGamePalette.goldBright.opacity(0.55 + 0.35 * pulse)
-                                )
+                // Carved perspective stone flagstone border path along each seam
+                for divIdx in 0..<dividerCount {
+                    let flash = flashes[divIdx]
+                    let jitter: CGFloat = flash > 0 ? CGFloat(sin(t * 54)) * 2.4 * flash : 0
+                    let farX = seamX(divIdx, yFar) + jitter * 0.45
+                    let nearX = seamX(divIdx, yNear) + jitter
+
+                    func interpX(_ u: CGFloat) -> CGFloat { farX + (nearX - farX) * u }
+                    func interpHalfW(_ u: CGFloat) -> CGFloat { topHalfW + (botHalfW - topHalfW) * u }
+
+                    let leftTint = Self.mutedTurfTint(for: battle.lanes[divIdx].teamIndices.first ?? divIdx)
+                    let rightTint = Self.mutedTurfTint(for: battle.lanes[min(laneCount - 1, divIdx + 1)].teamIndices.first ?? (divIdx + 1))
+
+                    // Soft warm/cool ambient haze kissing the dirt beside either side of the stones (no hard color strips!)
+                    var leftGlow = Path()
+                    leftGlow.move(to: CGPoint(x: farX - topHalfW - 14, y: yFar))
+                    leftGlow.addLine(to: CGPoint(x: farX - topHalfW + 1, y: yFar))
+                    leftGlow.addLine(to: CGPoint(x: nearX - botHalfW + 2, y: yNear))
+                    leftGlow.addLine(to: CGPoint(x: nearX - botHalfW - 44, y: yNear))
+                    leftGlow.closeSubpath()
+                    ctx.fill(
+                        leftGlow,
+                        with: .linearGradient(
+                            Gradient(colors: [leftTint.opacity(0.0), leftTint.opacity(0.20)]),
+                            startPoint: CGPoint(x: nearX - botHalfW - 44, y: yNear),
+                            endPoint: CGPoint(x: nearX - botHalfW, y: yNear)
+                        )
+                    )
+
+                    var rightGlow = Path()
+                    rightGlow.move(to: CGPoint(x: farX + topHalfW - 1, y: yFar))
+                    rightGlow.addLine(to: CGPoint(x: farX + topHalfW + 14, y: yFar))
+                    rightGlow.addLine(to: CGPoint(x: nearX + botHalfW + 44, y: yNear))
+                    rightGlow.addLine(to: CGPoint(x: nearX + botHalfW - 2, y: yNear))
+                    rightGlow.closeSubpath()
+                    ctx.fill(
+                        rightGlow,
+                        with: .linearGradient(
+                            Gradient(colors: [rightTint.opacity(0.20), rightTint.opacity(0.0)]),
+                            startPoint: CGPoint(x: nearX + botHalfW, y: yNear),
+                            endPoint: CGPoint(x: nearX + botHalfW + 44, y: yNear)
+                        )
+                    )
+
+                    // Grounded sunken earth AO trench shadow under the trapezoidal flagstones
+                    var aoPath = Path()
+                    aoPath.move(to: CGPoint(x: farX - topHalfW - 4, y: yFar))
+                    aoPath.addLine(to: CGPoint(x: farX + topHalfW + 4, y: yFar))
+                    aoPath.addLine(to: CGPoint(x: nearX + botHalfW + 11, y: yNear))
+                    aoPath.addLine(to: CGPoint(x: nearX - botHalfW - 11, y: yNear))
+                    aoPath.closeSubpath()
+                    ctx.fill(aoPath, with: .color(Color(red: 0.08, green: 0.07, blue: 0.05).opacity(isSky ? 0.24 : 0.44)))
+
+                    // Recessed mortar bed
+                    var bedPath = Path()
+                    bedPath.move(to: CGPoint(x: farX - topHalfW, y: yFar))
+                    bedPath.addLine(to: CGPoint(x: farX + topHalfW, y: yFar))
+                    bedPath.addLine(to: CGPoint(x: nearX + botHalfW, y: yNear))
+                    bedPath.addLine(to: CGPoint(x: nearX - botHalfW, y: yNear))
+                    bedPath.closeSubpath()
+                    let bedColor = isSky
+                        ? Color(red: 0.42, green: 0.39, blue: 0.33).opacity(0.76)
+                        : Color(red: 0.16, green: 0.14, blue: 0.11).opacity(0.84)
+                    ctx.fill(bedPath, with: .color(bedColor))
+
+                    // Foreshortened individual weathered flagstones (`u^1.45` compression near the horizon)
+                    let slabCount = 12
+                    for s in 0..<slabCount {
+                        let u0 = pow(CGFloat(s) / CGFloat(slabCount), 1.42)
+                        let u1 = pow(CGFloat(s + 1) / CGFloat(slabCount), 1.42)
+                        let gap = (u1 - u0) * 0.14
+                        let a0 = u0 + gap * 0.5
+                        let a1 = u1 - gap * 0.5
+                        let sy0 = yFar + (yNear - yFar) * a0
+                        let sy1 = yFar + (yNear - yFar) * a1
+                        let cx0 = interpX(a0)
+                        let cx1 = interpX(a1)
+                        let hw0 = interpHalfW(a0) * 0.86
+                        let hw1 = interpHalfW(a1) * 0.86
+                        let shadeVar: Double = (s % 3 == 0 ? 0.04 : (s % 2 == 0 ? -0.03 : 0.01))
+
+                        var slab = Path()
+                        slab.move(to: CGPoint(x: cx0 - hw0, y: sy0))
+                        slab.addLine(to: CGPoint(x: cx0 + hw0, y: sy0))
+                        slab.addLine(to: CGPoint(x: cx1 + hw1, y: sy1))
+                        slab.addLine(to: CGPoint(x: cx1 - hw1, y: sy1))
+                        slab.closeSubpath()
+
+                        let topCol = isSky
+                            ? Color(red: 0.88 + shadeVar, green: 0.85 + shadeVar, blue: 0.78 + shadeVar).opacity(0.92)
+                            : Color(red: 0.56 + shadeVar, green: 0.52 + shadeVar, blue: 0.44 + shadeVar).opacity(0.88)
+                        let botCol = isSky
+                            ? Color(red: 0.73 + shadeVar, green: 0.69 + shadeVar, blue: 0.61 + shadeVar).opacity(0.92)
+                            : Color(red: 0.39 + shadeVar, green: 0.36 + shadeVar, blue: 0.30 + shadeVar).opacity(0.90)
+                        ctx.fill(
+                            slab,
+                            with: .linearGradient(
+                                Gradient(colors: [topCol, botCol]),
+                                startPoint: CGPoint(x: cx0, y: sy0),
+                                endPoint: CGPoint(x: cx1, y: sy1)
+                            )
+                        )
+                        // Subtle warm sunlit north-edge highlight on each stone slab
+                        var bevel = Path()
+                        bevel.move(to: CGPoint(x: cx0 - hw0 * 0.92, y: sy0 + 0.8))
+                        bevel.addLine(to: CGPoint(x: cx0 + hw0 * 0.92, y: sy0 + 0.8))
+                        ctx.stroke(bevel, with: .color(Color(red: 1.0, green: 0.97, blue: 0.88).opacity(isSky ? 0.65 : 0.36)), lineWidth: max(0.8, 1.8 * a0))
+
+                        // Subtle mossy stone specks on Meadow outer joints
+                        if !isSky && s >= 2 && s % 2 == 1 {
+                            let side: CGFloat = s % 4 == 1 ? -1 : 1
+                            let mx = cx1 + side * (hw1 + 1.5)
+                            let mr = 2.0 + 3.2 * a1
+                            ctx.fill(
+                                Path(ellipseIn: CGRect(x: mx - mr, y: sy1 - mr * 0.55, width: mr * 2, height: mr * 1.1)),
+                                with: .color(Color(red: 0.28, green: 0.40, blue: 0.20).opacity(0.68))
+                            )
                         }
                     }
 
-                    // Dual adjacent team glowing edge rims framing left vs right territory clearly
-                    HStack(spacing: 0) {
-                        Rectangle()
-                            .fill(leftColor)
-                            .frame(width: laneCount == 2 ? 3.8 : 3.0, height: wallH)
-                            .shadow(color: leftColor, radius: 6)
-                        Spacer()
-                        Rectangle()
-                            .fill(rightColor)
-                            .frame(width: laneCount == 2 ? 3.8 : 3.0, height: wallH)
-                            .shadow(color: rightColor, radius: 6)
+                    // Recessed carved gilt rune seam pulsing softly down the stone centerline
+                    var core = Path()
+                    core.move(to: CGPoint(x: farX, y: yFar + 4))
+                    core.addLine(to: CGPoint(x: nearX, y: yNear - 4))
+                    let runeGlowColor = flash > 0.05
+                        ? Color(red: 1.0, green: 0.96, blue: 0.78).opacity(Double(0.55 + 0.45 * flash))
+                        : Color(red: 0.96, green: 0.80, blue: 0.40).opacity(0.28 + 0.20 * pulse)
+                    ctx.stroke(core, with: .color(runeGlowColor), lineWidth: (laneCount == 2 ? 2.0 : 1.5) + flash * 6.0)
+
+                    // Flat foreshortened circular medallion inlaid where the shared mystery crate hovers
+                    let midU: CGFloat = (daisY - yFar) / (yNear - yFar)
+                    let midX = interpX(midU)
+                    let daisRx: CGFloat = (laneCount == 2 ? 26 : 19)
+                    let daisRy: CGFloat = daisRx * 0.34
+                    let daisRect = CGRect(x: midX - daisRx, y: daisY - daisRy, width: daisRx * 2, height: daisRy * 2)
+                    ctx.fill(Path(ellipseIn: daisRect), with: .color(isSky ? Color(red: 0.86, green: 0.82, blue: 0.72).opacity(0.88) : Color(red: 0.44, green: 0.40, blue: 0.33).opacity(0.88)))
+                    ctx.stroke(Path(ellipseIn: daisRect.insetBy(dx: 2, dy: 1)), with: .color(runeGlowColor), lineWidth: 1.4 + flash * 1.6)
+
+                    // Soft warm golden ripple ellipse painted onto the ground when a mob/gadget vaults across!
+                    if flash > 0.06 {
+                        let expand = 1.0 - flash
+                        let rx = daisRx + expand * 78
+                        let ry = rx * 0.34
+                        let rRect = CGRect(x: midX - rx, y: daisY - ry, width: rx * 2, height: ry * 2)
+                        ctx.stroke(Path(ellipseIn: rRect), with: .color(Color(red: 1.0, green: 0.94, blue: 0.70).opacity(Double(flash) * 0.88)), lineWidth: 3.0 * flash)
                     }
-                    .frame(width: wallW)
 
-                    // Vertical energy beam flare extending skyward when a monster or gadget smashes across!
-                    Rectangle()
-                        .fill(
-                            LinearGradient(
-                                colors: [.clear, Color.yellow.opacity(0.42 + 0.58 * flashFrac), Color.white.opacity(0.55 + 0.45 * flashFrac), Color.yellow.opacity(0.38 + 0.58 * flashFrac), .clear],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(width: (laneCount == 2 ? 4 : 2.5) + flashFrac * 12, height: wallH + 64)
-                        .shadow(color: flashFrac > 0 ? .white : .orange, radius: 8 + flashFrac * 14)
+                    // Soft ambient torch / crystal pools kissing the flagstones at the far and near boundary pillars
+                    let poolColor = isSky ? Color(red: 0.62, green: 0.90, blue: 1.0) : Color(red: 1.0, green: 0.76, blue: 0.36)
+                    let farPool = CGRect(x: farX - 24, y: yFar - 6, width: 48, height: 18)
+                    ctx.fill(Path(ellipseIn: farPool), with: .color(poolColor.opacity(0.18 + 0.06 * pulse)))
+                    let nearPool = CGRect(x: nearX - 54, y: 562, width: 108, height: 34)
+                    ctx.fill(Path(ellipseIn: nearPool), with: .color(poolColor.opacity(0.24 + 0.08 * pulse)))
+                }
+            }
+            .frame(width: 1280, height: 720)
 
-                    if flashFrac > 0.08 {
-                        Circle()
-                            .stroke(Color.white.opacity(Double(flashFrac) * 0.92), lineWidth: 3.5)
-                            .frame(width: 44 + (1.0 - flashFrac) * 96, height: 44 + (1.0 - flashFrac) * 96)
-                            .offset(y: -44)
+            // 2. Refined parchment storybook camp pennant emblems (no neon horizontal tape cutting through trees!)
+            ForEach(battle.lanes) { lane in
+                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                let sealColor = Self.mutedTurfTint(for: teamIdx)
+                let labelX: CGFloat = {
+                    if laneCount == 2 { return lane.laneIndex == 0 ? 114 : 1166 }
+                    switch lane.laneIndex {
+                    case 0: return 106
+                    case 1: return 534
+                    default: return 958
+                    }
+                }()
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(sealColor)
+                        .frame(width: laneCount == 2 ? 10 : 8.5, height: laneCount == 2 ? 10 : 8.5)
+                        .overlay(Circle().stroke(Color(red: 0.95, green: 0.87, blue: 0.66), lineWidth: 1.1))
+                    Text("\(AutoChessTeamTheme.name(for: teamIdx))阵地")
+                        .font(.system(size: laneCount == 2 ? 12 : 10.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(Color(red: 0.19, green: 0.16, blue: 0.12))
+                    if lane.chillRemaining > 0 {
+                        Text("❄\(Int(ceil(lane.chillRemaining)))s")
+                            .font(.system(size: 9.5, weight: .black))
+                            .foregroundStyle(Color(red: 0.08, green: 0.48, blue: 0.68))
+                    } else if lane.giantBoostRemaining > 0 {
+                        Text("🍄\(Int(ceil(lane.giantBoostRemaining)))s")
+                            .font(.system(size: 9.5, weight: .black))
+                            .foregroundStyle(Color(red: 0.76, green: 0.36, blue: 0.06))
                     }
                 }
-                .mask(
-                    LinearGradient(
-                        colors: [.clear, .white, .white, .white, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .position(x: dx, y: wallMidY)
+                .padding(.horizontal, laneCount == 2 ? 11 : 8)
+                .padding(.vertical, 3.5)
+                .background(Color(red: 0.96, green: 0.94, blue: 0.88).opacity(0.88), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color(red: 0.62, green: 0.52, blue: 0.34).opacity(0.82), lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
+                .position(x: labelX, y: 286)
+            }
 
-                // Top & bottom real HD-2D stone/marble pillars + flickering braziers/crystals anchoring the divider!
-                let pillarH: CGFloat = laneCount == 2 ? 78 : 58
-                let accentH: CGFloat = laneCount == 2 ? 48 : 36
+            // 3. Foreshortened HD-2D boundary pillars & braziers/crystals (distant = ~0.5× scale, foreground = 1.0× scale!)
+            ForEach(0..<dividerCount, id: \.self) { divIdx in
+                let farX = AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: laneCount, atY: yFar)
+                let nearX = AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: laneCount, atY: 576)
+                let flash = flashes[divIdx]
+                let farPillarH: CGFloat = laneCount == 2 ? 44 : 36
+                let farAccentH: CGFloat = laneCount == 2 ? 27 : 22
+                let nearPillarH: CGFloat = laneCount == 2 ? 86 : 68
+                let nearAccentH: CGFloat = laneCount == 2 ? 50 : 40
+                let leftSeal = Self.mutedTurfTint(for: battle.lanes[divIdx].teamIndices.first ?? divIdx)
+                let rightSeal = Self.mutedTurfTint(for: battle.lanes[min(laneCount - 1, divIdx + 1)].teamIndices.first ?? (divIdx + 1))
+
+                // Distant treeline pillar + brazier/crystal (smaller & softer for aerial depth)
+                Ellipse()
+                    .fill(Color.black.opacity(0.30))
+                    .frame(width: farPillarH * 0.95, height: farPillarH * 0.28)
+                    .position(x: farX, y: yFar + 2)
                 if let pImg = UIImage(named: pillarAsset) {
                     Image(uiImage: pImg)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(height: pillarH)
-                        .shadow(color: .black.opacity(0.55), radius: 5, y: 3)
-                        .position(x: dx, y: 298)
-                    Image(uiImage: pImg)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(height: pillarH * 1.05)
-                        .shadow(color: .black.opacity(0.6), radius: 6, y: 3)
-                        .position(x: dx, y: 568)
+                        .frame(height: farPillarH)
+                        .opacity(0.92)
+                        .position(x: farX, y: yFar - farPillarH * 0.38)
                 }
                 if let aImg = UIImage(named: accentAsset) {
                     Image(uiImage: aImg)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(height: accentH)
-                        .position(x: dx, y: 332)
+                        .frame(height: farAccentH)
+                        .position(x: farX, y: yFar - farAccentH * 0.14)
+                }
+
+                // Foreground rim pillar + brazier/crystal (larger, anchoring true oblique 2.5D depth)
+                Ellipse()
+                    .fill(Color.black.opacity(0.42))
+                    .frame(width: nearPillarH * 0.92, height: nearPillarH * 0.28)
+                    .position(x: nearX, y: 586)
+                if let pImg = UIImage(named: pillarAsset) {
+                    Image(uiImage: pImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(height: nearPillarH)
+                        .shadow(color: .black.opacity(0.42), radius: 5, y: 3)
+                        .position(x: nearX, y: 584 - nearPillarH * 0.42)
+                }
+                if let aImg = UIImage(named: accentAsset) {
                     Image(uiImage: aImg)
                         .resizable()
                         .interpolation(.none)
                         .scaledToFit()
-                        .frame(height: accentH)
-                        .position(x: dx, y: 544)
+                        .frame(height: nearAccentH)
+                        .position(x: nearX, y: 580 - nearAccentH * 0.22)
                 }
 
-                // Bold Duel Crest crowning each dividing barrier
+                // Refined brass-rimmed duel medallion hovering calmly above the far boundary pillar
                 if laneCount == 2 {
                     ZStack {
+                        if flash > 0.05 {
+                            Circle()
+                                .fill(Color(red: 1.0, green: 0.92, blue: 0.62).opacity(Double(flash) * 0.55))
+                                .frame(width: 72, height: 72)
+                        }
                         Circle()
-                            .fill(MiniGamePalette.goldBright.opacity(0.28 * pulse + 0.45 * flashFrac))
-                            .frame(width: 74, height: 74)
-                        Circle()
-                            .fill(LinearGradient(colors: [leftColor, rightColor], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: 56, height: 56)
-                            .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 3))
-                            .shadow(color: .black.opacity(0.6), radius: 8, y: 3)
+                            .fill(LinearGradient(colors: [leftSeal, rightSeal], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: 46, height: 46)
+                            .overlay(Circle().stroke(Color(red: 0.95, green: 0.85, blue: 0.56), lineWidth: 2.5))
+                            .shadow(color: .black.opacity(0.42), radius: 6, y: 3)
                         Text("VS")
-                            .font(.system(size: 20, weight: .black, design: .rounded))
+                            .font(.system(size: 16, weight: .black, design: .rounded))
                             .foregroundStyle(.white)
                     }
-                    .scaleEffect(1.0 + flashFrac * 0.22)
-                    .position(x: dx, y: 208)
+                    .scaleEffect(1.0 + flash * 0.18)
+                    .position(x: farX, y: 212)
                 } else {
-                    HStack(spacing: 2) {
-                        Text(AutoChessTeamTheme.badge(for: leftTeam))
+                    HStack(spacing: 3) {
+                        Circle().fill(leftSeal).frame(width: 8, height: 8)
                         Text("⚔")
-                            .font(.system(size: 11, weight: .black))
-                            .foregroundStyle(MiniGamePalette.goldBright)
-                        Text(AutoChessTeamTheme.badge(for: rightTeam))
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(Color(red: 0.48, green: 0.36, blue: 0.14))
+                        Circle().fill(rightSeal).frame(width: 8, height: 8)
                     }
-                    .font(.system(size: 10))
                     .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.black.opacity(0.80), in: Capsule())
-                    .overlay(Capsule().stroke(flashFrac > 0.1 ? Color.white : MiniGamePalette.goldBright, lineWidth: 1.6))
-                    .scaleEffect(1.0 + flashFrac * 0.20)
-                    .position(x: dx, y: 244)
+                    .background(Color(red: 0.96, green: 0.94, blue: 0.88).opacity(0.88), in: Capsule())
+                    .overlay(Capsule().stroke(Color(red: 0.64, green: 0.52, blue: 0.32), lineWidth: 1.2))
+                    .shadow(color: .black.opacity(0.30), radius: 3, y: 2)
+                    .scaleEffect(1.0 + flash * 0.16)
+                    .position(x: farX, y: yFar - (isSky ? 54 : 60))
                 }
             }
         }
@@ -965,22 +1091,23 @@ private struct AutoChessStageObservedCanvas: View {
                         laneCount: laneCount,
                         kind: battle.kind
                     )
-                    // Faint vertical depth tick along the walkable plane (kept cleanly inside sunlit grass)
+                    // Delicate perspective depth tick resting on the walkable ground plane
+                    let farOffset = (640 - rx) * 0.06
+                    let nearOffset = (rx - 640) * 0.04
                     Path { p in
-                        p.move(to: CGPoint(x: rx, y: 318))
-                        p.addLine(to: CGPoint(x: rx, y: 562))
+                        p.move(to: CGPoint(x: rx + farOffset, y: 338))
+                        p.addLine(to: CGPoint(x: rx + nearOffset, y: 558))
                     }
-                    .stroke(entry.tint.opacity(0.28), style: StrokeStyle(lineWidth: 1.4, dash: [5, 6]))
+                    .stroke(Color.white.opacity(0.20), style: StrokeStyle(lineWidth: 1.1, dash: [4, 7]))
 
-                    // Row pill sits above the upper unit edge so foreground rocks never obscure it.
                     Text(isSolo ? entry.full : (isTwo ? entry.mid : entry.mini))
-                        .font(.system(size: isSolo ? 10.5 : 9.5, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.94))
-                        .padding(.horizontal, isSolo ? 8 : 5.5)
-                        .padding(.vertical, 2)
-                        .background(Color.black.opacity(0.56), in: Capsule())
-                        .overlay(Capsule().stroke(entry.tint.opacity(0.75), lineWidth: 1.0))
-                        .position(x: rx, y: isSolo ? 306 : 316)
+                        .font(.system(size: isSolo ? 10 : 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color(red: 0.98, green: 0.96, blue: 0.90).opacity(0.92))
+                        .padding(.horizontal, isSolo ? 7.5 : 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.black.opacity(0.42), in: Capsule())
+                        .overlay(Capsule().stroke(Color(red: 0.96, green: 0.90, blue: 0.72).opacity(0.45), lineWidth: 0.8))
+                        .position(x: rx + farOffset, y: isSolo ? 316 : 322)
                 }
             }
         }
@@ -1860,60 +1987,259 @@ private struct AutoChessGroundPrepOverlay: View {
     }
 }
 
-// MARK: - Bank Quiz Card Overlay on TV
+// MARK: - Bank Quiz Card Overlay on TV (Styled 1:1 with native `MeadowQuizCard`, supports Tab compact toggle!)
 
 struct AutoChessQuizTVCard: View {
     let question: QuizQuestion
     let stars: Int
     let showAnswer: Bool
+    var headerTitle: String = "破盾验收题"
+    var startedAt: Date = Date()
+    @ObservedObject private var layout = QuizCardLayout.shared
+
+    private static let panelBG = Color(red: 0.95, green: 0.98, blue: 0.98)
+    private static let ink = Color(red: 0.09, green: 0.25, blue: 0.31)
+    private static let muted = Color(red: 0.30, green: 0.41, blue: 0.46)
+    private static let gold = Color(red: 0.74, green: 0.52, blue: 0.12)
+    private static let primary = Color(red: 0.09, green: 0.42, blue: 0.53)
+    private static let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
+    private static let circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
+
+    private var starsText: String {
+        let clamped = min(3, max(1, stars))
+        return String(repeating: "★", count: clamped) + String(repeating: "☆", count: 3 - clamped)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("⚡ 破盾验收题 " + String(repeating: "★", count: min(3, max(1, stars))))
-                    .font(.system(size: 16, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(Color.purple, in: Capsule())
-                Spacer()
-                Text(question.type.title)
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
+        let compact = layout.compact
+        ZStack {
+            if !compact {
+                Color(red: 0.05, green: 0.15, blue: 0.18).opacity(0.32)
+                    .allowsHitTesting(false)
             }
+            cardBody(compact: compact)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .topTrailing : .center)
+                .padding(compact ? EdgeInsets(top: 112, leading: 20, bottom: 20, trailing: 24) : EdgeInsets(top: 28, leading: 40, bottom: 28, trailing: 40))
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: compact)
+        .allowsHitTesting(false)
+    }
+
+    private func cardBody(compact: Bool) -> some View {
+        let scoreGain = AutoChessAnswerKind.quiz(stars: stars).scoreValue
+        let hasBattery = AutoChessAnswerKind.quiz(stars: stars).batteryGain > 0
+        let rewardHint = hasBattery ? "答对 +\(scoreGain) 分 +1⚡" : "答对 +\(scoreGain) 分"
+
+        return VStack(alignment: .leading, spacing: compact ? 10 : 18) {
+            // Header row matching `MeadowQuizCard`
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: question.type == .flashcard ? "rectangle.on.rectangle.angled" : "person.3.fill")
+                        .foregroundStyle(Self.gold)
+                    Text("\(headerTitle) · \(question.type.title) \(starsText)")
+                        .foregroundStyle(Self.ink)
+                    if !compact {
+                        Text("· \(rewardHint)")
+                            .foregroundStyle(Self.gold)
+                    }
+                }
+                .font(.system(size: compact ? 14 : 18, weight: .bold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.68)
+
+                Spacer(minLength: 8)
+
+                TimelineView(.periodic(from: startedAt, by: 0.5)) { ctx in
+                    let left = max(0, question.timeLimit - Int(ctx.date.timeIntervalSince(startedAt)))
+                    let label = showAnswer ? "已揭晓" : (left == 0 ? "时间到" : String(format: "%d:%02d", left / 60, left % 60))
+                    Text(label)
+                        .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, compact ? 12 : 16)
+                        .padding(.vertical, compact ? 4 : 6)
+                        .background(showAnswer ? Color.green : (left <= 10 ? Color.orange : Self.primary), in: Capsule())
+                }
+            }
+
+            // Question body by exact `QuizQuestion.type` — NEVER leaks flashcard answers before reveal!
+            switch question.type {
+            case .flashcard:
+                flashcardContent(compact: compact)
+            case .choice:
+                choiceContent(compact: compact)
+            case .fill:
+                fillContent(compact: compact)
+            case .reading:
+                readingContent(compact: compact)
+            }
+        }
+        .padding(compact ? 18 : 28)
+        .frame(width: compact ? 470 : (question.type == .reading ? 980 : 820))
+        .background(Self.panelBG.opacity(compact ? 0.95 : 0.97), in: RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous).stroke(Color.white, lineWidth: compact ? 1.8 : 2.2))
+        .shadow(color: Color(red: 0.05, green: 0.14, blue: 0.18).opacity(0.28), radius: compact ? 16 : 24, y: compact ? 8 : 10)
+    }
+
+    @ViewBuilder
+    private func flashcardContent(compact: Bool) -> some View {
+        let backText: String = {
+            guard let part = question.parts.first, part.options.indices.contains(part.answer) else { return "" }
+            return part.options[part.answer]
+        }()
+        let isSentence = question.prompt.count > 22
+        VStack(spacing: compact ? 8 : 14) {
+            if showAnswer {
+                Text(question.prompt)
+                    .font(.system(size: compact ? 19 : 30, weight: .bold, design: .rounded))
+                    .foregroundStyle(Self.muted)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.55)
+                Text(backText.isEmpty ? "（口头核对）" : backText)
+                    .font(.system(size: compact ? 38 : 66, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color(red: 0.11, green: 0.58, blue: 0.28))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.4)
+            } else {
+                Text(question.prompt)
+                    .font(.system(size: compact ? (isSentence ? 28 : 44) : (isSentence ? 46 : 72), weight: .heavy, design: .rounded))
+                    .foregroundStyle(Self.ink)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.35)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: compact ? 112 : 220)
+        .padding(.horizontal, compact ? 16 : 28)
+        .padding(.vertical, compact ? 14 : 24)
+        .background(Color.white.opacity(0.68), in: RoundedRectangle(cornerRadius: compact ? 16 : 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 16 : 24, style: .continuous).stroke(Color.white, lineWidth: 2))
+    }
+
+    @ViewBuilder
+    private func choiceContent(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 16) {
             Text(question.prompt)
-                .font(.system(size: 26, weight: .heavy, design: .rounded))
-                .foregroundStyle(GameTheme.ink)
+                .font(.system(size: compact ? 21 : 31, weight: .bold, design: .rounded))
+                .foregroundStyle(Self.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            let part = question.parts.first
-            if let options = part?.options, !options.isEmpty {
-                let letters = ["A", "B", "C", "D"]
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    ForEach(Array(options.enumerated()), id: \.offset) { idx, opt in
-                        let isRight = showAnswer && part?.answer == idx
-                        HStack(spacing: 8) {
-                            Text(idx < letters.count ? letters[idx] : "\(idx + 1)")
-                                .font(.system(size: 15, weight: .black))
+            if let part = question.parts.first, !part.options.isEmpty {
+                let cols = part.options.count <= 4
+                    ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+                    : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                LazyVGrid(columns: cols, spacing: compact ? 8 : 12) {
+                    ForEach(Array(part.options.enumerated()), id: \.offset) { idx, opt in
+                        let isRight = showAnswer && part.answer == idx
+                        let letter = idx < Self.letters.count ? Self.letters[idx] : "\(idx + 1)"
+                        HStack(spacing: compact ? 8 : 12) {
+                            Text(letter)
+                                .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
                                 .foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
-                                .background(isRight ? Color.green : GameTheme.primary, in: Circle())
+                                .frame(width: compact ? 28 : 38, height: compact ? 28 : 38)
+                                .background(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Self.primary, in: Circle())
                             Text(opt)
-                                .font(.system(size: 18, weight: .bold))
-                                .foregroundStyle(GameTheme.ink)
-                            Spacer()
+                                .font(.system(size: compact ? 17 : 24, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Self.ink)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.6)
+                            Spacer(minLength: 4)
+                            if isRight {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: compact ? 18 : 24))
+                                    .foregroundStyle(Color(red: 0.13, green: 0.62, blue: 0.30))
+                            }
                         }
-                        .padding(10)
-                        .background(isRight ? Color.green.opacity(0.22) : Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(isRight ? Color.green : .white, lineWidth: isRight ? 2 : 1))
+                        .padding(.horizontal, compact ? 10 : 14)
+                        .padding(.vertical, compact ? 9 : 13)
+                        .background(
+                            (isRight ? Color.green.opacity(0.18) : Color.white.opacity(0.72)),
+                            in: RoundedRectangle(cornerRadius: compact ? 11 : 15, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: compact ? 11 : 15, style: .continuous)
+                                .stroke(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Color.white.opacity(0.95), lineWidth: isRight ? 2.2 : 1.2)
+                        )
                     }
                 }
             }
         }
-        .padding(22)
-        .frame(width: 680)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(.white, lineWidth: 2))
-        .shadow(color: .black.opacity(0.45), radius: 22, y: 10)
+    }
+
+    @ViewBuilder
+    private func fillContent(compact: Bool) -> some View {
+        let formatted: String = {
+            var s = question.prompt
+            for (idx, part) in question.parts.enumerated() {
+                let marker = "{{\(idx + 1)}}"
+                let badge = idx < Self.circled.count ? Self.circled[idx] : "(\(idx + 1))"
+                let right = part.options.indices.contains(part.answer) ? part.options[part.answer] : ""
+                let replacement = showAnswer ? "【\(right)】" : " \(badge) ______ "
+                s = s.replacingOccurrences(of: marker, with: replacement)
+            }
+            return s
+        }()
+        VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+            Text(formatted)
+                .font(.system(size: compact ? 20 : 30, weight: .bold, design: .rounded))
+                .foregroundStyle(showAnswer ? Color(red: 0.10, green: 0.45, blue: 0.25) : Self.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if question.parts.count == 1, let part = question.parts.first, part.options.count >= 2 {
+                FlowRow(spacing: 10) {
+                    ForEach(Array(part.options.enumerated()), id: \.offset) { idx, opt in
+                        let isRight = showAnswer && idx == part.answer
+                        let letter = idx < Self.letters.count ? Self.letters[idx] : "\(idx + 1)"
+                        Text("\(letter). \(opt)")
+                            .font(.system(size: compact ? 16 : 21, weight: .semibold, design: .rounded))
+                            .foregroundStyle(isRight ? .white : Self.ink)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+        .padding(compact ? 12 : 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func readingContent(compact: Bool) -> some View {
+        let passageView = Text(question.passage ?? question.prompt)
+            .font(.system(size: compact ? 14 : 20, weight: .medium))
+            .foregroundStyle(Self.ink)
+            .lineSpacing(compact ? 3 : 5)
+            .padding(compact ? 10 : 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+        let qsView = VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(question.parts.enumerated()), id: \.offset) { idx, part in
+                let right = part.options.indices.contains(part.answer) ? part.options[part.answer] : ""
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(idx + 1). \(part.prompt ?? "")")
+                        .font(.system(size: compact ? 13 : 18, weight: .bold))
+                        .foregroundStyle(Self.ink)
+                    if showAnswer && !right.isEmpty {
+                        Text("✓ \(right)")
+                            .font(.system(size: compact ? 12.5 : 17, weight: .heavy))
+                            .foregroundStyle(Color(red: 0.13, green: 0.62, blue: 0.30))
+                    }
+                }
+            }
+        }
+        .padding(compact ? 10 : 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+        if compact {
+            VStack(spacing: 8) { passageView; qsView }
+        } else {
+            HStack(alignment: .top, spacing: 14) { passageView; qsView }
+        }
     }
 }
 
@@ -2307,29 +2633,44 @@ struct AutoChessTeacherBattleBar: View {
                         .buttonStyle(GlassIconButtonStyle(tint: .red))
                     }
 
-                    if let lane = waitingLanes.first {
-                        shieldQuizConsole(lane: lane, state: state)
-                    } else {
-                        HStack(spacing: 6) {
-                            Text("随手加星：")
+                    if !waitingLanes.isEmpty {
+                        HStack(spacing: 8) {
+                            Label("Boss 护盾已锁 · 请主动选题：", systemImage: "bolt.shield.fill")
                                 .font(.caption.bold())
-                                .foregroundStyle(GameTheme.muted)
-                            ForEach(state.heroes) { hero in
+                                .foregroundStyle(.purple)
+                            ForEach(waitingLanes) { lane in
+                                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                                let label = state.config.mode.isTeamMode
+                                    ? "\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx)) · 选题破盾"
+                                    : "⚡ 打开破盾选题 (⇧Q)"
+                                let isOpenHere: Bool = {
+                                    if case .bossShield(let activeIdx) = autoChess.quizContext, activeIdx == lane.laneIndex {
+                                        return game.dockContent != nil
+                                    }
+                                    return false
+                                }()
                                 Button {
-                                    autoChess.praise(studentID: hero.id)
+                                    game.openAutoChessQuizDock(context: .bossShield(laneIndex: lane.laneIndex), autoDraw: false)
                                 } label: {
-                                    Text("\(hero.name) +1")
-                                        .font(.caption.bold())
+                                    Label(isOpenHere ? "\(label)（已展开）" : label, systemImage: "list.bullet.rectangle")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: !isOpenHere))
+                            }
+                            if let firstLane = waitingLanes.first {
+                                Button {
+                                    game.openAutoChessQuizDock(context: .bossShield(laneIndex: firstLane.laneIndex), autoDraw: true)
+                                } label: {
+                                    Label("随机抽一题", systemImage: "shuffle")
+                                }
+                                .buttonStyle(GlassIconButtonStyle())
+                                Button {
+                                    game.openAutoChessQuizDock(context: .bossShield(laneIndex: firstLane.laneIndex), oralMode: true)
+                                } label: {
+                                    Label("口头判题", systemImage: "mic.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle())
                             }
-                            Button {
-                                autoChess.classRead()
-                            } label: {
-                                Text("全班 +1")
-                                    .font(.caption.bold())
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                            Spacer(minLength: 0)
                         }
                     }
                 }
@@ -2339,302 +2680,599 @@ struct AutoChessTeacherBattleBar: View {
             .glassPanel(radius: 18, padding: 0)
         }
     }
-
-    /// Mini-Game-Grade Shield-Break Quiz Console (aligned with ClassQuizPanel):
-    /// Auto-draws from QuizLibrary, shows Teacher Question + Green Answer inline, supports A–D per-student choice grid
-    /// OR ✓/✗ flashcard grid, inline course picker, 1-click all right/wrong, and TV reveal + shatter!
-    private func shieldQuizConsole(lane: AutoChessLaneBattle, state: AutoChessState) -> some View {
-        let laneHeroes = state.heroes.filter { !state.config.mode.isTeamMode || lane.teamIndices.contains($0.teamIndex) }
-        let teamTitle = state.config.mode.isTeamMode
-            ? "\(AutoChessTeamTheme.badge(for: lane.teamIndices.first ?? lane.laneIndex)) \(AutoChessTeamTheme.name(for: lane.teamIndices.first ?? lane.laneIndex))"
-            : "全班"
-        let bank = autoChess.currentQuizBank()
-        let q = autoChess.activeBankQuestion
-        let options = q?.parts.first?.options ?? []
-        let useChoiceGrid = (q?.type == .choice || q?.type == .fill) && options.count >= 2 && (q?.parts.count ?? 1) == 1
-        let letters = ["A", "B", "C", "D", "E", "F"]
-        let rightCount = autoChess.quizSelectedCorrect.count
-        let answeredCount = autoChess.quizSelectedCorrect.count + autoChess.quizSelectedWrong.count
-        let willBreak = rightCount > 0 && rightCount * 2 >= max(1, answeredCount)
-
-        return VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Header + Quiz Bank Controls
-            HStack(spacing: 8) {
-                Text("⚡ \(teamTitle) · 破盾题")
-                    .font(.callout.bold())
-                    .foregroundStyle(.purple)
-
-                Button {
-                    autoChess.drawBankQuestionForQuiz()
-                } label: {
-                    Label(q == nil ? "抽一题" : "换一题", systemImage: "arrow.triangle.2.circlepath")
-                }
-                .buttonStyle(GlassIconButtonStyle(tint: .purple))
-
-                if !bank.isEmpty {
-                    Button {
-                        autoChess.quizPickerOpen.toggle()
-                    } label: {
-                        Label(autoChess.quizPickerOpen ? "收起题单" : "题库选题(\(bank.count))", systemImage: "list.bullet.rectangle")
-                    }
-                    .buttonStyle(GlassIconButtonStyle())
-                }
-
-                if q != nil {
-                    Button {
-                        autoChess.clearBankQuestion()
-                    } label: {
-                        Label("口头出题", systemImage: "mic.fill")
-                    }
-                    .buttonStyle(GlassIconButtonStyle())
-                }
-
-                Picker("星级", selection: $autoChess.quizStars) {
-                    Text("★").tag(1)
-                    Text("★★").tag(2)
-                    Text("★★★").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 128)
-
-                Spacer()
-
-                Button {
-                    autoChess.markAllQuizStudents(laneHeroes: laneHeroes, correct: true)
-                } label: {
-                    Text("全员 ✓")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(GlassIconButtonStyle(tint: .green))
-
-                Button {
-                    autoChess.markAllQuizStudents(laneHeroes: laneHeroes, correct: false)
-                } label: {
-                    Text("全员 ✗")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(GlassIconButtonStyle(tint: .red))
-            }
-
-            // Row 2: Teacher-only Question Prompt + Green Correct Answer (exact ClassQuizPanel convenience!)
-            if let q {
-                let answers = q.parts.compactMap { part in
-                    part.options.indices.contains(part.answer) ? part.options[part.answer] : nil
-                }
-                HStack(spacing: 10) {
-                    Text("[\(q.type.title)] \(q.prompt)")
-                        .font(.callout.bold())
-                        .foregroundStyle(GameTheme.ink)
-                        .lineLimit(2)
-                    Spacer(minLength: 6)
-                    if !answers.isEmpty {
-                        Label(answers.joined(separator: " / "), systemImage: "checkmark.circle.fill")
-                            .font(.callout.bold())
-                            .foregroundStyle(.green)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.white.opacity(0.70), in: RoundedRectangle(cornerRadius: 10))
-            }
-
-            // Optional inline scrollable course question picker (just like ClassQuizPickPanel!)
-            if autoChess.quizPickerOpen && !bank.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(bank.prefix(24).enumerated()), id: \.offset) { idx, item in
-                            let selected = item.prompt == q?.prompt
-                            Button {
-                                autoChess.pickBankQuestion(item)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("#\(idx + 1) \(item.type.title) " + String(repeating: "★", count: min(3, max(1, item.level))))
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(selected ? .white.opacity(0.9) : GameTheme.muted)
-                                    Text(item.prompt)
-                                        .font(.caption.bold())
-                                        .lineLimit(1)
-                                        .foregroundStyle(selected ? .white : GameTheme.ink)
-                                }
-                                .frame(width: 170, alignment: .leading)
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(selected ? Color.purple : Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            // Row 3: Per-Student Grading Grid (Choice A–D buttons OR Flashcard ✓/✗ buttons, matching ClassQuizPanel!)
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(laneHeroes) { hero in
-                            let isRight = autoChess.quizSelectedCorrect.contains(hero.id)
-                            let isWrong = autoChess.quizSelectedWrong.contains(hero.id)
-                            let picked = autoChess.quizChoices[hero.id]
-                            let rightIdx = q?.parts.first?.answer ?? 0
-
-                            HStack(spacing: 4) {
-                                Text(hero.name)
-                                    .font(.caption.bold())
-                                    .foregroundStyle(isRight ? .green : (isWrong ? .red : GameTheme.ink))
-                                if useChoiceGrid {
-                                    ForEach(0..<min(4, options.count), id: \.self) { optIdx in
-                                        let on = picked == optIdx
-                                        let chipColor: Color = on ? (optIdx == rightIdx ? .green : .red) : Color.white.opacity(0.8)
-                                        Button {
-                                            autoChess.setStudentChoice(hero.id, optionIndex: optIdx)
-                                        } label: {
-                                            Text(letters[optIdx])
-                                                .font(.caption.bold())
-                                                .frame(width: 24, height: 24)
-                                                .background(chipColor, in: RoundedRectangle(cornerRadius: 6))
-                                                .foregroundStyle(on ? .white : GameTheme.ink)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                    Button {
-                                        autoChess.setStudentChoice(hero.id, optionIndex: -1)
-                                    } label: {
-                                        Text("不会")
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 5).frame(height: 24)
-                                            .background(picked == -1 ? Color.red : Color.white.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
-                                            .foregroundStyle(picked == -1 ? .white : .red)
-                                    }
-                                    .buttonStyle(.plain)
-                                } else {
-                                    Button {
-                                        autoChess.toggleQuizStudent(hero.id, correct: true)
-                                    } label: {
-                                        Text("✓ 对")
-                                            .font(.caption.bold())
-                                            .padding(.horizontal, 9).padding(.vertical, 5)
-                                            .background(isRight ? Color.green : Color.white.opacity(0.8), in: Capsule())
-                                            .foregroundStyle(isRight ? .white : .green)
-                                    }
-                                    .buttonStyle(.plain)
-                                    Button {
-                                        autoChess.toggleQuizStudent(hero.id, correct: false)
-                                    } label: {
-                                        Text("✗ 错")
-                                            .font(.caption.bold())
-                                            .padding(.horizontal, 9).padding(.vertical, 5)
-                                            .background(isWrong ? Color.red : Color.white.opacity(0.8), in: Capsule())
-                                            .foregroundStyle(isWrong ? .white : .red)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(isRight ? Color.green : (isWrong ? Color.red : Color.white), lineWidth: (isRight || isWrong) ? 1.5 : 0.8)
-                            )
-                        }
-                    }
-                }
-
-                Button {
-                    autoChess.submitShieldQuizWithReveal(laneIndex: lane.laneIndex)
-                } label: {
-                    Label(
-                        answeredCount == 0
-                            ? "请先点选对错"
-                            : (willBreak ? "⚡ 揭晓并破盾(\(rightCount)/\(answeredCount))" : "揭晓并结算(\(rightCount)/\(answeredCount))"),
-                        systemImage: willBreak ? "bolt.fill" : "paperplane.fill"
-                    )
-                }
-                .buttonStyle(GlassIconButtonStyle(tint: willBreak ? .green : .purple, prominent: true))
-                .disabled(answeredCount == 0 || autoChess.quizRevealing)
-            }
-        }
-    }
 }
 
-/// Standalone quiz grading strip when running any mini-game in Auto-Chess test mode.
-struct AutoChessMiniGameQuizRow: View {
+// MARK: - Unified Native Right-Hand QuizDock View (Reuses `QuizPicker` / `ClassQuizPanel` Layout, `QuizPreview` & Shortcuts!)
+
+struct AutoChessQuizDockView: View {
+    @ObservedObject var game: MeadowTeacherCoordinator
     @ObservedObject var autoChess: AutoChessCoordinator
-    @ObservedObject var model: MiniGameModel
-    let question: QuizQuestion
+    @ObservedObject private var library = QuizLibrary.shared
+    @State private var previewPrompt: String? = nil
+
+    private var context: AutoChessQuizContext {
+        autoChess.quizContext ?? .classroomBonus(singleStudentID: nil, flashcardsOnly: false)
+    }
+
+    private var eligibleHeroes: [AutoChessHero] {
+        game.autoChessEligibleQuizHeroes(for: context)
+    }
+
+    private var contextHeadline: String {
+        switch context {
+        case .bossShield(let laneIdx):
+            if let st = autoChess.engine?.state, st.config.mode.isTeamMode {
+                let tIdx = st.activeBattle?.lanes.first(where: { $0.laneIndex == laneIdx })?.teamIndices.first ?? laneIdx
+                return "\(AutoChessTeamTheme.badge(for: tIdx)) \(AutoChessTeamTheme.name(for: tIdx)) · 破盾题"
+            }
+            return "全班 · 破盾题"
+        case .miniGame(let kind):
+            return "\(kind.title) · 全班题"
+        case .classroomBonus(let sid, let flash):
+            if let sid, let h = autoChess.engine?.state.heroes.first(where: { $0.id == sid }) {
+                return "\(h.name) · \(flash ? "闪卡" : "指定答题")"
+            }
+            return flash ? "全班闪卡" : "全班题"
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let inGrading = autoChess.activeBankQuestion != nil || autoChess.quizOralMode
+        Group {
+            if inGrading {
+                gradingBody
+            } else {
+                pickerBody
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .foregroundStyle(GameTheme.ink)
+    }
+
+    // MARK: 1. Native `QuizPicker`-style Vertical Question Picker
+
+    private var pickerBody: some View {
+        let pools: [(tab: Int, title: String, list: [QuizQuestion])] = [
+            (0, "全部", autoChess.filteredQuizBank(tab: 0)),
+            (1, "★", autoChess.filteredQuizBank(tab: 1)),
+            (2, "★★", autoChess.filteredQuizBank(tab: 2)),
+            (3, "★★★", autoChess.filteredQuizBank(tab: 3)),
+            (4, "未考察", autoChess.filteredQuizBank(tab: 4)),
+            (5, "有错", autoChess.filteredQuizBank(tab: 5)),
+            (6, "闪卡", autoChess.filteredQuizBank(tab: 6))
+        ]
+        let activePool = pools.first(where: { $0.tab == autoChess.quizFilterTab })?.list ?? pools[0].list
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("题：\(question.prompt)")
-                    .font(.caption.bold())
-                    .lineLimit(1)
-                    .foregroundStyle(GameTheme.ink)
-                Spacer()
-                Button {
-                    autoChess.miniGameShowAnswer.toggle()
+                Image(systemName: "bolt.shield.fill")
+                    .font(.title3)
+                    .foregroundStyle(GameTheme.primary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(contextHeadline)
+                        .font(.headline)
+                    Text("由老师亲自挑题，点中题目后才会投屏到 TV")
+                        .font(.caption)
+                        .foregroundStyle(GameTheme.muted)
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(library.courses, id: \.self) { course in
+                        Button {
+                            game.selectQuizCourse(course)
+                            previewPrompt = nil
+                        } label: {
+                            Label("\(course)（\(library.questions(of: course).count) 题）", systemImage: library.active == course ? "checkmark" : "book.closed")
+                        }
+                    }
                 } label: {
-                    Label(autoChess.miniGameShowAnswer ? "隐藏答案" : "揭晓答案", systemImage: "eye")
+                    Label(library.active ?? "切课", systemImage: "text.book.closed")
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                }
+                .buttonStyle(GlassIconButtonStyle())
+            }
+
+            // Difficulty & status filter tabs matching native `QuizPicker`
+            FlowRow(spacing: 6) {
+                ForEach(pools, id: \.tab) { item in
+                    let on = autoChess.quizFilterTab == item.tab
+                    let tint: Color = item.tab == 5 ? .red : GameTheme.primary
+                    Button {
+                        autoChess.quizFilterTab = item.tab
+                        previewPrompt = nil
+                    } label: {
+                        Text("\(item.title) \(item.list.count)")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .foregroundStyle(on ? Color.white : (item.tab == 5 && !item.list.isEmpty ? Color.red : GameTheme.ink))
+                            .background(Capsule().fill(on ? tint : Color.white.opacity(0.62)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Optional lane switcher when 2+ Boss shields are waiting simultaneously
+            if case .bossShield(let currentLane) = context,
+               let lanes = autoChess.engine?.state.activeBattle?.lanes.filter({ !$0.completed && !$0.failed && $0.shieldActive }),
+               lanes.count >= 2 {
+                HStack(spacing: 6) {
+                    Text("当前队伍：").font(.caption.bold()).foregroundStyle(GameTheme.muted)
+                    ForEach(lanes) { lane in
+                        let tIdx = lane.teamIndices.first ?? lane.laneIndex
+                        let active = lane.laneIndex == currentLane
+                        Button {
+                            game.openAutoChessQuizDock(context: .bossShield(laneIndex: lane.laneIndex), autoDraw: false)
+                        } label: {
+                            Text("\(AutoChessTeamTheme.badge(for: tIdx)) \(AutoChessTeamTheme.name(for: tIdx))")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(active ? AutoChessTeamTheme.color(for: tIdx) : Color.white.opacity(0.6), in: Capsule())
+                                .foregroundStyle(active ? .white : GameTheme.ink)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Text("点题目即出这一题，点 👁 先预览整题与答案；数字 0–6 切分类，空格随机出题")
+                .font(.caption2)
+                .foregroundStyle(GameTheme.muted)
+
+            if activePool.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tray")
+                        .font(.largeTitle)
+                        .foregroundStyle(GameTheme.muted)
+                    Text(library.questions.isEmpty ? "题库为空，可先在顶部「题库」选课，或直接口头判题。" : "这一分类下暂时没有题目。")
+                        .font(.callout)
+                        .foregroundStyle(GameTheme.muted)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(Array(activePool.enumerated()), id: \.offset) { _, q in
+                            pickerRow(question: q)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .id(autoChess.quizFilterTab)
+                .layoutPriority(1)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    autoChess.cancelQuizSession()
+                } label: {
+                    Label("收起 (Esc)", systemImage: "xmark")
+                }
+                .buttonStyle(GlassIconButtonStyle())
+
+                Spacer(minLength: 4)
+
+                Button {
+                    autoChess.enterOralQuizMode()
+                } label: {
+                    Label("口头判题", systemImage: "mic.fill")
                 }
                 .buttonStyle(GlassIconButtonStyle())
 
                 Button {
-                    let all = model.students.map { MiniGameAnswer(player: $0.id, right: true) }
-                    model.queue(MiniGameRound(level: question.level, answers: all), quiz: nil)
-                    model.flushNow()
-                    autoChess.miniGameQuestion = nil
+                    autoChess.drawBankQuestionForQuiz(fromTab: autoChess.quizFilterTab)
                 } label: {
-                    Label("全员答对", systemImage: "checkmark.circle.fill")
+                    Label("随机抽一题 (空格)", systemImage: "shuffle")
                 }
-                .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
-            }
-            HStack(spacing: 6) {
-                ForEach(model.students) { s in
-                    let isRight = autoChess.miniGamePickedCorrect.contains(s.id)
-                    let isWrong = autoChess.miniGamePickedWrong.contains(s.id)
-                    HStack(spacing: 2) {
-                        Button {
-                            if isRight { autoChess.miniGamePickedCorrect.remove(s.id) }
-                            else { autoChess.miniGamePickedCorrect.insert(s.id); autoChess.miniGamePickedWrong.remove(s.id) }
-                        } label: {
-                            Text("\(s.name) ✓")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 7).padding(.vertical, 4)
-                                .background(isRight ? Color.green : Color.white.opacity(0.6), in: Capsule())
-                                .foregroundStyle(isRight ? .white : GameTheme.ink)
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            if isWrong { autoChess.miniGamePickedWrong.remove(s.id) }
-                            else { autoChess.miniGamePickedWrong.insert(s.id); autoChess.miniGamePickedCorrect.remove(s.id) }
-                        } label: {
-                            Text("✗")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 6).padding(.vertical, 4)
-                                .background(isWrong ? Color.red : Color.white.opacity(0.6), in: Capsule())
-                                .foregroundStyle(isWrong ? .white : .red)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Spacer()
-                Button {
-                    var answers: [MiniGameAnswer] = []
-                    for s in model.students {
-                        if autoChess.miniGamePickedCorrect.contains(s.id) {
-                            answers.append(MiniGameAnswer(player: s.id, right: true))
-                        } else if autoChess.miniGamePickedWrong.contains(s.id) {
-                            answers.append(MiniGameAnswer(player: s.id, right: false))
-                        }
-                    }
-                    model.queue(MiniGameRound(level: question.level, answers: answers), quiz: nil)
-                    model.flushNow()
-                    autoChess.miniGameQuestion = nil
-                } label: {
-                    Label("提交本轮", systemImage: "paperplane.fill")
-                }
-                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                .disabled(autoChess.miniGamePickedCorrect.isEmpty && autoChess.miniGamePickedWrong.isEmpty)
+                .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary, prominent: true))
+                .disabled(activePool.isEmpty)
             }
         }
-        .padding(.top, 2)
+    }
+
+    private func pickerRow(question q: QuizQuestion) -> some View {
+        let asked = autoChess.quizAskCounts[q.prompt, default: 0]
+        let missed = autoChess.quizMistakenPrompts.contains(q.prompt)
+        let isOpen = previewPrompt == q.prompt
+        let starCount = max(1, min(3, q.difficulty ?? q.level))
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    KeyHostingController<EmptyView>.endEditing()
+                    autoChess.pickBankQuestion(q)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(String(repeating: "★", count: starCount))
+                            .font(.caption.bold())
+                            .foregroundStyle(Color(red: 0.82, green: 0.56, blue: 0.12))
+                            .frame(width: 34, alignment: .leading)
+                        Text(q.type.title)
+                            .font(.caption2.bold())
+                            .foregroundStyle(GameTheme.primary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(GameTheme.primary.opacity(0.13)))
+                        Text(q.type == .flashcard ? q.prompt : QuizReport.summary(q))
+                            .font(.callout)
+                            .foregroundStyle(GameTheme.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                        if missed {
+                            Text("有错")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(Color.red.opacity(0.12)))
+                        }
+                        if asked > 0 {
+                            Text("已出 \(asked)")
+                                .font(.caption2.bold())
+                                .foregroundStyle(GameTheme.muted)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    previewPrompt = isOpen ? nil : q.prompt
+                } label: {
+                    Image(systemName: isOpen ? "eye.fill" : "eye")
+                }
+                .buttonStyle(GlassIconButtonStyle())
+            }
+            if isOpen {
+                QuizPreview(question: q)
+                    .padding(.leading, 42)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(isOpen ? 0.84 : 0.54)))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.white.opacity(0.85), lineWidth: 0.9))
+    }
+
+    // MARK: 2. Native `ClassQuizPanel`-style Grading Panel with Full Keyboard Shortcuts
+
+    private var gradingBody: some View {
+        let q = autoChess.activeBankQuestion
+        let useChoiceGrid = autoChess.activeQuizUsesChoiceGrid
+        let options = q?.parts.first?.options ?? []
+        let rightIdx = q?.parts.first?.answer ?? 0
+        let letters = MeadowQuizCard.letters
+        let heroes = eligibleHeroes
+        let answeredCount = heroes.filter { autoChess.quizSelectedCorrect.contains($0.id) || autoChess.quizSelectedWrong.contains($0.id) }.count
+        let rightCount = heroes.filter { autoChess.quizSelectedCorrect.contains($0.id) }.count
+        let willBreak = rightCount > 0 && rightCount * 2 >= max(1, answeredCount)
+        let isShield: Bool = { if case .bossShield = context { return true }; return false }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Header
+            HStack(spacing: 8) {
+                Image(systemName: isShield ? "bolt.shield.fill" : "person.3.fill")
+                    .font(.title2)
+                    .foregroundStyle(isShield ? .purple : GameTheme.primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(contextHeadline)
+                        .font(.title3.bold())
+                    Text((q?.type.title ?? "口头出题") + " · 答对 +\(AutoChessAnswerKind.quiz(stars: autoChess.quizStars).scoreValue) 分" + (AutoChessAnswerKind.quiz(stars: autoChess.quizStars).batteryGain > 0 ? " +1⚡" : ""))
+                        .font(.caption)
+                        .foregroundStyle(GameTheme.muted)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    autoChess.toggleSelectAllQuizFocus(eligibleHeroes: heroes)
+                } label: {
+                    Label(useChoiceGrid ? "全选 (⇧A)" : "全选 (A)", systemImage: "person.3.sequence.fill")
+                }
+                .buttonStyle(GlassIconButtonStyle())
+
+                Button {
+                    autoChess.returnToQuizPicker()
+                } label: {
+                    Label("重选 (空格)", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(GlassIconButtonStyle())
+
+                TimelineView(.periodic(from: autoChess.quizStartedAt, by: 1)) { ctx in
+                    Text("\(max(0, Int(ctx.date.timeIntervalSince(autoChess.quizStartedAt))))s")
+                        .font(.system(size: 17, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(GameTheme.muted)
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Teacher-only question + green right answer box
+                    if let q {
+                        QuizPreview(question: q)
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.76)))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white, lineWidth: 1))
+                    } else {
+                        HStack {
+                            Label("口头出题模式（TV 不弹卡片）", systemImage: "mic.fill")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(GameTheme.primary)
+                            Spacer()
+                            Picker("星级", selection: $autoChess.quizStars) {
+                                Text("★").tag(1)
+                                Text("★★").tag(2)
+                                Text("★★★").tag(3)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 132)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.72)))
+                    }
+
+                    // Quick batch row
+                    HStack(spacing: 6) {
+                        Text(useChoiceGrid ? "每人的选项（1–6 选人再按 A–D / 0）" : "每人的对错（1–6 选人再按 D 对 / C 错）")
+                            .font(.caption.bold())
+                            .foregroundStyle(GameTheme.muted)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        miniChip("全员对", tint: .green) {
+                            autoChess.markAllQuizStudents(laneHeroes: heroes, correct: true)
+                        }
+                        miniChip("全员错", tint: .red) {
+                            autoChess.markAllQuizStudents(laneHeroes: heroes, correct: false)
+                        }
+                        if answeredCount > 0 {
+                            miniChip("清空", tint: GameTheme.muted) {
+                                autoChess.clearQuizMarks()
+                            }
+                        }
+                    }
+
+                    // Per-student vertical seat-numbered rows (matches native ClassFlashcardGrid / ClassChoiceGrid!)
+                    VStack(spacing: 7) {
+                        ForEach(heroes) { hero in
+                            studentGradeRow(
+                                hero: hero,
+                                seat: game.seatNumber(hero.id),
+                                useChoiceGrid: useChoiceGrid,
+                                options: options,
+                                rightIdx: rightIdx,
+                                letters: letters
+                            )
+                        }
+                    }
+
+                    if q != nil {
+                        HStack(spacing: 8) {
+                            Text("本题奖励星级：")
+                                .font(.caption.bold())
+                                .foregroundStyle(GameTheme.muted)
+                            Picker("星级", selection: $autoChess.quizStars) {
+                                Text("★ (+2分)").tag(1)
+                                Text("★★ (+3分⚡)").tag(2)
+                                Text("★★★ (+5分⚡)").tag(3)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                        .padding(.top, 2)
+                    }
+
+                    Text("快捷键：1–6 选人 · \(useChoiceGrid ? "A–F 选答案 · 0 不会 · ⇧A 全选" : "D 对 · C/0 错 · A 全选") · ⌫ 撤销 · 空格 重选 · Tab 小窗 · ⏎ 提交 · Esc 揭晓/取消")
+                        .font(.caption2)
+                        .foregroundStyle(GameTheme.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .layoutPriority(1)
+
+            // Bottom reveal & submit action row
+            HStack(spacing: 8) {
+                Button {
+                    if autoChess.activeBankQuestion != nil && !autoChess.quizShowAnswer {
+                        autoChess.quizShowAnswer = true
+                    } else {
+                        autoChess.cancelQuizSession()
+                    }
+                } label: {
+                    Label(autoChess.activeBankQuestion != nil && !autoChess.quizShowAnswer ? "只揭晓 (Esc)" : "取消 (Esc)", systemImage: "eye")
+                }
+                .buttonStyle(GlassIconButtonStyle())
+
+                Spacer(minLength: 4)
+
+                Text(
+                    answeredCount == 0
+                        ? (useChoiceGrid ? "先记每人的答案" : "先记每人的对错")
+                        : (isShield
+                            ? "\(rightCount)/\(answeredCount) 对 · \(willBreak ? "将碎盾爆发" : "将护盾反震")"
+                            : "\(answeredCount) 人作答 · \(rightCount) 人答对")
+                )
+                .font(.caption.bold())
+                .foregroundStyle(rightCount > 0 ? Color(red: 0.11, green: 0.56, blue: 0.27) : GameTheme.muted)
+                .lineLimit(1)
+
+                Button {
+                    autoChess.submitActiveQuiz(eligibleHeroes: heroes, miniGameModel: game.miniGame)
+                } label: {
+                    Label(
+                        isShield ? "揭晓并破盾 (⏎)" : (context == .miniGame(kind: game.miniGame?.kind ?? .race) ? "揭晓并推进 (⏎)" : "揭晓并发奖 (⏎)"),
+                        systemImage: isShield ? "bolt.fill" : "paperplane.fill"
+                    )
+                }
+                .buttonStyle(GlassIconButtonStyle(tint: isShield && willBreak ? .green : GameTheme.primary, prominent: true))
+                .disabled(answeredCount == 0 && !autoChess.quizRevealing)
+            }
+        }
+    }
+
+    private func studentGradeRow(
+        hero: AutoChessHero,
+        seat: Int,
+        useChoiceGrid: Bool,
+        options: [String],
+        rightIdx: Int,
+        letters: [String]
+    ) -> some View {
+        let focused = autoChess.quizFocusedStudents.contains(hero.id)
+        let isRight = autoChess.quizSelectedCorrect.contains(hero.id)
+        let isWrong = autoChess.quizSelectedWrong.contains(hero.id)
+        let picked = autoChess.quizChoices[hero.id]
+        let arenaTag: (String, Color)? = {
+            guard case .miniGame(.arena) = context, let arena = game.miniGame?.arena else { return nil }
+            if hero.id == arena.champion { return ("擂主", .orange) }
+            if hero.id == arena.challenger { return ("挑战", .purple) }
+            return nil
+        }()
+
+        return HStack(spacing: 8) {
+            Button {
+                autoChess.toggleQuizFocus(hero.id)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("\(seat)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(focused ? Color.white.opacity(0.28) : GameTheme.primary))
+                    Text(hero.name)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    if let tag = arenaTag {
+                        Text(tag.0)
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(tag.1))
+                    }
+                    Spacer(minLength: 2)
+                }
+                .frame(minWidth: 118, alignment: .leading)
+                .padding(.horizontal, 8).padding(.vertical, 7)
+                .foregroundStyle(focused ? Color.white : GameTheme.ink)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(focused ? GameTheme.primary : Color.white.opacity(0.68)))
+            }
+            .buttonStyle(.plain)
+
+            if useChoiceGrid {
+                HStack(spacing: 5) {
+                    ForEach(0..<min(6, options.count), id: \.self) { optIdx in
+                        let on = picked == optIdx
+                        let isAns = optIdx == rightIdx
+                        let bg: Color = on ? (isAns ? .green : .red) : (isAns ? Color.green.opacity(0.12) : Color.white.opacity(0.76))
+                        Button {
+                            autoChess.setStudentChoice(hero.id, optionIndex: optIdx)
+                        } label: {
+                            Text(optIdx < letters.count ? letters[optIdx] : "\(optIdx + 1)")
+                                .font(.callout.bold())
+                                .frame(width: 34, height: 34)
+                                .foregroundStyle(on ? .white : (isAns ? Color(red: 0.11, green: 0.56, blue: 0.27) : GameTheme.ink))
+                                .background(bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(isAns && !on ? Color.green.opacity(0.45) : .clear, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        autoChess.setStudentChoice(hero.id, optionIndex: -1)
+                    } label: {
+                        Text("不会")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8).frame(height: 34)
+                            .foregroundStyle(picked == -1 ? .white : GameTheme.muted)
+                            .background(picked == -1 ? Color.gray : Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else {
+                Spacer(minLength: 4)
+                Button {
+                    autoChess.toggleQuizStudent(hero.id, correct: true)
+                } label: {
+                    Label("对", systemImage: "checkmark.circle.fill")
+                        .font(.callout.bold())
+                        .frame(minWidth: 74, minHeight: 34)
+                        .foregroundStyle(isRight ? .white : .green)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isRight ? Color.green : Color.green.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                Button {
+                    autoChess.toggleQuizStudent(hero.id, correct: false)
+                } label: {
+                    Label("错", systemImage: "xmark.circle.fill")
+                        .font(.callout.bold())
+                        .frame(minWidth: 74, minHeight: 34)
+                        .foregroundStyle(isWrong ? .white : .red)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isWrong ? Color.red : Color.red.opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.38)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(isRight ? Color.green.opacity(0.65) : (isWrong ? Color.red.opacity(0.55) : Color.white.opacity(0.6)), lineWidth: (isRight || isWrong) ? 1.4 : 0.8)
+        )
+    }
+
+    private func miniChip(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.bold())
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(tint.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Slim live linkage ribbon overlaid above `MiniGameStage` while running any mini-game inside Auto-Chess mode
+/// so students and teacher see every reward flowing straight into the Auto-Chess prep queue in real time.
+struct AutoChessMiniGameLinkRibbon: View {
+    @ObservedObject var autoChess: AutoChessCoordinator
+
+    var body: some View {
+        if let eng = autoChess.engine {
+            let pending = eng.state.pendingPrepQueue.count
+            VStack(spacing: 6) {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 8) {
+                        Image(systemName: "link.circle.fill")
+                            .foregroundStyle(.yellow)
+                        Text("自走棋联动中")
+                            .font(.system(size: 12, weight: .heavy, design: .rounded))
+                        if pending > 0 {
+                            Text("待整备 +\(pending)")
+                                .font(.system(size: 11, weight: .black, design: .rounded))
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Color.orange, in: Capsule())
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(Color.yellow.opacity(0.65), lineWidth: 1))
+                }
+                .padding(.top, 12)
+                .padding(.trailing, 16)
+
+                if let toast = autoChess.recentToast {
+                    Text(toast.text)
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .background(toast.tint.opacity(0.94), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.75), lineWidth: 1.2))
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+                Spacer()
+            }
+            .allowsHitTesting(false)
+        }
     }
 }

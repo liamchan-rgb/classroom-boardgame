@@ -26,6 +26,18 @@ extension MeadowTeacherCoordinator {
         // Commit whatever a focused field still holds before reading it.
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
         DispatchQueue.main.async { [self] in
+            if autoChess.active {
+                let ids = grantTargets
+                guard !ids.isEmpty else { message = "请先选择发放对象（可按 1–7 勾选或点人数圆点）。"; return }
+                autoChess.grantManual(
+                    studentIDs: ids,
+                    score: BookGrantDraft.amount(grantDraft.score),
+                    batteries: BookGrantDraft.amount(grantDraft.steps)
+                )
+                message = autoChess.statusMessage
+                revision += 1
+                return
+            }
             let ids=(campaign?.engine.state.players ?? []).map(\.id).filter{grantDraft.recipients.contains($0)}
             grantBookPlayers(ids,movement:BookGrantDraft.amount(grantDraft.steps),coins:BookGrantDraft.amount(grantDraft.coins),score:BookGrantDraft.amount(grantDraft.score))
         }
@@ -45,11 +57,27 @@ struct TeacherBookGrantBar:View {
         // Read the box after the field has committed what it still holds.
         DispatchQueue.main.async {
             let amount=BookGrantDraft.amount(box == .steps ? draft.steps:box == .coins ? draft.coins:draft.score)
+            if game.autoChess.active {
+                game.autoChess.grantManual(
+                    studentIDs: [id],
+                    score: box == .score ? amount : 0,
+                    batteries: box == .steps ? amount : 0
+                )
+                game.message = game.autoChess.statusMessage
+                game.revision += 1
+                return
+            }
             game.grantBookPlayers([id],movement:box == .steps ? amount:0,coins:box == .coins ? amount:0,score:box == .score ? amount:0)
         }
     }
-    private var players:[GameUnit] {game.campaign?.engine.state.players ?? []}
-    private var teams:[GameTeam] {game.campaign?.engine.state.teams.filter{t in players.contains{$0.teamID==t.id}} ?? []}
+    private var isAC:Bool {game.autoChess.active}
+    private var players:[GameUnit] {
+        isAC ? game.seatOrderedPlayers : (game.campaign?.engine.state.players ?? [])
+    }
+    private var teams:[GameTeam] {
+        let all = isAC ? (game.autoChess.makeMiniGameBridgeState()?.teams ?? []) : (game.campaign?.engine.state.teams ?? [])
+        return all.filter{t in players.contains{$0.teamID==t.id}}
+    }
     private var selected:[String] {players.map(\.id).filter{draft.recipients.contains($0)}}
     var body:some View {
         HStack(spacing:8){
@@ -78,25 +106,44 @@ struct TeacherBookGrantBar:View {
                 #endif
             // Drag the icon onto a player's card in the preview to give that player the amount in the box.
             HStack(spacing:4){
-                GrantDragHandle(systemImage:"figure.walk",tint:GameTheme.primary,amount:$draft.steps){id in dropGrant(id,.steps)}
+                GrantDragHandle(systemImage:isAC ? "bolt.fill":"figure.walk",tint:isAC ? .orange:GameTheme.primary,amount:$draft.steps){id in dropGrant(id,.steps)}
                 ClassroomTextField(placeholder:"0",text:$draft.steps,limit:3,keyboard:.numberPad).frame(width:40,height:36)
             }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
-            HStack(spacing:4){
-                GrantDragHandle(systemImage:"bitcoinsign.circle.fill",tint:GameTheme.accent,amount:$draft.coins){id in dropGrant(id,.coins)}
-                ClassroomTextField(placeholder:"0",text:$draft.coins,limit:5,keyboard:.numberPad).frame(width:54,height:36)
-            }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
+                .help(isAC ? "大招电池（⚡）：拖动到学生徽章单发，或按 M 输入数量" : "体力步数")
+            if !isAC {
+                HStack(spacing:4){
+                    GrantDragHandle(systemImage:"bitcoinsign.circle.fill",tint:GameTheme.accent,amount:$draft.coins){id in dropGrant(id,.coins)}
+                    ClassroomTextField(placeholder:"0",text:$draft.coins,limit:5,keyboard:.numberPad).frame(width:54,height:36)
+                }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
+            }
             // Points (积分), like the coins: the box, or drag the star onto one card.
             HStack(spacing:4){
                 GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
                 ClassroomTextField(placeholder:"0",text:$draft.score,limit:4,keyboard:.numberPad).frame(width:44,height:36)
             }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
+                .help(isAC ? "积分 / XP / 孵蛋（★）：拖动到学生徽章单发，或按 G 输入数量" : "积分")
             Button{prepare();game.grantFromDraft()}label:{Label("发放 G",systemImage:"gift.fill")}
-                .buttonStyle(GlassIconButtonStyle(tint:GameTheme.accent,prominent:true)).disabled(selected.isEmpty || game.busy)
-            Button{prepare();game.undoTeacherAction()}label:{Label("撤销",systemImage:"arrow.uturn.backward")}.disabled(!game.backend.canUndoTeacherAction || game.busy)
+                .buttonStyle(GlassIconButtonStyle(tint:GameTheme.accent,prominent:true)).disabled(selected.isEmpty || (!isAC && game.busy))
+            Button{
+                prepare()
+                if isAC {
+                    game.autoChess.undoLastAction()
+                    game.message = game.autoChess.statusMessage
+                    game.revision += 1
+                } else {
+                    game.undoTeacherAction()
+                }
+            }label:{Label("撤销",systemImage:"arrow.uturn.backward")}
+                .disabled(isAC ? !game.autoChess.canUndo : (!game.backend.canUndoTeacherAction || game.busy))
             Spacer(minLength:0)
         }.buttonStyle(GlassIconButtonStyle()).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
-            .disabled(players.isEmpty || game.campaign?.isCompleted==true)
-            .onAppear{if draft.recipients.isEmpty,!game.grantRecipientsCustomized,let id=game.campaign?.selectedPlayerID{draft.recipients=[id]}}
+            .disabled(players.isEmpty || (!isAC && game.campaign?.isCompleted==true))
+            .onAppear{
+                if draft.recipients.isEmpty,!game.grantRecipientsCustomized {
+                    if isAC,let id=game.activeGrantPlayerIDs.first {draft.recipients=[id]}
+                    else if let id=game.campaign?.selectedPlayerID {draft.recipients=[id]}
+                }
+            }
     }
     /// Tick any number of players; whole groups in one tap. Stays open until tapped outside or 完成.
     private var recipientPicker:some View {
@@ -104,7 +151,7 @@ struct TeacherBookGrantBar:View {
             HStack{
                 VStack(alignment:.leading,spacing:2){
                     Label("发放对象 · 已选 \(selected.count)",systemImage:"person.2.fill").font(.headline)
-                    Text("点选或绘本页按1–7勾选 · 长按改编号 · G发金币 M发体力（连按两下按输入框）").font(.caption).foregroundStyle(GameTheme.muted)
+                    Text(isAC ? "点选或按 1–7 勾选 · 长按改编号 · G发积分 M发电池（连按两下按输入框）" : "点选或绘本页按1–7勾选 · 长按改编号 · G发金币 M发体力（连按两下按输入框）").font(.caption).foregroundStyle(GameTheme.muted)
                 }
                 Spacer()
                 Button("完成"){picking=false}.bold()
@@ -139,7 +186,7 @@ struct TeacherBookGrantBar:View {
                         Section("长按改编号（数字键按编号勾选）"){
                             ForEach(1...max(1,players.count),id:\.self){n in
                                 Button{game.setSeatNumber(unit.id,n)}label:{
-                                    let holder=game.player(forSeat:n).flatMap{game.campaign?.engine.state.units[$0]?.shortName}
+                                    let holder=game.player(forSeat:n).map{game.activeGrantDisplayName(for:$0)}
                                     Label("编号 \(n)"+(holder.map{" · 现为"+$0} ?? ""),systemImage:game.seatNumber(unit.id)==n ? "checkmark":"number")
                                 }
                             }

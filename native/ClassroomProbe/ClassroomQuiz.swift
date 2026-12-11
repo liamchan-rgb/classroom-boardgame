@@ -233,7 +233,7 @@ final class QuizCardDragHostView: UIView {
 struct QuizRevealTapCatcher: View {
     @ObservedObject var game: MeadowTeacherCoordinator
     var body: some View {
-        if game.quiz?.attempt != nil {
+        if game.quiz?.attempt != nil || (game.autoChess.active && game.autoChess.quizRevealing) {
             Color.clear.contentShape(Rectangle()).onTapGesture { game.skipQuizReveal() }
         }
     }
