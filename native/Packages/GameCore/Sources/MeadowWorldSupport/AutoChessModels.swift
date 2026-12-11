@@ -773,6 +773,14 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
     public var pendingLaneDamage: Double
     /// Fractional enemy retaliation damage carry across sub-second battle ticks.
     public var pendingRetaliationDamage: Double
+    /// Remaining duration (seconds) of rival Frost Freeze gadget chill (`-28%` move & attack speed).
+    public var chillRemaining: Double
+    /// Remaining duration (seconds) of Giant Potion buff (`+35%` DPS & `1.36×` frontline visual scale).
+    public var giantBoostRemaining: Double
+    /// Progress (`0.0...1.0`) toward knocking a flying monster across the divider into a rival lane.
+    public var knockoutMeter: Double
+    /// Count of flung enemy monsters already received during this battle (soft-capped for crisp pacing).
+    public var incomingFlungCount: Int
 
     /// Combined completion fraction (`0.0...1.0`) across mob waves (40%) and Boss HP (60%) for live team race bars.
     public var progressFraction: Double {
@@ -820,7 +828,11 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         minionMaxHP: [UUID: Int] = [:],
         forestRegenAccumulator: Double = 0,
         pendingLaneDamage: Double = 0,
-        pendingRetaliationDamage: Double = 0
+        pendingRetaliationDamage: Double = 0,
+        chillRemaining: Double = 0,
+        giantBoostRemaining: Double = 0,
+        knockoutMeter: Double = 0,
+        incomingFlungCount: Int = 0
     ) {
         self.laneIndex = laneIndex
         self.teamIndices = teamIndices
@@ -852,6 +864,10 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         self.forestRegenAccumulator = max(0, forestRegenAccumulator)
         self.pendingLaneDamage = max(0, pendingLaneDamage)
         self.pendingRetaliationDamage = max(0, pendingRetaliationDamage)
+        self.chillRemaining = max(0, chillRemaining)
+        self.giantBoostRemaining = max(0, giantBoostRemaining)
+        self.knockoutMeter = max(0, knockoutMeter)
+        self.incomingFlungCount = max(0, incomingFlungCount)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -862,6 +878,7 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         case completed, failed, moraleBoostRemaining, clearedMobs
         case enemyFrontX, frontlineHolding, unitPositions, minionMaxHP, forestRegenAccumulator
         case pendingLaneDamage, pendingRetaliationDamage
+        case chillRemaining, giantBoostRemaining, knockoutMeter, incomingFlungCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -896,6 +913,121 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         forestRegenAccumulator = try c.decodeIfPresent(Double.self, forKey: .forestRegenAccumulator) ?? 0
         pendingLaneDamage = try c.decodeIfPresent(Double.self, forKey: .pendingLaneDamage) ?? 0
         pendingRetaliationDamage = try c.decodeIfPresent(Double.self, forKey: .pendingRetaliationDamage) ?? 0
+        chillRemaining = try c.decodeIfPresent(Double.self, forKey: .chillRemaining) ?? 0
+        giantBoostRemaining = try c.decodeIfPresent(Double.self, forKey: .giantBoostRemaining) ?? 0
+        knockoutMeter = try c.decodeIfPresent(Double.self, forKey: .knockoutMeter) ?? 0
+        incomingFlungCount = try c.decodeIfPresent(Int.self, forKey: .incomingFlungCount) ?? 0
+    }
+}
+
+/// Whimsical cross-arena gadgets released from the shared dividing-border mystery crate (or teacher hype bar).
+public enum AutoChessGadgetKind: String, Codable, CaseIterable, Equatable {
+    case prankBomb
+    case frostFreeze
+    case giantPotion
+    case tailwindDrum
+    case candySwapHeal
+
+    public var title: String {
+        switch self {
+        case .prankBomb: return "弹跳捣蛋炸弹"
+        case .frostFreeze: return "寒冰冻冻弹"
+        case .giantPotion: return "超级巨化糖"
+        case .tailwindDrum: return "疾风顺风鼓"
+        case .candySwapHeal: return "奇趣分享糖罐"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .prankBomb: return "🧨"
+        case .frostFreeze: return "🧊"
+        case .giantPotion: return "🍄"
+        case .tailwindDrum: return "💨"
+        case .candySwapHeal: return "🍯"
+        }
+    }
+
+    /// Matching bundled pixel item icon asset inside `Assets.xcassets`.
+    public var spriteName: String {
+        switch self {
+        case .prankBomb: return "MiniGameBrawlItemBomb"
+        case .frostFreeze: return "MiniGameBrawlItemShield"
+        case .giantPotion: return "MiniGameBrawlItemGiant"
+        case .tailwindDrum: return "MiniGameBrawlItemHaste"
+        case .candySwapHeal: return "MiniGameBrawlItemHeal"
+        }
+    }
+
+    /// True when the gadget launches across the divider to prank a rival lane.
+    public var targetsRival: Bool {
+        self == .prankBomb || self == .frostFreeze
+    }
+}
+
+/// Concrete barrier-breaking interaction emitted between neighboring team lanes.
+public enum AutoChessCrossLaneEventKind: Codable, Equatable {
+    case flungMob(species: String, bonusHP: Int)
+    case gadget(AutoChessGadgetKind)
+}
+
+/// Deterministic event record fired when a monster vaults across the team divider or a border gadget triggers.
+public struct AutoChessCrossLaneEvent: Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var kind: AutoChessCrossLaneEventKind
+    public var fromLane: Int
+    public var toLane: Int
+    /// Visual divider index crossed (`0` = center midline in 2-team or red|blue in 3-team; `1` = blue|yellow in 3-team).
+    public var dividerIndex: Int
+    public var banner: String
+    public var fromCrate: Bool
+
+    public init(
+        id: UUID = UUID(),
+        kind: AutoChessCrossLaneEventKind,
+        fromLane: Int,
+        toLane: Int,
+        dividerIndex: Int,
+        banner: String,
+        fromCrate: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.fromLane = fromLane
+        self.toLane = toLane
+        self.dividerIndex = dividerIndex
+        self.banner = banner
+        self.fromCrate = fromCrate
+    }
+}
+
+/// Shared mystery crate perched directly on the team divider; adjacent teams race damage output to crack it open.
+public struct AutoChessBorderCrate: Codable, Equatable, Identifiable {
+    public var id: UUID
+    public var dividerIndex: Int
+    public var contenderLanes: [Int]
+    public var damageProgress: [Int: Int]
+    public var goalDamage: Int
+    public var spawnedAtElapsed: Double
+
+    public init(
+        id: UUID = UUID(),
+        dividerIndex: Int,
+        contenderLanes: [Int],
+        damageProgress: [Int: Int] = [:],
+        goalDamage: Int,
+        spawnedAtElapsed: Double
+    ) {
+        self.id = id
+        self.dividerIndex = dividerIndex
+        self.contenderLanes = contenderLanes
+        self.damageProgress = damageProgress
+        self.goalDamage = max(12, goalDamage)
+        self.spawnedAtElapsed = spawnedAtElapsed
+    }
+
+    public func progressFraction(forLane laneIndex: Int) -> Double {
+        min(1.0, max(0.0, Double(damageProgress[laneIndex, default: 0]) / Double(max(1, goalDamage))))
     }
 }
 
@@ -916,6 +1048,14 @@ public struct AutoChessBattleState: Codable, Equatable {
     public var firstFinishTeam: Int?
     public var interTeamEvents: [String]
     public var timedOut: Bool
+    /// Active mystery crate perched astride the team dividing border in 2/3-team standard waves.
+    public var activeBorderCrate: AutoChessBorderCrate?
+    /// Elapsed battle time (seconds) when the next border mystery crate drops onto a divider.
+    public var nextBorderCrateAt: Double
+    /// Rotates which divider receives the next crate in 3-team column mode (`0` or `1`).
+    public var nextCrateDividerCursor: Int
+    /// Cumulative barrier-breaking interactions fired during this stage.
+    public var totalCrossLaneEvents: Int
 
     public init(
         stage: Int,
@@ -932,7 +1072,11 @@ public struct AutoChessBattleState: Codable, Equatable {
         firstShieldBreakTeam: Int? = nil,
         firstFinishTeam: Int? = nil,
         interTeamEvents: [String] = [],
-        timedOut: Bool = false
+        timedOut: Bool = false,
+        activeBorderCrate: AutoChessBorderCrate? = nil,
+        nextBorderCrateAt: Double = 3.5,
+        nextCrateDividerCursor: Int = 0,
+        totalCrossLaneEvents: Int = 0
     ) {
         self.stage = stage
         self.kind = kind
@@ -949,6 +1093,10 @@ public struct AutoChessBattleState: Codable, Equatable {
         self.firstFinishTeam = firstFinishTeam
         self.interTeamEvents = interTeamEvents
         self.timedOut = timedOut
+        self.activeBorderCrate = activeBorderCrate
+        self.nextBorderCrateAt = nextBorderCrateAt
+        self.nextCrateDividerCursor = nextCrateDividerCursor
+        self.totalCrossLaneEvents = totalCrossLaneEvents
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -956,6 +1104,7 @@ public struct AutoChessBattleState: Codable, Equatable {
         case timeLimit, timeRemaining, clearGrade, timeBonusPoints
         case firstMobClearTeam, firstShieldBreakTeam, firstFinishTeam
         case interTeamEvents, timedOut
+        case activeBorderCrate, nextBorderCrateAt, nextCrateDividerCursor, totalCrossLaneEvents
     }
 
     public init(from decoder: Decoder) throws {
@@ -976,6 +1125,10 @@ public struct AutoChessBattleState: Codable, Equatable {
         firstFinishTeam = try c.decodeIfPresent(Int.self, forKey: .firstFinishTeam)
         interTeamEvents = try c.decodeIfPresent([String].self, forKey: .interTeamEvents) ?? []
         timedOut = try c.decodeIfPresent(Bool.self, forKey: .timedOut) ?? false
+        activeBorderCrate = try c.decodeIfPresent(AutoChessBorderCrate.self, forKey: .activeBorderCrate)
+        nextBorderCrateAt = try c.decodeIfPresent(Double.self, forKey: .nextBorderCrateAt) ?? 3.5
+        nextCrateDividerCursor = try c.decodeIfPresent(Int.self, forKey: .nextCrateDividerCursor) ?? 0
+        totalCrossLaneEvents = try c.decodeIfPresent(Int.self, forKey: .totalCrossLaneEvents) ?? 0
     }
 }
 
@@ -990,6 +1143,8 @@ public struct AutoChessBattleStepResult: Equatable {
     public var chargeEvents: [AutoChessChargeImpact]
     public var defeatedMinionIDs: [UUID]
     public var enemyAttackLanes: [Int]
+    public var crossLaneEvents: [AutoChessCrossLaneEvent]
+    public var borderCrateSpawned: Bool
 
     public init(
         waitingForQuizLanes: [Int] = [],
@@ -1000,7 +1155,9 @@ public struct AutoChessBattleStepResult: Equatable {
         interferenceToLane: Int? = nil,
         chargeEvents: [AutoChessChargeImpact] = [],
         defeatedMinionIDs: [UUID] = [],
-        enemyAttackLanes: [Int] = []
+        enemyAttackLanes: [Int] = [],
+        crossLaneEvents: [AutoChessCrossLaneEvent] = [],
+        borderCrateSpawned: Bool = false
     ) {
         self.waitingForQuizLanes = waitingForQuizLanes
         self.newlyCompletedLanes = newlyCompletedLanes
@@ -1011,6 +1168,8 @@ public struct AutoChessBattleStepResult: Equatable {
         self.chargeEvents = chargeEvents
         self.defeatedMinionIDs = defeatedMinionIDs
         self.enemyAttackLanes = enemyAttackLanes
+        self.crossLaneEvents = crossLaneEvents
+        self.borderCrateSpawned = borderCrateSpawned
     }
 }
 

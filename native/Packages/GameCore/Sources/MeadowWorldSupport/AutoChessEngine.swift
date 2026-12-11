@@ -1271,6 +1271,20 @@ public struct AutoChessEngine: Codable, Equatable {
         var chargeEvents: [AutoChessChargeImpact] = []
         var defeatedMinionIDs: [UUID] = []
         var enemyAttackLaneSet = Set<Int>()
+        var crossLaneEvents: [AutoChessCrossLaneEvent] = []
+        var borderCrateSpawned = false
+        var damageDealtByLaneThisTick: [Int: Int] = [:]
+        var chargesByLaneThisTick: [Int: Int] = [:]
+
+        // Spawn a shared mystery crate directly astride a team dividing pillar in 2/3-team standard waves.
+        let isMultiLaneWave = battle.kind == .standardWave && battle.lanes.count >= 2
+        let activeLaneCount = battle.lanes.filter { !$0.completed && !$0.failed }.count
+        if isMultiLaneWave && activeLaneCount >= 2 && !anyShieldWaiting && battle.activeBorderCrate == nil && battle.elapsed >= battle.nextBorderCrateAt {
+            if let crate = makeBorderCrate(for: &battle) {
+                battle.activeBorderCrate = crate
+                borderCrateSpawned = true
+            }
+        }
 
         // Sub-step in <= 0.20s slices so melee travel, charge arrival, and enemy advance remain consistent across dt values.
         let sliceCount = max(1, Int(ceil(dt / 0.20)))
@@ -1286,6 +1300,12 @@ public struct AutoChessEngine: Codable, Equatable {
                 if lane.moraleBoostRemaining > 0 {
                     lane.moraleBoostRemaining = max(0, lane.moraleBoostRemaining - subDt)
                 }
+                if lane.chillRemaining > 0 {
+                    lane.chillRemaining = max(0, lane.chillRemaining - subDt)
+                }
+                if lane.giantBoostRemaining > 0 {
+                    lane.giantBoostRemaining = max(0, lane.giantBoostRemaining - subDt)
+                }
 
                 // 1. Advance enemy line when no alive melee blocker pins them in contact.
                 advanceEnemyFrontline(in: &lane, battleKind: battle.kind, dt: subDt)
@@ -1294,10 +1314,12 @@ public struct AutoChessEngine: Codable, Equatable {
                 let stepCombat = stepLaneUnitsAndDPS(lane: &lane, dt: subDt, catalog: catalog)
                 let lanePowerByTeam = stepCombat.dpsByTeam
                 let moraleMult = lane.moraleBoostRemaining > 0 ? 1.30 : 1.0
-                let totalDPS = lanePowerByTeam.values.reduce(0, +) * moraleMult
+                let giantMult = lane.giantBoostRemaining > 0 ? 1.35 : 1.0
+                let totalDPS = lanePowerByTeam.values.reduce(0, +) * moraleMult * giantMult
                 let chargeTotal = stepCombat.chargeDamageByTeam.values.reduce(0, +)
                 if !lane.shieldActive && !stepCombat.charges.isEmpty {
                     chargeEvents.append(contentsOf: stepCombat.charges)
+                    chargesByLaneThisTick[lane.laneIndex, default: 0] += stepCombat.charges.count
                 }
 
                 if lane.mobHP > 0 {
@@ -1308,6 +1330,7 @@ public struct AutoChessEngine: Codable, Equatable {
                     if combined > 0 {
                         let dealt = min(lane.mobHP, combined)
                         lane.mobHP -= dealt
+                        damageDealtByLaneThisTick[lane.laneIndex, default: 0] += dealt
                         var weights = lanePowerByTeam
                         for (t, cDmg) in stepCombat.chargeDamageByTeam {
                             weights[t, default: 0] += Double(cDmg)
@@ -1373,6 +1396,7 @@ public struct AutoChessEngine: Codable, Equatable {
                             if lane.bossHP - rawDamage <= lockHP {
                                 let actual = max(0, lane.bossHP - lockHP)
                                 lane.bossHP = lockHP
+                                damageDealtByLaneThisTick[lane.laneIndex, default: 0] += actual
                                 distributeDamage(actual, by: weights, into: &lane.damageByTeam)
                                 lane.triggeredShields += 1
                                 lane.shieldActive = true
@@ -1382,11 +1406,13 @@ public struct AutoChessEngine: Codable, Equatable {
                                 waitingSet.insert(lane.laneIndex)
                             } else {
                                 lane.bossHP -= rawDamage
+                                damageDealtByLaneThisTick[lane.laneIndex, default: 0] += rawDamage
                                 distributeDamage(rawDamage, by: weights, into: &lane.damageByTeam)
                             }
                         } else {
                             let actual = min(lane.bossHP, rawDamage)
                             lane.bossHP -= actual
+                            damageDealtByLaneThisTick[lane.laneIndex, default: 0] += actual
                             distributeDamage(actual, by: weights, into: &lane.damageByTeam)
                             if lane.bossHP <= 0 {
                                 lane.bossHP = 0
@@ -1410,12 +1436,98 @@ public struct AutoChessEngine: Codable, Equatable {
             battle.lanes[idx] = lane
         }
 
+        // Resolve barrier-breaking monster knockovers and shared border mystery crate race AFTER writing back all lanes.
+        if isMultiLaneWave && !anyShieldWaiting {
+            // 1. Advance active border crate race across adjacent contending lanes.
+            if var crate = battle.activeBorderCrate {
+                var winnerLane: Int? = nil
+                for laneID in crate.contenderLanes {
+                    let gained = damageDealtByLaneThisTick[laneID, default: 0]
+                    guard gained > 0 else { continue }
+                    let updated = crate.damageProgress[laneID, default: 0] + gained
+                    crate.damageProgress[laneID] = updated
+                    if updated >= crate.goalDamage {
+                        if let existing = winnerLane {
+                            if updated > crate.damageProgress[existing, default: 0] {
+                                winnerLane = laneID
+                            }
+                        } else {
+                            winnerLane = laneID
+                        }
+                    }
+                }
+                if let winLane = winnerLane {
+                    let rival = crate.contenderLanes.first(where: { $0 != winLane })
+                        ?? pickRivalLane(from: winLane, in: battle)
+                    let gadgets = AutoChessGadgetKind.allCases
+                    let rolled = gadgets[nextInt(gadgets.count)]
+                    battle.activeBorderCrate = nil
+                    battle.nextBorderCrateAt = battle.elapsed + 11.5
+                    if let targetLane = rival {
+                        let fired = applyCrossLaneEvent(
+                            kind: .gadget(rolled),
+                            fromLane: winLane,
+                            toLane: targetLane,
+                            explicitDivider: crate.dividerIndex,
+                            fromCrate: true,
+                            in: &battle
+                        )
+                        crossLaneEvents.append(contentsOf: fired)
+                    }
+                } else {
+                    // Drop the crate cleanly if fewer than 2 contenders remain active.
+                    let liveContenders = crate.contenderLanes.filter { lid in
+                        battle.lanes.first(where: { $0.laneIndex == lid }).map { !$0.completed && !$0.failed } ?? false
+                    }
+                    if liveContenders.count >= 2 {
+                        battle.activeBorderCrate = crate
+                    } else {
+                        battle.activeBorderCrate = nil
+                        battle.nextBorderCrateAt = battle.elapsed + 10.0
+                    }
+                }
+            }
+
+            // 2. Heavy wave damage & melee Charge Strikes launch a tumbling monster straight over the team divider!
+            for idx in battle.lanes.indices {
+                let laneID = battle.lanes[idx].laneIndex
+                guard !battle.lanes[idx].completed && !battle.lanes[idx].failed else { continue }
+                let dealt = damageDealtByLaneThisTick[laneID, default: 0]
+                let charges = chargesByLaneThisTick[laneID, default: 0]
+                guard dealt > 0 || charges > 0 else { continue }
+                let baseDenom = Double(max(45, battle.lanes[idx].mobMaxHP))
+                let gain = (Double(dealt) / baseDenom) * 1.40 + Double(charges) * 0.42
+                battle.lanes[idx].knockoutMeter += gain
+                if battle.lanes[idx].knockoutMeter >= 1.0 {
+                    battle.lanes[idx].knockoutMeter -= 1.0
+                    if let targetLane = pickRivalLane(from: laneID, in: battle),
+                       let tIdx = battle.lanes.firstIndex(where: { $0.laneIndex == targetLane }),
+                       battle.lanes[tIdx].incomingFlungCount < 4 {
+                        let species = pickFlingableMobSpecies()
+                        let bonusHP = battle.lanes[tIdx].mobHP > 0
+                            ? max(10, (battle.lanes[tIdx].mobMaxHP * 10) / 100)
+                            : max(12, (battle.lanes[tIdx].bossMaxHP * 5) / 100)
+                        let fired = applyCrossLaneEvent(
+                            kind: .flungMob(species: species, bonusHP: bonusHP),
+                            fromLane: laneID,
+                            toLane: targetLane,
+                            fromCrate: false,
+                            in: &battle
+                        )
+                        crossLaneEvents.append(contentsOf: fired)
+                    }
+                }
+            }
+        }
+
         let waiting = waitingSet.sorted()
         let enemyAttackLanes = enemyAttackLaneSet.sorted()
 
         if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
+            battle.activeBorderCrate = nil
             finalizeBattle(&battle, timedOut: false)
         } else if !anyShieldWaiting && battle.timeRemaining <= 0 {
+            battle.activeBorderCrate = nil
             finalizeBattle(&battle, timedOut: true)
         }
 
@@ -1430,8 +1542,291 @@ public struct AutoChessEngine: Codable, Equatable {
             interferenceToLane: interferenceToLane,
             chargeEvents: chargeEvents,
             defeatedMinionIDs: defeatedMinionIDs,
-            enemyAttackLanes: enemyAttackLanes
+            enemyAttackLanes: enemyAttackLanes,
+            crossLaneEvents: crossLaneEvents,
+            borderCrateSpawned: borderCrateSpawned
         )
+    }
+
+    // MARK: - Barrier-Breaking Cross-Lane Interactions & Border Crates
+
+    private static let flingableMobPool = ["slime", "hopShroom", "acornBandit", "wolf", "goblinArcher", "bubbleCrab"]
+
+    private mutating func pickFlingableMobSpecies() -> String {
+        Self.flingableMobPool[nextInt(Self.flingableMobPool.count)]
+    }
+
+    private func dividerIndex(between laneA: Int, and laneB: Int, laneCount: Int) -> Int {
+        if laneCount <= 2 { return 0 }
+        let lo = min(laneA, laneB)
+        return min(laneCount - 2, max(0, lo))
+    }
+
+    private func pickRivalLane(from sourceLane: Int, in battle: AutoChessBattleState) -> Int? {
+        // Favor the currently leading active rival lane to keep multi-team races exciting.
+        let candidates = battle.lanes.filter { $0.laneIndex != sourceLane && !$0.completed && !$0.failed }
+        return candidates.max { lhs, rhs in
+            if abs(lhs.progressFraction - rhs.progressFraction) > 0.01 {
+                return lhs.progressFraction < rhs.progressFraction
+            }
+            return lhs.laneIndex > rhs.laneIndex
+        }?.laneIndex
+    }
+
+    private mutating func makeBorderCrate(for battle: inout AutoChessBattleState) -> AutoChessBorderCrate? {
+        let count = battle.lanes.count
+        guard battle.kind == .standardWave, count >= 2 else { return nil }
+        let dividerCount = count - 1
+        for offset in 0..<dividerCount {
+            let div = (battle.nextCrateDividerCursor + offset) % dividerCount
+            let left = battle.lanes[div]
+            let right = battle.lanes[div + 1]
+            if !left.completed && !left.failed && !right.completed && !right.failed {
+                battle.nextCrateDividerCursor = (div + 1) % dividerCount
+                let avgMob = (left.mobMaxHP + right.mobMaxHP) / 2
+                let goal = max(18, Int((Double(avgMob) * 0.34).rounded()))
+                return AutoChessBorderCrate(
+                    id: nextDeterministicUUID(),
+                    dividerIndex: div,
+                    contenderLanes: [left.laneIndex, right.laneIndex],
+                    damageProgress: [left.laneIndex: 0, right.laneIndex: 0],
+                    goalDamage: goal,
+                    spawnedAtElapsed: battle.elapsed
+                )
+            }
+        }
+        return nil
+    }
+
+    /// Manually drops a shared mystery crate onto a dividing barrier (used by the teacher hype toolbar).
+    @discardableResult
+    public mutating func spawnBorderCrateNow(now: Date = Date()) -> AutoChessBorderCrate? {
+        guard var battle = state.activeBattle, !battle.finished else { return nil }
+        guard let crate = makeBorderCrate(for: &battle) else { return nil }
+        battle.activeBorderCrate = crate
+        state.activeBattle = battle
+        state.updatedAt = now
+        return crate
+    }
+
+    /// Manually fires a whimsical cross-lane event (e.g. knocking a monster across the border or firing a gadget).
+    @discardableResult
+    public mutating func triggerCrossLaneEvent(
+        kind: AutoChessCrossLaneEventKind,
+        fromLane requestedFrom: Int? = nil,
+        toLane requestedTo: Int? = nil,
+        now: Date = Date()
+    ) -> [AutoChessCrossLaneEvent] {
+        guard var battle = state.activeBattle, !battle.finished, battle.lanes.count >= 2 else { return [] }
+        let activeLanes = battle.lanes.filter { !$0.completed && !$0.failed }
+        guard activeLanes.count >= 2 else { return [] }
+        let fromLane: Int
+        if let requestedFrom, activeLanes.contains(where: { $0.laneIndex == requestedFrom }) {
+            fromLane = requestedFrom
+        } else {
+            fromLane = activeLanes[nextInt(activeLanes.count)].laneIndex
+        }
+        let toLane: Int
+        if let requestedTo, requestedTo != fromLane, activeLanes.contains(where: { $0.laneIndex == requestedTo }) {
+            toLane = requestedTo
+        } else if let picked = pickRivalLane(from: fromLane, in: battle) {
+            toLane = picked
+        } else {
+            return []
+        }
+        let fired = applyCrossLaneEvent(kind: kind, fromLane: fromLane, toLane: toLane, fromCrate: false, in: &battle)
+        state.activeBattle = battle
+        state.updatedAt = now
+        return fired
+    }
+
+    private mutating func recordBattleHighlight(_ message: String, into battle: inout AutoChessBattleState) {
+        battle.interTeamEvents.append(message)
+        if battle.interTeamEvents.count > 8 {
+            battle.interTeamEvents.removeFirst(battle.interTeamEvents.count - 8)
+        }
+    }
+
+    private mutating func applyCrossLaneEvent(
+        kind: AutoChessCrossLaneEventKind,
+        fromLane: Int,
+        toLane: Int,
+        explicitDivider: Int? = nil,
+        fromCrate: Bool,
+        in battle: inout AutoChessBattleState
+    ) -> [AutoChessCrossLaneEvent] {
+        guard let srcIdx = battle.lanes.firstIndex(where: { $0.laneIndex == fromLane }),
+              let dstIdx = battle.lanes.firstIndex(where: { $0.laneIndex == toLane }) else {
+            return []
+        }
+        let srcTeam = battle.lanes[srcIdx].teamIndices.first ?? fromLane
+        let dstTeam = battle.lanes[dstIdx].teamIndices.first ?? toLane
+        let srcName = Self.teamLabel(srcTeam)
+        let dstName = Self.teamLabel(dstTeam)
+        let div = explicitDivider ?? dividerIndex(between: fromLane, and: toLane, laneCount: battle.lanes.count)
+        var emitted: [AutoChessCrossLaneEvent] = []
+
+        switch kind {
+        case .flungMob(let rawSpecies, let rawBonus):
+            let species = rawSpecies.isEmpty ? pickFlingableMobSpecies() : rawSpecies
+            let bonus: Int
+            if battle.lanes[dstIdx].mobHP > 0 {
+                bonus = rawBonus > 0 ? rawBonus : max(10, (battle.lanes[dstIdx].mobMaxHP * 10) / 100)
+                battle.lanes[dstIdx].mobHP = min(battle.lanes[dstIdx].mobMaxHP, battle.lanes[dstIdx].mobHP + bonus)
+                battle.lanes[dstIdx].enemyFrontX = max(0.24, battle.lanes[dstIdx].enemyFrontX - 0.04)
+            } else if !battle.lanes[dstIdx].shieldActive && !battle.lanes[dstIdx].completed {
+                bonus = rawBonus > 0 ? rawBonus : max(12, (battle.lanes[dstIdx].bossMaxHP * 5) / 100)
+                battle.lanes[dstIdx].bossHP = min(battle.lanes[dstIdx].bossMaxHP, battle.lanes[dstIdx].bossHP + bonus)
+            } else {
+                bonus = 0
+            }
+            battle.lanes[dstIdx].incomingFlungCount += 1
+            let msg = "💥 全垒打！\(srcName)把小怪拍飞砸进了\(dstName)阵地！"
+            recordBattleHighlight(msg, into: &battle)
+            emitted.append(AutoChessCrossLaneEvent(
+                id: nextDeterministicUUID(),
+                kind: .flungMob(species: species, bonusHP: bonus),
+                fromLane: fromLane,
+                toLane: toLane,
+                dividerIndex: div,
+                banner: msg,
+                fromCrate: fromCrate
+            ))
+
+        case .gadget(let gadget):
+            switch gadget {
+            case .prankBomb:
+                if !battle.lanes[dstIdx].completed && !battle.lanes[dstIdx].shieldActive {
+                    resetMeleeForNewContact(
+                        in: &battle.lanes[dstIdx],
+                        newEnemyFrontX: battle.lanes[dstIdx].enemyFrontX,
+                        clampMeleeMaxX: 0.42
+                    )
+                }
+                let msg = "🧨 \(srcName)丢出弹跳炸弹！把\(dstName)前排炸回重新冲锋！"
+                recordBattleHighlight(msg, into: &battle)
+                emitted.append(AutoChessCrossLaneEvent(
+                    id: nextDeterministicUUID(),
+                    kind: .gadget(.prankBomb),
+                    fromLane: fromLane,
+                    toLane: toLane,
+                    dividerIndex: div,
+                    banner: msg,
+                    fromCrate: fromCrate
+                ))
+
+            case .frostFreeze:
+                battle.lanes[dstIdx].chillRemaining = max(battle.lanes[dstIdx].chillRemaining, 5.5)
+                let msg = "🧊 \(srcName)投出寒冰冻冻弹！\(dstName)全军减速 5.5 秒！"
+                recordBattleHighlight(msg, into: &battle)
+                emitted.append(AutoChessCrossLaneEvent(
+                    id: nextDeterministicUUID(),
+                    kind: .gadget(.frostFreeze),
+                    fromLane: fromLane,
+                    toLane: toLane,
+                    dividerIndex: div,
+                    banner: msg,
+                    fromCrate: fromCrate
+                ))
+
+            case .giantPotion:
+                battle.lanes[srcIdx].giantBoostRemaining = max(battle.lanes[srcIdx].giantBoostRemaining, 6.5)
+                let msg = "🍄 \(srcName)喝下超级巨化糖！前排变巨 (+35% 输出) 并拍飞小怪！"
+                recordBattleHighlight(msg, into: &battle)
+                emitted.append(AutoChessCrossLaneEvent(
+                    id: nextDeterministicUUID(),
+                    kind: .gadget(.giantPotion),
+                    fromLane: fromLane,
+                    toLane: fromLane,
+                    dividerIndex: div,
+                    banner: msg,
+                    fromCrate: fromCrate
+                ))
+                // Dramatic combo: drinking Giant Potion immediately bats a flying monster across the wall!
+                if battle.lanes[dstIdx].incomingFlungCount < 5 {
+                    let bonusSpecies = pickFlingableMobSpecies()
+                    let bonusHP = battle.lanes[dstIdx].mobHP > 0
+                        ? max(10, (battle.lanes[dstIdx].mobMaxHP * 8) / 100)
+                        : max(10, (battle.lanes[dstIdx].bossMaxHP * 4) / 100)
+                    if battle.lanes[dstIdx].mobHP > 0 {
+                        battle.lanes[dstIdx].mobHP = min(battle.lanes[dstIdx].mobMaxHP, battle.lanes[dstIdx].mobHP + bonusHP)
+                    } else if !battle.lanes[dstIdx].shieldActive && !battle.lanes[dstIdx].completed {
+                        battle.lanes[dstIdx].bossHP = min(battle.lanes[dstIdx].bossMaxHP, battle.lanes[dstIdx].bossHP + bonusHP)
+                    }
+                    battle.lanes[dstIdx].incomingFlungCount += 1
+                    emitted.append(AutoChessCrossLaneEvent(
+                        id: nextDeterministicUUID(),
+                        kind: .flungMob(species: bonusSpecies, bonusHP: bonusHP),
+                        fromLane: fromLane,
+                        toLane: toLane,
+                        dividerIndex: div,
+                        banner: msg,
+                        fromCrate: false
+                    ))
+                }
+
+            case .tailwindDrum:
+                battle.lanes[srcIdx].moraleBoostRemaining = max(battle.lanes[srcIdx].moraleBoostRemaining, 6.5)
+                if battle.lanes[srcIdx].mobHP > 0 {
+                    battle.lanes[srcIdx].enemyFrontX = min(0.92, battle.lanes[srcIdx].enemyFrontX + 0.08)
+                }
+                state.teamBonusScores[srcTeam, default: 0] += 1
+                let msg = "💨 \(srcName)敲响疾风顺风鼓！全军狂暴加速 · 团队 +1 分！"
+                recordBattleHighlight(msg, into: &battle)
+                emitted.append(AutoChessCrossLaneEvent(
+                    id: nextDeterministicUUID(),
+                    kind: .gadget(.tailwindDrum),
+                    fromLane: fromLane,
+                    toLane: fromLane,
+                    dividerIndex: div,
+                    banner: msg,
+                    fromCrate: fromCrate
+                ))
+
+            case .candySwapHeal:
+                for (hid, var vital) in battle.lanes[srcIdx].heroVitals where vital.alive {
+                    vital.hp = min(vital.maxHP, vital.hp + max(2, (vital.maxHP * 35) / 100))
+                    battle.lanes[srcIdx].heroVitals[hid] = vital
+                }
+                for (mid, curHP) in battle.lanes[srcIdx].minionHP {
+                    let cap = max(8, battle.lanes[srcIdx].minionMaxHP[mid] ?? max(1, curHP))
+                    if curHP <= 0 {
+                        battle.lanes[srcIdx].minionHP[mid] = cap
+                        if var pos = battle.lanes[srcIdx].unitPositions[mid.uuidString] {
+                            pos.depthX = pos.row.deployDepth
+                            pos.engaged = !pos.isMelee && (battle.lanes[srcIdx].enemyFrontX - pos.depthX) <= pos.attackRange
+                            pos.traveledSinceContact = 0
+                            pos.motion = pos.engaged ? .holding : .advancing
+                            battle.lanes[srcIdx].unitPositions[mid.uuidString] = pos
+                        }
+                    } else {
+                        battle.lanes[srcIdx].minionHP[mid] = min(cap, curHP + max(2, (cap * 35) / 100))
+                    }
+                }
+                // Sporty twist: toss a small consolation candy heal (+10% HP) across the fence to the rival's lowest alive hero.
+                if let lowestRival = battle.lanes[dstIdx].heroVitals
+                    .filter({ $0.value.alive })
+                    .min(by: { Double($0.value.hp) / Double($0.value.maxHP) < Double($1.value.hp) / Double($1.value.maxHP) })?.key,
+                   var rVital = battle.lanes[dstIdx].heroVitals[lowestRival] {
+                    rVital.hp = min(rVital.maxHP, rVital.hp + max(1, (rVital.maxHP * 10) / 100))
+                    battle.lanes[dstIdx].heroVitals[lowestRival] = rVital
+                }
+                let msg = "🍯 \(srcName)砸开分享糖罐！全军回血重振，顺手甩给\(dstName)一颗安慰糖！"
+                recordBattleHighlight(msg, into: &battle)
+                emitted.append(AutoChessCrossLaneEvent(
+                    id: nextDeterministicUUID(),
+                    kind: .gadget(.candySwapHeal),
+                    fromLane: fromLane,
+                    toLane: toLane,
+                    dividerIndex: div,
+                    banner: msg,
+                    fromCrate: fromCrate
+                ))
+            }
+        }
+
+        battle.totalCrossLaneEvents += emitted.count
+        return emitted
     }
 
     @discardableResult
@@ -1827,9 +2222,12 @@ public struct AutoChessEngine: Codable, Equatable {
             var baseSpeedMult = 1.0 + beastSpeed
             if blessings.contains(.silverAttackSpeed) { baseSpeedMult += 0.15 }
             if hero.reachedPersonalGoal { baseSpeedMult += 0.15 }
+            let chillFactor = lane.chillRemaining > 0 ? 0.72 : 1.0
+            baseSpeedMult *= chillFactor
 
-            let moveHaste = 1.0 + beastSpeed * 0.50 + (lane.moraleBoostRemaining > 0 ? 0.25 : 0.0)
-            let chargeMult = (beastTier >= .gold || lane.moraleBoostRemaining > 0) ? 2.10 : 1.65
+            let giantHaste = lane.giantBoostRemaining > 0 ? 0.20 : 0.0
+            let moveHaste = max(0.55, (1.0 + beastSpeed * 0.50 + (lane.moraleBoostRemaining > 0 ? 0.25 : 0.0) + giantHaste) * chillFactor)
+            let chargeMult = (beastTier >= .gold || lane.moraleBoostRemaining > 0 || lane.giantBoostRemaining > 0) ? 2.10 : 1.65
 
             var heroHitBonus = 1.0
             if flameTier >= .silver { heroHitBonus += 0.20 }

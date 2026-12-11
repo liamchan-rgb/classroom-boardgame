@@ -790,4 +790,157 @@ final class AutoChessTests: XCTestCase {
         XCTAssertEqual(bossLane.unitPositions["k"]?.engaged, false)
         XCTAssertEqual(bossLane.unitPositions["k"]?.motion, .advancing)
     }
+
+    // 17. Shared border mystery crate spawns, rotates across dividers, resolves by damage race, and applies all 5 whimsical gadgets (never in solo mode).
+    func testMultiLaneBorderCrateSpawnsRacesAndFiresAllFiveGadgets() throws {
+        let catalog = try makeCatalog()
+        // Solo 1-lane battle must never spawn border crates or fling mobs.
+        var solo = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 1, seed: 101),
+            students: makeStudents(count: 2, teamCount: 1),
+            catalog: catalog
+        )
+        solo.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        for _ in 0..<12 {
+            let res = solo.stepBattle(dt: 0.5, catalog: catalog)
+            XCTAssertFalse(res.borderCrateSpawned)
+            XCTAssertTrue(res.crossLaneEvents.isEmpty)
+        }
+        XCTAssertNil(solo.state.activeBattle?.activeBorderCrate)
+
+        // 2-team standard wave spawns a border crate and cracks it open via damage race.
+        let students: [AutoChessStudentSetup] = [
+            AutoChessStudentSetup(id: "r1", name: "红一", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "r2", name: "红二", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "b1", name: "蓝一", classID: "paladin", teamIndex: 1),
+            AutoChessStudentSetup(id: "b2", name: "蓝二", classID: "archmage", teamIndex: 1)
+        ]
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 2, seed: 202),
+            students: students,
+            catalog: catalog
+        )
+        engine.grantMinion(to: "r1", species: "wolf", star: 1)
+        engine.beginBattle(stage: 2, kind: .standardWave, catalog: catalog)
+
+        var sawSpawn = false
+        var sawCrateEvent = false
+        for _ in 0..<40 {
+            let res = engine.stepBattle(dt: 0.4, catalog: catalog)
+            if res.borderCrateSpawned { sawSpawn = true }
+            if res.crossLaneEvents.contains(where: \.fromCrate) { sawCrateEvent = true; break }
+            if !res.waitingForQuizLanes.isEmpty { break }
+        }
+        XCTAssertTrue(sawSpawn, "2-team standard wave should drop a shared mystery crate on the midline")
+        XCTAssertTrue(sawCrateEvent, "Racing lane damage should crack open the border crate")
+
+        // Explicitly exercise all 5 gadgets on a fresh 2-team battle.
+        var gEng = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 2, seed: 303),
+            students: students,
+            catalog: catalog
+        )
+        gEng.grantMinion(to: "r1", species: "stoneGuardian", star: 1)
+        let fallenID = try XCTUnwrap(gEng.state.heroes[0].minions.first?.id)
+        gEng.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        // 1) prankBomb knocks Blue's engaged melee back into advancing.
+        var st = gEng.state
+        st.activeBattle?.lanes[1].unitPositions["b1"]?.depthX = 0.74
+        st.activeBattle?.lanes[1].unitPositions["b1"]?.engaged = true
+        st.activeBattle?.lanes[1].unitPositions["b1"]?.motion = .engaged
+        gEng = AutoChessEngine(state: st)
+        _ = gEng.triggerCrossLaneEvent(kind: .gadget(.prankBomb), fromLane: 0, toLane: 1)
+        XCTAssertEqual(gEng.state.activeBattle?.lanes[1].unitPositions["b1"]?.motion, .advancing)
+        XCTAssertLessThanOrEqual(gEng.state.activeBattle?.lanes[1].unitPositions["b1"]?.depthX ?? 1, 0.43)
+
+        // 2) frostFreeze chills Blue lane for >= 5s.
+        _ = gEng.triggerCrossLaneEvent(kind: .gadget(.frostFreeze), fromLane: 0, toLane: 1)
+        XCTAssertGreaterThanOrEqual(gEng.state.activeBattle?.lanes[1].chillRemaining ?? 0, 5.0)
+
+        // 3) giantPotion empowers Red AND bats a bonus monster into Blue!
+        let flungBefore = gEng.state.activeBattle?.lanes[1].incomingFlungCount ?? 0
+        let giantEvents = gEng.triggerCrossLaneEvent(kind: .gadget(.giantPotion), fromLane: 0, toLane: 1)
+        XCTAssertGreaterThanOrEqual(gEng.state.activeBattle?.lanes[0].giantBoostRemaining ?? 0, 6.0)
+        XCTAssertEqual(giantEvents.count, 2)
+        XCTAssertEqual(gEng.state.activeBattle?.lanes[1].incomingFlungCount, flungBefore + 1)
+
+        // 4) tailwindDrum grants morale surge and +1 team bonus score.
+        let bonusBefore = gEng.state.teamBonusScores[0, default: 0]
+        _ = gEng.triggerCrossLaneEvent(kind: .gadget(.tailwindDrum), fromLane: 0, toLane: 1)
+        XCTAssertGreaterThanOrEqual(gEng.state.activeBattle?.lanes[0].moraleBoostRemaining ?? 0, 6.0)
+        XCTAssertEqual(gEng.state.teamBonusScores[0, default: 0], bonusBefore + 1)
+
+        // 5) candySwapHeal revives fallen minion, heals own hero, AND tosses a consolation heal across to rival!
+        st = gEng.state
+        st.activeBattle?.lanes[0].heroVitals["r1"]?.hp = 5
+        st.activeBattle?.lanes[0].minionHP[fallenID] = 0
+        st.activeBattle?.lanes[1].heroVitals["b1"]?.hp = 5
+        gEng = AutoChessEngine(state: st)
+        _ = gEng.triggerCrossLaneEvent(kind: .gadget(.candySwapHeal), fromLane: 0, toLane: 1)
+        XCTAssertGreaterThan(gEng.state.activeBattle?.lanes[0].heroVitals["r1"]?.hp ?? 0, 5)
+        XCTAssertGreaterThan(gEng.state.activeBattle?.lanes[0].minionHP[fallenID] ?? 0, 0)
+        XCTAssertGreaterThan(gEng.state.activeBattle?.lanes[1].heroVitals["b1"]?.hp ?? 0, 5)
+
+        // 3-team mode alternates border crates across divider 0 (Red|Blue) and divider 1 (Blue|Yellow).
+        var three = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 3, seed: 404),
+            students: makeStudents(count: 6, teamCount: 3),
+            catalog: catalog
+        )
+        three.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        let c0 = try XCTUnwrap(three.spawnBorderCrateNow())
+        let c1 = try XCTUnwrap(three.spawnBorderCrateNow())
+        XCTAssertEqual(c0.dividerIndex, 0)
+        XCTAssertEqual(c0.contenderLanes, [0, 1])
+        XCTAssertEqual(c1.dividerIndex, 1)
+        XCTAssertEqual(c1.contenderLanes, [1, 2])
+    }
+
+    // 18. Heavy team combat flings a monster into the rival lane (respecting cap) and legacy battle JSON decodes cleanly.
+    func testFlungMobKnockoverAffectsRivalAndLegacyBattleStateDecodes() throws {
+        let catalog = try makeCatalog()
+        let students: [AutoChessStudentSetup] = [
+            AutoChessStudentSetup(id: "r1", name: "红一", classID: "dragonKnight", teamIndex: 0),
+            AutoChessStudentSetup(id: "b1", name: "蓝一", classID: "guardian", teamIndex: 1)
+        ]
+        var engine = try AutoChessEngine.newCampaign(
+            config: .preset(.standard2h, teamCount: 2, seed: 505),
+            students: students,
+            catalog: catalog
+        )
+        engine.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        var flungCount = 0
+        for _ in 0..<35 {
+            let res = engine.stepBattle(dt: 0.4, catalog: catalog)
+            for ev in res.crossLaneEvents {
+                if case .flungMob = ev.kind { flungCount += 1 }
+            }
+            if flungCount > 0 { break }
+        }
+        XCTAssertGreaterThanOrEqual(flungCount, 1, "Active team wave combat should knock a monster across the divider")
+
+        // Strip all new cross-lane keys from encoded AutoChessBattleState & confirm backward-compatible decoding.
+        let battle = try XCTUnwrap(engine.state.activeBattle)
+        let data = try JSONEncoder().encode(battle)
+        var dict = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for key in ["activeBorderCrate", "nextBorderCrateAt", "nextCrateDividerCursor", "totalCrossLaneEvents"] {
+            dict.removeValue(forKey: key)
+        }
+        if var lanes = dict["lanes"] as? [[String: Any]] {
+            for i in lanes.indices {
+                for lk in ["chillRemaining", "giantBoostRemaining", "knockoutMeter", "incomingFlungCount"] {
+                    lanes[i].removeValue(forKey: lk)
+                }
+            }
+            dict["lanes"] = lanes
+        }
+        let stripped = try JSONSerialization.data(withJSONObject: dict)
+        let decoded = try JSONDecoder().decode(AutoChessBattleState.self, from: stripped)
+        XCTAssertNil(decoded.activeBorderCrate)
+        XCTAssertEqual(decoded.totalCrossLaneEvents, 0)
+        XCTAssertEqual(decoded.lanes[0].chillRemaining, 0)
+        XCTAssertEqual(decoded.lanes[0].giantBoostRemaining, 0)
+    }
 }

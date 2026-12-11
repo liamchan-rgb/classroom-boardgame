@@ -1264,6 +1264,130 @@ enum AutoChessVisualAudit {
         warmSync()
         savePNG(renderStageImage(), name: "13_combat_exposed_backline.png")
 
+        // 14. 2-Team Mirror with BOLD Rune-Stone Divider, Perched Shared Mystery Crate, Mid-Air Flung Mob, Flying Bomb & Frost/Giant Effects!
+        startOrLog(config: cfg3, students: twoTeamStudents)
+        coord.recentToast = nil
+        if var eng = coord.engine {
+            eng.grantMinion(to: "r1", species: "wolf", star: 2)
+            eng.grantMinion(to: "b2", species: "shadowOwl", star: 2)
+            _ = eng.beginBattle(stage: 2, catalog: catalog)
+            for _ in 0..<10 {
+                _ = eng.stepBattle(dt: 0.25, catalog: catalog)
+            }
+            var st = eng.state
+            if var b = st.activeBattle, b.lanes.count == 2 {
+                b.timeRemaining = 44
+                b.lanes[0].giantBoostRemaining = 5.4
+                b.lanes[1].chillRemaining = 4.6
+                b.activeBorderCrate = AutoChessBorderCrate(
+                    id: UUID(),
+                    dividerIndex: 0,
+                    contenderLanes: [0, 1],
+                    damageProgress: [0: 46, 1: 31],
+                    goalDamage: 60,
+                    spawnedAtElapsed: 3.5
+                )
+                st.activeBattle = b
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.reset()
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: updated)
+        }
+        warmSync()
+        do {
+            let now = Date()
+            coord.choreographer.barrierFlashAt[0] = now.addingTimeInterval(-0.18)
+            coord.choreographer.flyingMobs = [
+                AutoChessFlyingMob(
+                    id: UUID(),
+                    species: "hopShroom",
+                    from: CGPoint(x: 420, y: 465),
+                    to: CGPoint(x: 840, y: 472),
+                    fromLane: 0,
+                    toLane: 1,
+                    dividerIndex: 0,
+                    bonusHP: 20,
+                    startedAt: now.addingTimeInterval(-0.44),
+                    duration: 0.92,
+                    arcHeight: 195,
+                    spins: 2.6,
+                    crossedBarrier: true,
+                    landed: false
+                )
+            ]
+            coord.choreographer.flyingGadgets = [
+                AutoChessFlyingGadget(
+                    id: UUID(),
+                    gadget: .prankBomb,
+                    spriteName: AutoChessGadgetKind.prankBomb.spriteName,
+                    label: "🧨弹跳捣蛋炸弹",
+                    from: CGPoint(x: 640, y: 428),
+                    to: CGPoint(x: 920, y: 495),
+                    dividerIndex: 0,
+                    startedAt: now.addingTimeInterval(-0.34),
+                    duration: 0.62,
+                    arcHeight: 130,
+                    crossedBarrier: true
+                )
+            ]
+            coord.choreographer.craters = [
+                AutoChessGroundCrater(id: UUID(), x: 845, y: 505, scale: 1.08, createdAt: now.addingTimeInterval(-0.6), tint: .orange)
+            ]
+            coord.choreographer.activeInterTeamBanner = ("💥 全垒打！红队把小怪拍飞砸进了蓝队阵地！", now)
+        }
+        savePNG(renderStageImage(), name: "14_combat_2team_divider_fling_crate.png")
+
+        // 15. 3-Team Sky Island Columns with Marble Pillar & Crystal Dividers, Border Crate & Cross-Lane Flung Wolf!
+        let cfgSky3 = AutoChessConfig.preset(.standard2h, teamCount: 3, totalStages: 6, mapTheme: .skyIsland)
+        startOrLog(config: cfgSky3, students: threeTeamStudents)
+        coord.recentToast = nil
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 2, catalog: catalog)
+            var st = eng.state
+            if var b = st.activeBattle, b.lanes.count == 3 {
+                b.activeBorderCrate = AutoChessBorderCrate(
+                    id: UUID(),
+                    dividerIndex: 0,
+                    contenderLanes: [0, 1],
+                    damageProgress: [0: 32, 1: 41],
+                    goalDamage: 55,
+                    spawnedAtElapsed: 3.5
+                )
+                st.activeBattle = b
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.reset()
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: updated)
+        }
+        warmSync()
+        do {
+            let now = Date()
+            coord.choreographer.barrierFlashAt[1] = now.addingTimeInterval(-0.14)
+            coord.choreographer.flyingMobs = [
+                AutoChessFlyingMob(
+                    id: UUID(),
+                    species: "wolf",
+                    from: CGPoint(x: 725, y: 468),
+                    to: CGPoint(x: 1090, y: 478),
+                    fromLane: 1,
+                    toLane: 2,
+                    dividerIndex: 1,
+                    bonusHP: 18,
+                    startedAt: now.addingTimeInterval(-0.46),
+                    duration: 0.92,
+                    arcHeight: 175,
+                    spins: 2.4,
+                    crossedBarrier: true,
+                    landed: false
+                )
+            ]
+        }
+        savePNG(renderStageImage(), name: "15_combat_3team_sky_dividers.png")
+
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)
     }

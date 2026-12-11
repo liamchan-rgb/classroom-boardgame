@@ -608,6 +608,13 @@ final class AutoChessCoordinator: ObservableObject {
         if !result.enemyAttackLanes.isEmpty {
             choreographer.triggerEnemyRetaliation(lanes: result.enemyAttackLanes, engine: eng)
         }
+        if result.borderCrateSpawned, let crate = eng.state.activeBattle?.activeBorderCrate {
+            choreographer.triggerBorderCrateDrop(crate: crate, laneCount: eng.state.activeBattle?.lanes.count ?? 2)
+            showToast("🎁 界碑奇趣盲盒空降中线！抢伤害开箱！", tint: .orange)
+        }
+        if !result.crossLaneEvents.isEmpty {
+            choreographer.triggerCrossLaneEvents(result.crossLaneEvents, engine: eng)
+        }
 
         if let banner = result.interTeamBanner, let fromLane = result.interferenceFromLane {
             choreographer.triggerCrossTeamInterference(
@@ -717,6 +724,34 @@ final class AutoChessCoordinator: ObservableObject {
                 enterBattle(stage: nextStage)
             }
         }
+    }
+
+    // MARK: - Teacher Manual Barrier-Breaking Hype Triggers (2/3-Team Waves)
+
+    func triggerManualFlingMob() {
+        guard var eng = engine else { return }
+        let events = eng.triggerCrossLaneEvent(kind: .flungMob(species: "", bonusHP: 0))
+        guard !events.isEmpty else { return }
+        engine = eng
+        choreographer.triggerCrossLaneEvents(events, engine: eng)
+        statusMessage = events[0].banner
+    }
+
+    func triggerManualBorderCrate() {
+        guard var eng = engine, let crate = eng.spawnBorderCrateNow() else { return }
+        engine = eng
+        choreographer.triggerBorderCrateDrop(crate: crate, laneCount: eng.state.activeBattle?.lanes.count ?? 2)
+        showToast("🎁 界碑奇趣盲盒空降中线！抢伤害开箱！", tint: .orange)
+        statusMessage = "已在中线刷新界碑奇趣盲盒，双方抢伤害开箱！"
+    }
+
+    func triggerManualGadget(_ gadget: AutoChessGadgetKind) {
+        guard var eng = engine else { return }
+        let events = eng.triggerCrossLaneEvent(kind: .gadget(gadget))
+        guard !events.isEmpty else { return }
+        engine = eng
+        choreographer.triggerCrossLaneEvents(events, engine: eng)
+        statusMessage = events[0].banner
     }
 
     // MARK: - Shield Quiz Resolution (Aligned with ClassQuizPanel UX)

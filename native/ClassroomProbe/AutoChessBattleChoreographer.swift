@@ -68,6 +68,7 @@ struct AutoChessMobActor: Identifiable, Equatable {
     var attackAt: Date?
     var deadAt: Date?
     var dead: Bool
+    var isIntruder: Bool = false
 }
 
 struct AutoChessUnitPose: Identifiable, Equatable {
@@ -139,6 +140,49 @@ struct AutoChessGoldStarParticle: Identifiable, Equatable {
     let studentID: String
 }
 
+/// Knocked-out monster tumbling high OVER a team dividing barrier into a rival arena!
+struct AutoChessFlyingMob: Identifiable, Equatable {
+    let id: UUID
+    let species: String
+    let from: CGPoint
+    let to: CGPoint
+    let fromLane: Int
+    let toLane: Int
+    let dividerIndex: Int
+    let bonusHP: Int
+    let startedAt: Date
+    let duration: Double
+    let arcHeight: CGFloat
+    let spins: Double
+    var crossedBarrier: Bool = false
+    var landed: Bool = false
+}
+
+/// Whimsical pixel gadget leaping from the shared border mystery crate into its target lane.
+struct AutoChessFlyingGadget: Identifiable, Equatable {
+    let id: UUID
+    let gadget: AutoChessGadgetKind
+    let spriteName: String
+    let label: String
+    let from: CGPoint
+    let to: CGPoint
+    let dividerIndex: Int
+    let startedAt: Date
+    let duration: Double
+    let arcHeight: CGFloat
+    var crossedBarrier: Bool = false
+}
+
+/// Scorch / impact crater left briefly where a flung monster or prank bomb slams into the ground.
+struct AutoChessGroundCrater: Identifiable, Equatable {
+    let id: UUID
+    let x: CGFloat
+    let y: CGFloat
+    let scale: CGFloat
+    let createdAt: Date
+    let tint: Color
+}
+
 // MARK: - Ground 4-Second Prep Show Entities
 
 struct AutoChessGroundPrepItem: Identifiable, Equatable {
@@ -191,6 +235,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
     @Published var bossCompletedAt: [Int: Date] = [:]
     @Published var showdownChestOpen = false
     @Published var activeInterTeamBanner: (text: String, at: Date)? = nil
+    @Published var flyingMobs: [AutoChessFlyingMob] = []
+    @Published var flyingGadgets: [AutoChessFlyingGadget] = []
+    @Published var craters: [AutoChessGroundCrater] = []
+    @Published var barrierFlashAt: [Int: Date] = [:]
+    @Published var crateBurstAt: (dividerIndex: Int, at: Date)? = nil
 
     // Ground 4-second waterfall show
     @Published var groundPrep: AutoChessGroundPrepState?
@@ -240,6 +289,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
         groundPrep = nil
         showdownChestOpen = false
         activeInterTeamBanner = nil
+        flyingMobs = []
+        flyingGadgets = []
+        craters = []
+        barrierFlashAt = [:]
+        crateBurstAt = nil
         lastSyncedBattleKey = ""
     }
 
@@ -345,7 +399,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
         bossCastAt = [:]
         bossCompletedAt = [:]
         showdownChestOpen = false
-
+        flyingMobs = []
+        flyingGadgets = []
+        craters = []
+        barrierFlashAt = [:]
+        crateBurstAt = nil
         for lane in battle.lanes {
             let laneUnits = buildLaneUnits(lane: lane, battle: battle, engine: engine, now: now)
             units.append(contentsOf: laneUnits)
@@ -435,6 +493,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
             tickShowdownBrawl(dt: dt, now: now, engine: engine, battle: battle)
         } else {
             tickStandardLanes(dt: dt, now: now, engine: engine, battle: battle)
+            tickCrossLaneFlight(now: now, engine: engine, battle: battle)
         }
 
         // Prune & enforce hard caps
@@ -443,17 +502,22 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
     // MARK: - Normalized Lane Coordinate Projection (Shared with Stage Row Cues)
 
+    static func dividerX(index: Int, laneCount: Int) -> CGFloat {
+        if laneCount <= 2 { return 640 }
+        return index == 0 ? 426 : 854
+    }
+
     static func laneSpan(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (rearX: CGFloat, enemyEdgeX: CGFloat, facing: CGFloat) {
         if kind == .standardWave && laneCount == 2 {
-            // Left-Right Symmetric Mirror around midline x = 640
-            return laneIndex == 0 ? (72, 586, 1) : (1208, 694, -1)
+            // Left-Right Symmetric Mirror with generous margin around the 34pt rune-stone midline at x = 640
+            return laneIndex == 0 ? (64, 570, 1) : (1216, 710, -1)
         }
         if kind == .standardWave && laneCount >= 3 {
-            // 3 Side-by-Side Columns on one unified horizon
+            // 3 Side-by-Side Columns with clean margin around the 22pt rune-stone borders at x = 426 & x = 854
             switch laneIndex {
-            case 0: return (46, 396, 1)
-            case 1: return (470, 820, 1)
-            default: return (894, 1244, 1)
+            case 0: return (38, 376, 1)
+            case 1: return (464, 800, 1)
+            default: return (890, 1236, 1)
             }
         }
         return (115, 1045, 1)
@@ -601,7 +665,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
             // Drive continuous movement + range-gated hero & minion attacks.
             let moraleFactor = lane.moraleBoostRemaining > 0 ? 0.72 : 1.0
-            let speedFactor = (beastTier >= .silver ? 0.72 : (beastTier >= .bronze ? 0.85 : 1.0)) * moraleFactor
+            let giantFactor = lane.giantBoostRemaining > 0 ? 0.80 : 1.0
+            let chillFactor = lane.chillRemaining > 0 ? 1.38 : 1.0
+            let speedFactor = (beastTier >= .silver ? 0.72 : (beastTier >= .bronze ? 0.85 : 1.0)) * moraleFactor * giantFactor * chillFactor
             let laneUnitIndices = units.indices.filter { units[$0].laneIndex == lane.laneIndex }
             let aliveMeleeCount = max(1, laneUnitIndices.filter { idx in
                 let unit = units[idx]
@@ -779,14 +845,14 @@ final class AutoChessBattleChoreographer: ObservableObject {
 
     private func clampMobX(_ x: CGFloat, laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> CGFloat {
         if kind == .standardWave && laneCount == 2 {
-            // Keep full monster silhouettes comfortably inside their own side of the x = 640 VS midline.
-            return laneIndex == 0 ? min(588, max(112, x)) : min(1168, max(694, x))
+            // Keep full monster silhouettes cleanly clear of the central stone divider pillar at x = 640.
+            return laneIndex == 0 ? min(566, max(108, x)) : min(1172, max(714, x))
         }
         if kind == .standardWave && laneCount >= 3 {
             switch laneIndex {
-            case 0: return min(378, max(78, x))
-            case 1: return min(802, max(502, x))
-            default: return min(1224, max(926, x))
+            case 0: return min(366, max(72, x))
+            case 1: return min(792, max(492, x))
+            default: return min(1224, max(918, x))
             }
         }
         return min(1148, max(175, x))
@@ -1154,6 +1220,231 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 mobs[mobIdx].attackAt = now
             }
         }
+    }
+
+    // MARK: - Barrier-Breaking Cross-Lane FX (Flying Mobs, Mystery Crates & Whimsical Gadgets)
+
+    func triggerBorderCrateDrop(crate: AutoChessBorderCrate?, laneCount: Int) {
+        guard let crate else { return }
+        let now = Date()
+        let x = Self.dividerX(index: crate.dividerIndex, laneCount: laneCount)
+        let pt = CGPoint(x: x, y: 428)
+        barrierFlashAt[crate.dividerIndex] = now
+        appendFX(clipID: "collectEpic", anchor: pt, scale: 2.0, now: now)
+        spawnNumber("🎁 抢盲盒!", at: CGPoint(x: x, y: 372), kind: .buff, rank: 1, now: now)
+    }
+
+    func triggerCrossLaneEvents(_ events: [AutoChessCrossLaneEvent], engine: AutoChessEngine) {
+        guard !events.isEmpty, let battle = engine.state.activeBattle else { return }
+        let now = Date()
+        let laneCount = battle.lanes.count
+
+        for ev in events {
+            let divX = Self.dividerX(index: ev.dividerIndex, laneCount: laneCount)
+            let cratePt = CGPoint(x: divX, y: 428)
+            if ev.fromCrate {
+                crateBurstAt = (ev.dividerIndex, now)
+                barrierFlashAt[ev.dividerIndex] = now
+                appendFX(clipID: "holy_sunburst_39", anchor: cratePt, scale: 2.2, now: now)
+                appendFX(clipID: "collectLegendary", anchor: cratePt, scale: 1.9, now: now)
+            }
+
+            let srcMobPt = laneClashPoint(laneIndex: ev.fromLane, battle: battle)
+            let dstMobPt = laneLandingPoint(laneIndex: ev.toLane, battle: battle)
+            let srcHeroPt = laneHeroCentroid(laneIndex: ev.fromLane, battle: battle)
+            let dstHeroPt = laneHeroCentroid(laneIndex: ev.toLane, battle: battle)
+
+            switch ev.kind {
+            case .flungMob(let species, let bonusHP):
+                let hops = max(1, abs(ev.toLane - ev.fromLane))
+                let arc: CGFloat = laneCount >= 3 && hops > 1 ? 265 : 210
+                if flyingMobs.count >= 6 { flyingMobs.removeFirst() }
+                flyingMobs.append(AutoChessFlyingMob(
+                    id: ev.id,
+                    species: species,
+                    from: srcMobPt,
+                    to: dstMobPt,
+                    fromLane: ev.fromLane,
+                    toLane: ev.toLane,
+                    dividerIndex: ev.dividerIndex,
+                    bonusHP: bonusHP,
+                    startedAt: now,
+                    duration: 0.92,
+                    arcHeight: arc,
+                    spins: srcMobPt.x <= dstMobPt.x ? 2.6 : -2.6
+                ))
+                appendFX(clipID: "impacts_crit_hit_3", anchor: srcMobPt, scale: 1.95, now: now)
+                appendFX(clipID: "wind_dash_step", anchor: srcMobPt, scale: 1.6, direction: dstMobPt.x >= srcMobPt.x ? 1 : -1, now: now)
+                spawnNumber("💥 全垒打!", at: CGPoint(x: srcMobPt.x, y: srcMobPt.y - 54), kind: .crit, rank: 2, now: now)
+                triggerShake(amplitude: 4.0, now: now)
+
+            case .gadget(let gadget):
+                let origin = ev.fromCrate ? cratePt : srcHeroPt
+                let targetPt: CGPoint = gadget.targetsRival ? dstMobPt : srcHeroPt
+                let flight = 0.62
+                if flyingGadgets.count >= 6 { flyingGadgets.removeFirst() }
+                flyingGadgets.append(AutoChessFlyingGadget(
+                    id: ev.id,
+                    gadget: gadget,
+                    spriteName: gadget.spriteName,
+                    label: "\(gadget.icon)\(gadget.title)",
+                    from: origin,
+                    to: targetPt,
+                    dividerIndex: ev.dividerIndex,
+                    startedAt: now,
+                    duration: flight,
+                    arcHeight: 155
+                ))
+
+                switch gadget {
+                case .prankBomb:
+                    appendFX(clipID: "bomb_firework_blast", anchor: targetPt, scale: 2.25, delay: flight, now: now)
+                    appendFX(clipID: "impacts_heavy_landing_34", anchor: targetPt, scale: 1.9, delay: flight, now: now)
+                    appendCrater(at: targetPt, scale: 1.15, tint: .orange, atTime: now.addingTimeInterval(flight))
+                    spawnNumber("🧨 炸飞前排!", at: CGPoint(x: targetPt.x, y: targetPt.y - 62), kind: .crit, rank: 2, now: now.addingTimeInterval(flight))
+                    triggerShake(amplitude: 5.2, now: now)
+
+                case .frostFreeze:
+                    appendFX(clipID: "frost_nova_ring", anchor: dstHeroPt, scale: 2.2, delay: flight, now: now)
+                    appendFX(clipID: "frost_blizzard_storm", anchor: targetPt, scale: 2.0, delay: flight + 0.08, now: now)
+                    spawnNumber("🧊 冰冻减速!", at: CGPoint(x: dstHeroPt.x, y: dstHeroPt.y - 68), kind: .shield, rank: 2, now: now.addingTimeInterval(flight))
+
+                case .giantPotion:
+                    appendFX(clipID: "holy_sunburst_39", anchor: srcHeroPt, scale: 2.2, delay: flight, now: now)
+                    appendFX(clipID: "fire_ring_nova", anchor: srcHeroPt, scale: 1.9, delay: flight + 0.06, now: now)
+                    spawnNumber("🍄 超级巨化!", at: CGPoint(x: srcHeroPt.x, y: srcHeroPt.y - 78), kind: .crit, rank: 2, now: now.addingTimeInterval(flight))
+
+                case .tailwindDrum:
+                    appendFX(clipID: "holy_blessing_17", anchor: srcHeroPt, scale: 2.0, delay: flight, now: now)
+                    appendFX(clipID: "wind_dash_step", anchor: srcHeroPt, scale: 1.8, direction: Self.laneSpan(laneIndex: ev.fromLane, laneCount: laneCount, kind: battle.kind).facing, delay: flight, now: now)
+                    spawnNumber("💨 疾风 +1分!", at: CGPoint(x: srcHeroPt.x, y: srcHeroPt.y - 72), kind: .buff, rank: 2, now: now.addingTimeInterval(flight))
+
+                case .candySwapHeal:
+                    appendFX(clipID: "elder_tree_bloom", anchor: srcHeroPt, scale: 2.1, delay: flight, now: now)
+                    appendFX(clipID: "collectGold", anchor: srcHeroPt, scale: 1.75, delay: flight + 0.08, now: now)
+                    spawnNumber("🍯 全军回血!", at: CGPoint(x: srcHeroPt.x, y: srcHeroPt.y - 72), kind: .heal, rank: 2, now: now.addingTimeInterval(flight))
+                    // Toss a playful mini consolation candy across the fence to the rival lane!
+                    flyingGadgets.append(AutoChessFlyingGadget(
+                        id: UUID(),
+                        gadget: .candySwapHeal,
+                        spriteName: gadget.spriteName,
+                        label: "🍬安慰糖",
+                        from: origin,
+                        to: dstHeroPt,
+                        dividerIndex: ev.dividerIndex,
+                        startedAt: now.addingTimeInterval(0.10),
+                        duration: 0.72,
+                        arcHeight: 165
+                    ))
+                    appendFX(clipID: "elder_tree_bloom", anchor: dstHeroPt, scale: 1.35, delay: 0.80, now: now)
+                    spawnNumber("🍬 +10% 血", at: CGPoint(x: dstHeroPt.x, y: dstHeroPt.y - 60), kind: .heal, rank: 0, now: now.addingTimeInterval(0.80))
+                }
+            }
+
+            if let first = events.first {
+                let allowReplace = activeInterTeamBanner.map { now.timeIntervalSince($0.at) > 1.2 } ?? true
+                if allowReplace {
+                    activeInterTeamBanner = (first.banner, now)
+                }
+            }
+        }
+    }
+
+    private func tickCrossLaneFlight(now: Date, engine: AutoChessEngine, battle: AutoChessBattleState) {
+        let laneCount = battle.lanes.count
+        for i in flyingMobs.indices {
+            let fm = flyingMobs[i]
+            let p = now.timeIntervalSince(fm.startedAt) / max(0.1, fm.duration)
+            if p >= 0.46 && !fm.crossedBarrier {
+                flyingMobs[i].crossedBarrier = true
+                barrierFlashAt[fm.dividerIndex] = now
+                let divX = Self.dividerX(index: fm.dividerIndex, laneCount: laneCount)
+                let midY = (fm.from.y + fm.to.y) * 0.5 - fm.arcHeight
+                appendFX(clipID: "impacts_crit_hit_3", anchor: CGPoint(x: divX, y: midY), scale: 1.85, now: now)
+            }
+            if p >= 1.0 && !fm.landed {
+                flyingMobs[i].landed = true
+                appendCrater(at: fm.to, scale: laneCount >= 3 ? 0.82 : 1.05, tint: .yellow, atTime: now)
+                appendFX(clipID: "impacts_heavy_landing_34", anchor: fm.to, scale: 1.95, now: now)
+                appendFX(clipID: "bomb_star_smoke", anchor: CGPoint(x: fm.to.x, y: fm.to.y - 18), scale: 1.5, now: now)
+                spawnNumber("💥 飞来横怪!", at: CGPoint(x: fm.to.x, y: fm.to.y - 62), kind: .crit, rank: 2, now: now)
+                triggerShake(amplitude: 4.5, now: now)
+
+                if let dstLane = battle.lanes.first(where: { $0.laneIndex == fm.toLane }),
+                   !dstLane.completed, dstLane.mobHP > 0 {
+                    let cap = desiredMobCount(battle: battle, engine: engine) + 2
+                    let aliveCount = mobs.filter { $0.laneIndex == fm.toLane && !$0.dead }.count
+                    if aliveCount < cap {
+                        let isRightMirror = battle.kind == .standardWave && laneCount == 2 && fm.toLane == 1
+                        let hp = max(18, fm.bonusHP)
+                        mobs.append(AutoChessMobActor(
+                            id: UUID(),
+                            laneIndex: fm.toLane,
+                            species: fm.species,
+                            x: fm.to.x,
+                            y: fm.to.y,
+                            targetX: fm.to.x,
+                            depthJitter: -0.02,
+                            facing: isRightMirror ? 1 : -1,
+                            hp: hp,
+                            maxHP: hp,
+                            enteredAt: now.addingTimeInterval(-0.6),
+                            hurtAt: now,
+                            attackAt: nil,
+                            deadAt: nil,
+                            dead: false,
+                            isIntruder: true
+                        ))
+                    }
+                }
+            }
+        }
+
+        for i in flyingGadgets.indices {
+            let fg = flyingGadgets[i]
+            let p = now.timeIntervalSince(fg.startedAt) / max(0.1, fg.duration)
+            if p >= 0.48 && !fg.crossedBarrier {
+                flyingGadgets[i].crossedBarrier = true
+                barrierFlashAt[fg.dividerIndex] = now
+            }
+        }
+    }
+
+    private func appendCrater(at point: CGPoint, scale: CGFloat, tint: Color, atTime: Date) {
+        if craters.count >= 6 { craters.removeFirst() }
+        craters.append(AutoChessGroundCrater(id: UUID(), x: point.x, y: point.y, scale: scale, createdAt: atTime, tint: tint))
+    }
+
+    private func laneClashPoint(laneIndex: Int, battle: AutoChessBattleState) -> CGPoint {
+        if let mob = mobs.first(where: { $0.laneIndex == laneIndex && !$0.dead }) {
+            return CGPoint(x: mob.x, y: mob.y)
+        }
+        if let bPos = bossPositions[laneIndex] {
+            return CGPoint(x: bPos.x, y: bPos.y - 38)
+        }
+        let x = Self.projectDepth(0.76, laneIndex: laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        return CGPoint(x: x, y: 472)
+    }
+
+    private func laneLandingPoint(laneIndex: Int, battle: AutoChessBattleState) -> CGPoint {
+        let lane = battle.lanes.first(where: { $0.laneIndex == laneIndex })
+        let depth = max(0.36, min(0.82, (lane?.enemyFrontX ?? 0.72) - 0.05))
+        let rawX = Self.projectDepth(depth, laneIndex: laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        let x = clampMobX(rawX, laneIndex: laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        let bounds = laneYBounds(laneIndex: laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        let y = bounds.minY + (bounds.maxY - bounds.minY) * CGFloat(0.28 + 0.44 * randUnit())
+        return CGPoint(x: x, y: y)
+    }
+
+    private func laneHeroCentroid(laneIndex: Int, battle: AutoChessBattleState) -> CGPoint {
+        let alive = units.filter { $0.laneIndex == laneIndex && $0.isHero && $0.motion != .defeated }
+        if !alive.isEmpty {
+            let sx = alive.reduce(CGFloat(0)) { $0 + $1.x }
+            let sy = alive.reduce(CGFloat(0)) { $0 + $1.y }
+            return CGPoint(x: sx / CGFloat(alive.count), y: sy / CGFloat(alive.count))
+        }
+        let x = Self.projectDepth(0.34, laneIndex: laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        return CGPoint(x: x, y: 478)
     }
 
     // MARK: - Helpers & Spawners
@@ -1553,6 +1844,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
         goldStars.removeAll { now.timeIntervalSince($0.startedAt) > $0.duration + 0.1 }
         if let banner = activeInterTeamBanner, now.timeIntervalSince(banner.at) > 4.2 {
             activeInterTeamBanner = nil
+        }
+        flyingMobs.removeAll { $0.landed && now.timeIntervalSince($0.startedAt) > $0.duration + 0.05 }
+        flyingGadgets.removeAll { now.timeIntervalSince($0.startedAt) > $0.duration + 0.08 }
+        craters.removeAll { now.timeIntervalSince($0.createdAt) > 5.2 }
+        barrierFlashAt = barrierFlashAt.filter { now.timeIntervalSince($0.value) <= 0.75 }
+        if let burst = crateBurstAt, now.timeIntervalSince(burst.at) > 0.85 {
+            crateBurstAt = nil
         }
         mobs.removeAll { $0.dead && ($0.deadAt.map { now.timeIntervalSince($0) > MonsterVisualSpec.deathDuration + 0.2 } ?? true) }
     }

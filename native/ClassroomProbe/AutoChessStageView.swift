@@ -133,9 +133,12 @@ private struct AutoChessStageObservedCanvas: View {
                         .zIndex(180)
                 }
 
-                // Vertical Team Arena Dividers + Live Team Race & Synergy Headers (Left-Right Mirror for 2-Team, 3 Columns for 3-Team!)
+                // Vertical Team Arena Turf Tints, Physical Rune-Stone Dividers & Live Race Headers
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
-                    teamArenaDividersAndHeaders(engine: eng, battle: battle, now: now)
+                    teamTerritoryAndDividers(battle: battle, theme: theme, now: now)
+                        .zIndex(165)
+                    teamRaceHeaderStrip(engine: eng, battle: battle)
+                        .zIndex(790)
                 } else if !isTeam {
                     HStack(alignment: .top, spacing: 10) {
                         synergyRail(synergies: eng.activeSynergies(forTeam: 0))
@@ -182,6 +185,53 @@ private struct AutoChessStageObservedCanvas: View {
                             .frame(width: 86, height: 86)
                             .position(x: 640, y: 405)
                             .zIndex(405)
+                    }
+                }
+
+                // Ground impact craters stamped where flung monsters or prank bombs smash down
+                ForEach(choreographer.craters) { crater in
+                    let age = now.timeIntervalSince(crater.createdAt)
+                    if age >= 0 && age < 5.2 {
+                        let alpha = age < 0.15 ? (age / 0.15) : max(0, 1.0 - max(0, age - 2.4) / 2.8)
+                        ZStack {
+                            Ellipse()
+                                .fill(crater.tint.opacity(0.28 * max(0, 1.0 - age / 1.2)))
+                                .frame(width: 112 * crater.scale, height: 52 * crater.scale)
+                            if let img = UIImage(named: "MiniGameBrawlCrater") {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .interpolation(.none)
+                                    .scaledToFit()
+                                    .frame(width: 98 * crater.scale, height: 52 * crater.scale)
+                            }
+                        }
+                        .opacity(alpha * 0.90)
+                        .position(x: crater.x, y: crater.y + 4)
+                        .allowsHitTesting(false)
+                        .zIndex(188)
+                    }
+                }
+
+                // Shared Border Mystery Crate perched astride the dividing pillar (teams race damage to crack it!)
+                if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
+                    if let crate = battle.activeBorderCrate {
+                        borderMysteryCrateView(crate: crate, battle: battle, now: now)
+                            .zIndex(812)
+                    } else if let burst = choreographer.crateBurstAt, now.timeIntervalSince(burst.at) < 0.85 {
+                        let bx = AutoChessBattleChoreographer.dividerX(index: burst.dividerIndex, laneCount: battle.lanes.count)
+                        let age = now.timeIntervalSince(burst.at)
+                        if let openImg = UIImage(named: "MiniGameChestOpen") {
+                            Image(uiImage: openImg)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFit()
+                                .frame(width: battle.lanes.count == 2 ? 84 : 66, height: battle.lanes.count == 2 ? 84 : 66)
+                                .scaleEffect(1.0 + CGFloat(age) * 0.38)
+                                .opacity(max(0, 1.0 - age / 0.85))
+                                .position(x: bx, y: 432 - CGFloat(age) * 28)
+                                .allowsHitTesting(false)
+                                .zIndex(812)
+                        }
                     }
                 }
 
@@ -234,6 +284,18 @@ private struct AutoChessStageObservedCanvas: View {
                 ForEach(choreographer.floatNumbers) { num in
                     floatingNumberView(num: num, now: now)
                         .zIndex(860)
+                }
+
+                // Knocked-Flying Monsters vaulting right OVER the dividing border into rival territory!
+                ForEach(choreographer.flyingMobs) { fm in
+                    flyingMobArcView(fm: fm, now: now)
+                        .zIndex(875)
+                }
+
+                // Whimsical Pixel Gadgets arching from the shared border crate into lanes!
+                ForEach(choreographer.flyingGadgets) { fg in
+                    flyingGadgetArcView(fg: fg, now: now)
+                        .zIndex(880)
                 }
 
                 // Foreground Parallax Leaves (Meadow single-horizon scenes — sits cleanly below our y <= 588 units!)
@@ -334,110 +396,554 @@ private struct AutoChessStageObservedCanvas: View {
         tint.allowsHitTesting(false)
     }
 
-    /// Left-Right Symmetric Mirror Arena divider & live race header for 2-Team, or 3 Side-by-Side Columns for 3-Team!
+    /// Bold HD-2D territory turf washes, zone ribbons, and substantial rune-stone dividing pillars flanked by dual team rims.
     @ViewBuilder
-    private func teamArenaDividersAndHeaders(engine eng: AutoChessEngine, battle: AutoChessBattleState, now: Date) -> some View {
-        let pulse = 0.72 + 0.28 * abs(sin(now.timeIntervalSinceReferenceDate * 4.0))
+    private func teamTerritoryAndDividers(battle: AutoChessBattleState, theme: MeadowMapTheme, now: Date) -> some View {
+        let t = now.timeIntervalSinceReferenceDate
+        let pulse = 0.72 + 0.28 * abs(sin(t * 3.8))
+        let laneCount = battle.lanes.count
+        let pillarAsset = theme == .skyIsland ? "SkyMarblePillar" : "MapPropRuinedPillar"
+        let accentAsset = theme == .skyIsland ? "SkyCrystalCluster" : "MiniGameBrazier"
+
+        ZStack {
+            // 1. Per-team territory atmospheric turf washes, upper horizon stripe & frost/giant tactical tints
+            ForEach(battle.lanes) { lane in
+                let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                let teamColor = AutoChessTeamTheme.color(for: teamIdx)
+                let zoneRect: CGRect = {
+                    if laneCount == 2 {
+                        return lane.laneIndex == 0
+                            ? CGRect(x: 0, y: 0, width: 640, height: 720)
+                            : CGRect(x: 640, y: 0, width: 640, height: 720)
+                    }
+                    let w: CGFloat = 1280.0 / 3.0
+                    return CGRect(x: CGFloat(lane.laneIndex) * w, y: 0, width: w, height: 720)
+                }()
+                let isChilled = lane.chillRemaining > 0
+                let isGiant = lane.giantBoostRemaining > 0
+
+                // Soft team ground tint (keeps HD-2D scenery lush while unmistakably marking ownership)
+                LinearGradient(
+                    colors: [
+                        .clear,
+                        teamColor.opacity(0.08),
+                        teamColor.opacity(0.18),
+                        teamColor.opacity(0.22)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(width: zoneRect.width, height: 420)
+                .position(x: zoneRect.midX, y: 495)
+
+                // Frost Freeze debuff icy territory wash
+                if isChilled {
+                    LinearGradient(
+                        colors: [.clear, Color.cyan.opacity(0.22), Color(red: 0.45, green: 0.88, blue: 1.0).opacity(0.32)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(width: zoneRect.width - 12, height: 370)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.cyan.opacity(0.75 * pulse), style: StrokeStyle(lineWidth: 2.5, dash: [8, 6]))
+                    )
+                    .position(x: zoneRect.midX, y: 475)
+                }
+
+                // Giant Potion warm golden aura along bottom edge of turf
+                if isGiant {
+                    LinearGradient(
+                        colors: [.clear, Color.yellow.opacity(0.14), Color.orange.opacity(0.24)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(width: zoneRect.width - 12, height: 340)
+                    .position(x: zoneRect.midX, y: 485)
+                }
+
+                // Crisp horizontal colored territory border band just under the upper grass edge
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [teamColor.opacity(0.25), teamColor.opacity(0.88), teamColor.opacity(0.88), teamColor.opacity(0.25)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: zoneRect.width - (laneCount == 2 ? 48 : 34), height: 4)
+                    .shadow(color: teamColor.opacity(0.65), radius: 5)
+                    .position(x: zoneRect.midX, y: 294)
+
+                // Team Zone Pennant Badge (immediately anchors Red / Blue / Yellow turf at classroom distance)
+                let labelX: CGFloat = {
+                    if laneCount == 2 {
+                        return lane.laneIndex == 0 ? 116 : 1164
+                    }
+                    return zoneRect.minX + 68
+                }()
+                HStack(spacing: 4) {
+                    Text(AutoChessTeamTheme.badge(for: teamIdx))
+                        .font(.system(size: laneCount == 2 ? 11 : 10))
+                    Text("\(AutoChessTeamTheme.name(for: teamIdx))阵地")
+                        .font(.system(size: laneCount == 2 ? 12 : 10.5, weight: .black, design: .rounded))
+                    if isChilled {
+                        Text("❄\(Int(ceil(lane.chillRemaining)))s")
+                            .font(.system(size: 9.5, weight: .black))
+                            .foregroundStyle(.cyan)
+                    } else if isGiant {
+                        Text("🍄\(Int(ceil(lane.giantBoostRemaining)))s")
+                            .font(.system(size: 9.5, weight: .black))
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, laneCount == 2 ? 10 : 7)
+                .padding(.vertical, 3)
+                .background(
+                    LinearGradient(
+                        colors: [teamColor.opacity(0.92), teamColor.opacity(0.68)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    in: Capsule()
+                )
+                .overlay(Capsule().stroke(Color.white.opacity(0.82), lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
+                .position(x: labelX, y: 274)
+            }
+
+            // 2. Substantial Physical Rune-Stone Dividing Barriers (widen + flare brightly when crossed!)
+            let dividerCount = max(1, laneCount - 1)
+            ForEach(0..<dividerCount, id: \.self) { divIdx in
+                let baseX = AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: laneCount)
+                let leftTeam = battle.lanes[divIdx].teamIndices.first ?? divIdx
+                let rightTeam = battle.lanes[min(laneCount - 1, divIdx + 1)].teamIndices.first ?? (divIdx + 1)
+                let leftColor = AutoChessTeamTheme.color(for: leftTeam)
+                let rightColor = AutoChessTeamTheme.color(for: rightTeam)
+                let flashFrac: CGFloat = {
+                    guard let fAt = choreographer.barrierFlashAt[divIdx] else { return 0 }
+                    let age = now.timeIntervalSince(fAt)
+                    guard age >= 0 && age < 0.75 else { return 0 }
+                    return CGFloat(1.0 - age / 0.75)
+                }()
+                let jitterX: CGFloat = flashFrac > 0 ? CGFloat(sin(t * 58)) * 3.2 * flashFrac : 0
+                let dx = baseX + jitterX
+                let wallW: CGFloat = laneCount == 2 ? 32 : 22
+                let wallH: CGFloat = 392
+                let wallMidY: CGFloat = 428
+
+                ZStack {
+                    // Wide drop shadow anchoring the dividing stone border firmly onto the terrain
+                    Rectangle()
+                        .fill(Color.black.opacity(0.52))
+                        .frame(width: wallW + 14, height: wallH)
+                        .blur(radius: 4)
+
+                    // Beveled vertical rune-stone / obsidian border corridor
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.12, green: 0.11, blue: 0.15).opacity(0.92),
+                                    Color(red: 0.27, green: 0.25, blue: 0.30).opacity(0.94),
+                                    Color(red: 0.18, green: 0.16, blue: 0.21).opacity(0.94),
+                                    Color(red: 0.10, green: 0.09, blue: 0.13).opacity(0.92)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: wallW, height: wallH)
+
+                    // Repeating diagonal glowing chevron rune seals embedded in the barrier floor
+                    VStack(spacing: 16) {
+                        ForEach(0..<14, id: \.self) { _ in
+                            Image(systemName: "diamond.fill")
+                                .font(.system(size: laneCount == 2 ? 9 : 7))
+                                .foregroundStyle(
+                                    flashFrac > 0.05
+                                        ? Color.white
+                                        : MiniGamePalette.goldBright.opacity(0.55 + 0.35 * pulse)
+                                )
+                        }
+                    }
+
+                    // Dual adjacent team glowing edge rims framing left vs right territory clearly
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(leftColor)
+                            .frame(width: laneCount == 2 ? 3.8 : 3.0, height: wallH)
+                            .shadow(color: leftColor, radius: 6)
+                        Spacer()
+                        Rectangle()
+                            .fill(rightColor)
+                            .frame(width: laneCount == 2 ? 3.8 : 3.0, height: wallH)
+                            .shadow(color: rightColor, radius: 6)
+                    }
+                    .frame(width: wallW)
+
+                    // Vertical energy beam flare extending skyward when a monster or gadget smashes across!
+                    Rectangle()
+                        .fill(
+                            LinearGradient(
+                                colors: [.clear, Color.yellow.opacity(0.42 + 0.58 * flashFrac), Color.white.opacity(0.55 + 0.45 * flashFrac), Color.yellow.opacity(0.38 + 0.58 * flashFrac), .clear],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: (laneCount == 2 ? 4 : 2.5) + flashFrac * 12, height: wallH + 64)
+                        .shadow(color: flashFrac > 0 ? .white : .orange, radius: 8 + flashFrac * 14)
+
+                    if flashFrac > 0.08 {
+                        Circle()
+                            .stroke(Color.white.opacity(Double(flashFrac) * 0.92), lineWidth: 3.5)
+                            .frame(width: 44 + (1.0 - flashFrac) * 96, height: 44 + (1.0 - flashFrac) * 96)
+                            .offset(y: -44)
+                    }
+                }
+                .mask(
+                    LinearGradient(
+                        colors: [.clear, .white, .white, .white, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .position(x: dx, y: wallMidY)
+
+                // Top & bottom real HD-2D stone/marble pillars + flickering braziers/crystals anchoring the divider!
+                let pillarH: CGFloat = laneCount == 2 ? 78 : 58
+                let accentH: CGFloat = laneCount == 2 ? 48 : 36
+                if let pImg = UIImage(named: pillarAsset) {
+                    Image(uiImage: pImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(height: pillarH)
+                        .shadow(color: .black.opacity(0.55), radius: 5, y: 3)
+                        .position(x: dx, y: 298)
+                    Image(uiImage: pImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(height: pillarH * 1.05)
+                        .shadow(color: .black.opacity(0.6), radius: 6, y: 3)
+                        .position(x: dx, y: 568)
+                }
+                if let aImg = UIImage(named: accentAsset) {
+                    Image(uiImage: aImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(height: accentH)
+                        .position(x: dx, y: 332)
+                    Image(uiImage: aImg)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(height: accentH)
+                        .position(x: dx, y: 544)
+                }
+
+                // Bold Duel Crest crowning each dividing barrier
+                if laneCount == 2 {
+                    ZStack {
+                        Circle()
+                            .fill(MiniGamePalette.goldBright.opacity(0.28 * pulse + 0.45 * flashFrac))
+                            .frame(width: 74, height: 74)
+                        Circle()
+                            .fill(LinearGradient(colors: [leftColor, rightColor], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: 56, height: 56)
+                            .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 3))
+                            .shadow(color: .black.opacity(0.6), radius: 8, y: 3)
+                        Text("VS")
+                            .font(.system(size: 20, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    .scaleEffect(1.0 + flashFrac * 0.22)
+                    .position(x: dx, y: 208)
+                } else {
+                    HStack(spacing: 2) {
+                        Text(AutoChessTeamTheme.badge(for: leftTeam))
+                        Text("⚔")
+                            .font(.system(size: 11, weight: .black))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                        Text(AutoChessTeamTheme.badge(for: rightTeam))
+                    }
+                    .font(.system(size: 10))
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.black.opacity(0.80), in: Capsule())
+                    .overlay(Capsule().stroke(flashFrac > 0.1 ? Color.white : MiniGamePalette.goldBright, lineWidth: 1.6))
+                    .scaleEffect(1.0 + flashFrac * 0.20)
+                    .position(x: dx, y: 244)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Live Head-to-Head Progress Race Strip right under Top HUD.
+    @ViewBuilder
+    private func teamRaceHeaderStrip(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> some View {
         let sortedByLead = battle.lanes.sorted { $0.progressFraction > $1.progressFraction }
         let leadLaneIndex = (sortedByLead.first?.progressFraction ?? 0) > (sortedByLead.dropFirst().first?.progressFraction ?? 0) + 0.02
             ? sortedByLead.first?.laneIndex : nil
 
-        ZStack {
-            if battle.lanes.count == 2 {
-                // Sleek Vertical Energy Midline at x = 640 separating Red (Left) vs Blue (Right)
-                Rectangle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.clear, Color.yellow.opacity(0.55 * pulse), Color.white.opacity(0.82 * pulse), Color.yellow.opacity(0.55 * pulse), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 4, height: 500)
-                    .position(x: 640, y: 410)
-                    .shadow(color: .orange.opacity(0.65), radius: 8)
-                    .zIndex(200)
-
-                // Central VS Race Emblem
-                ZStack {
-                    Circle()
-                        .fill(LinearGradient(colors: [Color(red: 0.88, green: 0.28, blue: 0.22), Color(red: 0.20, green: 0.46, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: 46, height: 46)
-                        .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.5))
-                        .shadow(color: .black.opacity(0.5), radius: 6)
-                    Text("VS")
-                        .font(.system(size: 16, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                .position(x: 640, y: 185)
-                .zIndex(780)
-            } else if battle.lanes.count >= 3 {
-                // Two Vertical Column Dividers at x = 426 & x = 854
-                ForEach([CGFloat(426), CGFloat(854)], id: \.self) { dx in
-                    Rectangle()
-                        .fill(LinearGradient(colors: [.clear, Color.white.opacity(0.55), Color.yellow.opacity(0.50), .clear], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 3, height: 480)
-                        .position(x: dx, y: 420)
-                        .zIndex(200)
-                }
-            }
-
-            // Live Head-to-Head Progress Race Strip right under Top HUD!
-            VStack {
-                HStack(spacing: 12) {
-                    ForEach(battle.lanes) { lane in
-                        let teamIdx = lane.teamIndices.first ?? lane.laneIndex
-                        let teamColor = AutoChessTeamTheme.color(for: teamIdx)
-                        let pct = Int((lane.progressFraction * 100).rounded())
-                        let isLeading = leadLaneIndex == lane.laneIndex
-                        let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
-                        HStack(spacing: 8) {
-                            HStack(spacing: 4) {
-                                Text(AutoChessTeamTheme.badge(for: teamIdx))
-                                Text(AutoChessTeamTheme.name(for: teamIdx))
-                                    .font(.system(size: 14, weight: .black, design: .rounded))
-                                if isLeading {
-                                    Text("👑领先")
-                                        .font(.system(size: 11, weight: .black))
-                                        .foregroundStyle(.yellow)
-                                }
-                                if lane.moraleBoostRemaining > 0 {
-                                    Text("🔥狂暴")
-                                        .font(.system(size: 11, weight: .black))
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.18)).frame(width: battle.lanes.count == 2 ? 150 : 96, height: 10)
-                                Capsule()
-                                    .fill(LinearGradient(colors: [teamColor, teamColor.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
-                                    .frame(width: max(8, (battle.lanes.count == 2 ? 150 : 96) * CGFloat(lane.progressFraction)), height: 10)
-                            }
-                            Text(lane.completed ? "已击破!" : "\(pct)%")
-                                .font(.system(size: 13, weight: .black, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(lane.completed ? .yellow : .white)
-
-                            if let topSyn = syn.first {
-                                Text("\(topSyn.faction.icon)\(topSyn.totalCount)")
+        VStack {
+            HStack(spacing: 12) {
+                ForEach(battle.lanes) { lane in
+                    let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                    let teamColor = AutoChessTeamTheme.color(for: teamIdx)
+                    let pct = Int((lane.progressFraction * 100).rounded())
+                    let isLeading = leadLaneIndex == lane.laneIndex
+                    let syn = eng.activeSynergies(forTeam: teamIdx).filter { $0.tier > .none }
+                    HStack(spacing: 7) {
+                        HStack(spacing: 4) {
+                            Text(AutoChessTeamTheme.badge(for: teamIdx))
+                            Text(AutoChessTeamTheme.name(for: teamIdx))
+                                .font(.system(size: 14, weight: .black, design: .rounded))
+                            if isLeading {
+                                Text("👑领先")
                                     .font(.system(size: 11, weight: .black))
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(synergyTierColor(topSyn.tier), in: Capsule())
+                                    .foregroundStyle(.yellow)
                             }
-                            frontlineStatusPill(lane: lane, compact: true)
+                            if lane.moraleBoostRemaining > 0 {
+                                Text("🔥狂暴")
+                                    .font(.system(size: 11, weight: .black))
+                                    .foregroundStyle(.orange)
+                            }
+                            if lane.giantBoostRemaining > 0 {
+                                Text("🍄巨")
+                                    .font(.system(size: 10.5, weight: .black))
+                                    .foregroundStyle(.yellow)
+                            }
+                            if lane.chillRemaining > 0 {
+                                Text("🧊冻")
+                                    .font(.system(size: 10.5, weight: .black))
+                                    .foregroundStyle(.cyan)
+                            }
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 5)
-                        .background(.black.opacity(0.70), in: Capsule())
-                        .overlay(Capsule().stroke(isLeading ? MiniGamePalette.goldBright : teamColor.opacity(0.85), lineWidth: isLeading ? 2 : 1.2))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.18)).frame(width: battle.lanes.count == 2 ? 144 : 88, height: 10)
+                            Capsule()
+                                .fill(LinearGradient(colors: [teamColor, teamColor.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(8, (battle.lanes.count == 2 ? 144 : 88) * CGFloat(lane.progressFraction)), height: 10)
+                        }
+                        Text(lane.completed ? "已击破!" : "\(pct)%")
+                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(lane.completed ? .yellow : .white)
+
+                        if let topSyn = syn.first {
+                            Text("\(topSyn.faction.icon)\(topSyn.totalCount)")
+                                .font(.system(size: 11, weight: .black))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(synergyTierColor(topSyn.tier), in: Capsule())
+                        }
+                        frontlineStatusPill(lane: lane, compact: true)
                     }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11).padding(.vertical, 5)
+                    .background(.black.opacity(0.74), in: Capsule())
+                    .overlay(Capsule().stroke(isLeading ? MiniGamePalette.goldBright : teamColor.opacity(0.88), lineWidth: isLeading ? 2 : 1.2))
                 }
-                .padding(.top, 70)
-                Spacer()
             }
-            .zIndex(790)
+            .padding(.top, 70)
+            Spacer()
         }
         .allowsHitTesting(false)
+    }
+
+    /// Interactive golden mystery chest perched directly astride the dividing pillar, showing a live damage race bar.
+    @ViewBuilder
+    private func borderMysteryCrateView(crate: AutoChessBorderCrate, battle: AutoChessBattleState, now: Date) -> some View {
+        let t = now.timeIntervalSinceReferenceDate
+        let isTwo = battle.lanes.count == 2
+        let x = AutoChessBattleChoreographer.dividerX(index: crate.dividerIndex, laneCount: battle.lanes.count)
+        let bob = CGFloat(sin(t * 5.2)) * 5.0
+        let wiggle = sin(t * 8.4) * 5.5
+        let size: CGFloat = isTwo ? 74 : 58
+        let leftLane = crate.contenderLanes.first ?? crate.dividerIndex
+        let rightLane = crate.contenderLanes.dropFirst().first ?? (crate.dividerIndex + 1)
+        let leftTeam = battle.lanes.first(where: { $0.laneIndex == leftLane })?.teamIndices.first ?? leftLane
+        let rightTeam = battle.lanes.first(where: { $0.laneIndex == rightLane })?.teamIndices.first ?? rightLane
+        let leftFrac = CGFloat(crate.progressFraction(forLane: leftLane))
+        let rightFrac = CGFloat(crate.progressFraction(forLane: rightLane))
+        let halfW: CGFloat = isTwo ? 50 : 38
+
+        VStack(spacing: 3) {
+            Text("🎁 抢盲盒!")
+                .font(.system(size: isTwo ? 11 : 9.5, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .background(
+                    LinearGradient(colors: [Color.orange, Color(red: 0.92, green: 0.56, blue: 0.08)], startPoint: .leading, endPoint: .trailing),
+                    in: Capsule()
+                )
+                .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.4))
+                .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
+
+            ZStack {
+                Circle()
+                    .fill(RadialGradient(colors: [Color.yellow.opacity(0.62), Color.orange.opacity(0.24), .clear], center: .center, startRadius: 6, endRadius: size * 0.78))
+                    .frame(width: size * 1.48, height: size * 1.48)
+                    .scaleEffect(0.92 + 0.14 * CGFloat(abs(sin(t * 4.5))))
+                Ellipse()
+                    .fill(Color.black.opacity(0.48))
+                    .frame(width: size * 0.76, height: size * 0.24)
+                    .offset(y: size * 0.36)
+                if let img = UIImage(named: "MiniGameChestClosed") {
+                    Image(uiImage: img)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFit()
+                        .frame(width: size, height: size)
+                        .rotationEffect(.degrees(wiggle))
+                        .offset(y: bob)
+                        .shadow(color: .yellow.opacity(0.65), radius: 8)
+                }
+            }
+
+            // Dual-sided race bar showing each neighbor lane filling toward the center lock!
+            HStack(spacing: 2) {
+                ZStack(alignment: .trailing) {
+                    Capsule().fill(Color.black.opacity(0.78)).frame(width: halfW, height: 8)
+                    Capsule()
+                        .fill(AutoChessTeamTheme.color(for: leftTeam))
+                        .frame(width: max(3, halfW * leftFrac), height: 8)
+                }
+                Circle()
+                    .fill(MiniGamePalette.goldBright)
+                    .frame(width: 7, height: 7)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.black.opacity(0.78)).frame(width: halfW, height: 8)
+                    Capsule()
+                        .fill(AutoChessTeamTheme.color(for: rightTeam))
+                        .frame(width: max(3, halfW * rightFrac), height: 8)
+                }
+            }
+            .padding(.horizontal, 4).padding(.vertical, 2.5)
+            .background(Color.black.opacity(0.68), in: Capsule())
+            .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.85), lineWidth: 1.1))
+        }
+        .position(x: x, y: 428)
+        .allowsHitTesting(false)
+    }
+
+    /// Parabolic tumbling monster hurtling RIGHT OVER the stone divider with ground shadow & starry motion trail.
+    @ViewBuilder
+    private func flyingMobArcView(fm: AutoChessFlyingMob, now: Date) -> some View {
+        let rawT = now.timeIntervalSince(fm.startedAt) / max(0.1, fm.duration)
+        if rawT >= 0 && rawT <= 1.02 {
+            let t = CGFloat(min(1.0, max(0.0, rawT)))
+            let lift = sin(t * .pi)
+            let gx = fm.from.x + (fm.to.x - fm.from.x) * t
+            let gy = fm.from.y + (fm.to.y - fm.from.y) * t
+            let ay = gy - lift * fm.arcHeight
+            let scale = 0.96 + lift * 0.30
+            let angle = Double(t) * fm.spins * 360.0
+
+            ZStack {
+                // Dotted glowing parabolic trajectory trail tracing the knockover across the barrier
+                ForEach(1...5, id: \.self) { step in
+                    let st = max(0, t - CGFloat(step) * 0.055)
+                    let sl = sin(st * .pi)
+                    let sx = fm.from.x + (fm.to.x - fm.from.x) * st
+                    let sy = fm.from.y + (fm.to.y - fm.from.y) * st - sl * fm.arcHeight
+                    Circle()
+                        .fill(step % 2 == 0 ? Color.yellow : Color.orange)
+                        .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.2))
+                        .frame(width: CGFloat(14 - step * 2), height: CGFloat(14 - step * 2))
+                        .opacity(Double(1.0 - CGFloat(step) * 0.14) * 0.94)
+                        .shadow(color: .black.opacity(0.45), radius: 3)
+                        .position(x: sx, y: sy)
+                }
+
+                // Shrinking oval ground shadow sliding right across the dividing barrier
+                Ellipse()
+                    .fill(Color.black.opacity(Double(0.44 - lift * 0.22)))
+                    .frame(width: 68 * (1.0 - lift * 0.38), height: 20 * (1.0 - lift * 0.38))
+                    .position(x: gx, y: gy)
+
+                // Wildly tumbling pixel monster sprite + dizzy comet stars
+                VStack(spacing: 0) {
+                    Text("💫 拍飞啦!")
+                        .font(.system(size: 11, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.red.opacity(0.90), in: Capsule())
+                        .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.2))
+                        .offset(y: -4)
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.yellow.opacity(0.48), Color.orange.opacity(0.18), .clear], center: .center, startRadius: 6, endRadius: 48))
+                            .frame(width: 96, height: 96)
+                        HD2DMonster(
+                            id: fm.species,
+                            height: 86,
+                            mirrored: fm.to.x > fm.from.x,
+                            hurtAt: fm.startedAt
+                        )
+                        .rotationEffect(.degrees(angle))
+                    }
+                    .scaleEffect(scale)
+                }
+                .position(x: gx, y: ay)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// Parabolic flying pixel gadget leaping from the shared border mystery crate into its target lane.
+    @ViewBuilder
+    private func flyingGadgetArcView(fg: AutoChessFlyingGadget, now: Date) -> some View {
+        let rawT = now.timeIntervalSince(fg.startedAt) / max(0.1, fg.duration)
+        if rawT >= 0 && rawT <= 1.02 {
+            let t = CGFloat(min(1.0, max(0.0, rawT)))
+            let lift = sin(t * .pi)
+            let gx = fg.from.x + (fg.to.x - fg.from.x) * t
+            let gy = fg.from.y + (fg.to.y - fg.from.y) * t
+            let ay = gy - lift * fg.arcHeight
+            let tint: Color = fg.gadget.targetsRival ? .cyan : MiniGamePalette.goldBright
+
+            ZStack {
+                ForEach(1...4, id: \.self) { step in
+                    let st = max(0, t - CGFloat(step) * 0.06)
+                    let sl = sin(st * .pi)
+                    let sx = fg.from.x + (fg.to.x - fg.from.x) * st
+                    let sy = fg.from.y + (fg.to.y - fg.from.y) * st - sl * fg.arcHeight
+                    Circle()
+                        .fill(tint)
+                        .frame(width: CGFloat(11 - step * 2), height: CGFloat(11 - step * 2))
+                        .opacity(Double(1.0 - CGFloat(step) * 0.20) * 0.88)
+                        .position(x: sx, y: sy)
+                }
+                VStack(spacing: 2) {
+                    Text(fg.label)
+                        .font(.system(size: 10.5, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.80), in: Capsule())
+                        .overlay(Capsule().stroke(tint, lineWidth: 1.3))
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(colors: [.white.opacity(0.75), tint.opacity(0.42), .clear], center: .center, startRadius: 4, endRadius: 34))
+                            .frame(width: 68, height: 68)
+                        if let img = UIImage(named: fg.spriteName) {
+                            Image(uiImage: img)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFit()
+                                .frame(width: 48, height: 48)
+                                .rotationEffect(.degrees(Double(t) * 520))
+                        }
+                    }
+                    .scaleEffect(0.95 + lift * 0.34)
+                }
+                .position(x: gx, y: ay)
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -580,6 +1086,14 @@ private struct AutoChessStageObservedCanvas: View {
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(Color.orange.opacity(0.95), in: Capsule())
                             }
+                            let isGiantHero = alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0
+                            if isGiantHero {
+                                Text("🍄巨化")
+                                    .font(.system(size: 9 * pose.scale, weight: .black))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.orange, in: Capsule())
+                            }
                             if rage {
                                 Text("🔥蓄怒")
                                     .font(.system(size: 9 * pose.scale, weight: .black))
@@ -590,18 +1104,20 @@ private struct AutoChessStageObservedCanvas: View {
                         }
                         .offset(y: -4 * pose.scale)
 
+                        let giantMult: CGFloat = (alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.34 : 1.0
+                        let chilled = alive && (lane?.chillRemaining ?? 0) > 0
                         ZStack(alignment: .bottom) {
                             Ellipse()
                                 .fill(Color.black.opacity(0.36))
-                                .frame(width: 72 * pose.scale * shadowScaleX, height: 18 * pose.scale)
+                                .frame(width: 72 * pose.scale * shadowScaleX * giantMult, height: 18 * pose.scale * giantMult)
                                 .offset(y: -2)
                             HD2DBattleHero(
                                 student: student,
-                                height: 118 * pose.scale * starScale,
+                                height: 118 * pose.scale * starScale * giantMult,
                                 mirrored: pose.facing < 0,
                                 action: alive ? pose.action : .hurt,
                                 actionAt: pose.actionAt,
-                                ringColor: chargeGlow ? .orange : (hero.star >= 5 ? .yellow : teamColor)
+                                ringColor: chilled ? .cyan : (giantMult > 1.0 || chargeGlow ? .orange : (hero.star >= 5 ? .yellow : teamColor))
                             )
                             .rotationEffect(.degrees(runTilt), anchor: .bottom)
                             .offset(y: runHopY)
@@ -656,7 +1172,7 @@ private struct AutoChessStageObservedCanvas: View {
                         .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
                     }
                 }
-                .position(x: drawX, y: drawY - 46 * pose.scale)
+                .position(x: drawX, y: drawY - ((alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 62 : 46) * pose.scale)
                 .zIndex(Double(drawY))
             } else {
                 // Enlarged Grounded Minion Actor with Row Role, Live Tank HP Bar, Charge Motion & Owner Identity
@@ -761,6 +1277,14 @@ private struct AutoChessStageObservedCanvas: View {
             let h = 84 * laneScale
             VStack(spacing: 2) {
                 if !mob.dead {
+                    if mob.isIntruder {
+                        Text("💥空降!")
+                            .font(.system(size: 8.5, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Color.red.opacity(0.92), in: Capsule())
+                            .overlay(Capsule().stroke(Color.yellow, lineWidth: 1))
+                    }
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.black.opacity(0.65)).frame(width: 56 * laneScale, height: 5)
                         Capsule().fill(Color.orange)
@@ -1723,6 +2247,26 @@ struct AutoChessTeacherBattleBar: View {
                                 }
                                 .pickerStyle(.segmented)
                                 .frame(width: 130)
+
+                                if activeBattle?.kind == .standardWave && (activeBattle?.lanes.count ?? 0) >= 2 {
+                                    Menu {
+                                        Button("💥 拍飞一只怪砸向对面") {
+                                            autoChess.triggerManualFlingMob()
+                                        }
+                                        Button("🎁 立刻刷新界碑盲盒") {
+                                            autoChess.triggerManualBorderCrate()
+                                        }
+                                        Divider()
+                                        ForEach(AutoChessGadgetKind.allCases, id: \.self) { gadget in
+                                            Button("\(gadget.icon) \(gadget.title)") {
+                                                autoChess.triggerManualGadget(gadget)
+                                            }
+                                        }
+                                    } label: {
+                                        Label("奇趣互动", systemImage: "gift.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .orange))
+                                }
                             }
                         }
 
