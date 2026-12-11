@@ -2719,6 +2719,239 @@ public struct AutoChessEngine: Codable, Equatable {
         state.updatedAt = now
         return events
     }
+
+    // MARK: - GM Console Edits
+
+    public mutating func gmSetHeroProfile(
+        studentID: String,
+        name: String? = nil,
+        classID: String? = nil,
+        teamIndex: Int? = nil,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws {
+        guard let idx = state.heroes.firstIndex(where: { $0.id == studentID }) else {
+            throw GameError("找不到学生：\(studentID)")
+        }
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw GameError("学生姓名不能为空。") }
+            state.heroes[idx].name = String(trimmed.prefix(24))
+        }
+        if let classID {
+            _ = try catalog.playerClass(classID)
+            state.heroes[idx].classID = classID
+        }
+        if let teamIndex, state.config.mode.isTeamMode {
+            let clamped = min(state.config.mode.teamCount - 1, max(0, teamIndex))
+            state.heroes[idx].teamIndex = clamped
+        }
+        for t in activeTeamIndices {
+            _ = checkAndRecordSynergyUpgrades(teamIndex: t)
+        }
+        state.updatedAt = now
+    }
+
+    public mutating func gmSetHeroResources(
+        studentID: String,
+        personalScore: Int? = nil,
+        syncTeamScoreDelta: Bool = true,
+        star: Int? = nil,
+        xp: Int? = nil,
+        resonance: Int? = nil,
+        batteries: Int? = nil,
+        eggProgress: Double? = nil,
+        rageMark: Bool? = nil,
+        reachedPersonalGoal: Bool? = nil,
+        now: Date = Date()
+    ) {
+        guard let idx = state.heroes.firstIndex(where: { $0.id == studentID }) else { return }
+        var hero = state.heroes[idx]
+
+        if let personalScore {
+            let nextScore = max(0, min(99999, personalScore))
+            let delta = nextScore - hero.personalScore
+            hero.personalScore = nextScore
+            if syncTeamScoreDelta && state.config.mode.isTeamMode && delta != 0 {
+                let ratio = teamCompensationRatio(for: hero.teamIndex)
+                let updated = state.teamScoreFractions[hero.teamIndex, default: 0] + Double(delta) * ratio
+                state.teamScoreFractions[hero.teamIndex] = max(0, updated)
+            }
+        }
+
+        if let star {
+            let clampedStar = min(5, max(1, star))
+            hero.star = clampedStar
+            let thresholds = starThresholds
+            let floorXP = thresholds[clampedStar - 1]
+            let ceilingXP = clampedStar < 5 ? max(floorXP, thresholds[clampedStar] - 1) : Int.max
+            if xp == nil {
+                if hero.xp < floorXP || hero.xp > ceilingXP {
+                    hero.xp = floorXP
+                    hero.xpFraction = 0
+                }
+                if clampedStar < 5 {
+                    hero.resonance = 0
+                }
+            }
+        }
+
+        if let xp {
+            hero.xp = max(0, min(99999, xp))
+            hero.xpFraction = 0
+            if star == nil {
+                let thresholds = starThresholds
+                var computedStar = 1
+                for s in 2...5 where hero.xp >= thresholds[s - 1] {
+                    computedStar = s
+                }
+                hero.star = computedStar
+                if computedStar < 5 {
+                    hero.resonance = 0
+                } else if resonance == nil {
+                    hero.resonance = max(0, (hero.xp - thresholds[4]) / resonanceStep)
+                }
+            }
+        }
+
+        if let resonance {
+            let clampedRes = max(0, min(99, resonance))
+            hero.resonance = hero.star >= 5 ? clampedRes : 0
+            if hero.star >= 5 && xp == nil {
+                let targetXP = starThresholds[4] + clampedRes * resonanceStep
+                hero.xp = max(hero.xp, targetXP)
+            }
+        }
+
+        if let batteries {
+            hero.batteries = min(3, max(0, batteries))
+        }
+        if let eggProgress {
+            hero.eggProgress = max(0, eggProgress)
+        }
+        if let rageMark {
+            hero.rageMark = rageMark
+        }
+        if let reachedPersonalGoal {
+            hero.reachedPersonalGoal = reachedPersonalGoal
+        }
+
+        state.heroes[idx] = hero
+        if reachedPersonalGoal == nil {
+            _ = checkPersonalGoal(studentID: studentID)
+        }
+        state.updatedAt = now
+    }
+
+    @discardableResult
+    public mutating func gmAddMinion(
+        studentID: String,
+        species: String,
+        star: Int = 1,
+        now: Date = Date()
+    ) -> [AutoChessPrepEvent] {
+        let events = grantMinion(to: studentID, species: species, star: min(3, max(1, star)), replaceWeakerIfHigher: true)
+        state.updatedAt = now
+        return events
+    }
+
+    public mutating func gmAdjustMinion(
+        studentID: String,
+        minionID: UUID,
+        star: Int? = nil,
+        enhanceLevel: Int? = nil,
+        remove: Bool = false,
+        now: Date = Date()
+    ) {
+        guard let hIdx = state.heroes.firstIndex(where: { $0.id == studentID }),
+              let mIdx = state.heroes[hIdx].minions.firstIndex(where: { $0.id == minionID }) else { return }
+        if remove {
+            state.heroes[hIdx].minions.remove(at: mIdx)
+        } else {
+            if let star {
+                state.heroes[hIdx].minions[mIdx].star = min(3, max(1, star))
+            }
+            if let enhanceLevel {
+                state.heroes[hIdx].minions[mIdx].enhanceLevel = min(50, max(0, enhanceLevel))
+            }
+        }
+        state.updatedAt = now
+    }
+
+    public mutating func gmSetEquipment(
+        studentID: String,
+        slot: ItemSlot,
+        itemID: String?,
+        forgeLevel: Int? = nil,
+        catalog: GameCatalog,
+        now: Date = Date()
+    ) throws {
+        guard let hIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else {
+            throw GameError("找不到学生：\(studentID)")
+        }
+        if let itemID, !itemID.isEmpty {
+            let def = try catalog.item(itemID)
+            guard def.kind == .equipment, def.slot == slot else {
+                throw GameError("该装备不属于此槽位：\(def.name)")
+            }
+            state.heroes[hIdx].equipped[slot] = itemID
+        } else {
+            state.heroes[hIdx].equipped.removeValue(forKey: slot)
+        }
+        if let forgeLevel {
+            state.heroes[hIdx].forgeLevels[slot] = min(99, max(0, forgeLevel))
+        }
+        state.updatedAt = now
+    }
+
+    public mutating func gmSetTeamState(
+        teamIndex: Int,
+        bonusScore: Int? = nil,
+        synergyCharges: Int? = nil,
+        blessings: [AutoChessTeamBlessing]? = nil,
+        now: Date = Date()
+    ) {
+        let effectiveTeam = state.config.mode.isTeamMode ? min(state.config.mode.teamCount - 1, max(0, teamIndex)) : 0
+        if let bonusScore {
+            state.teamBonusScores[effectiveTeam] = max(-999, min(9999, bonusScore))
+        }
+        if let synergyCharges {
+            state.teamSynergyCharges[effectiveTeam] = max(0, min(99, synergyCharges))
+        }
+        if let blessings {
+            state.teamBlessings[effectiveTeam] = blessings
+        }
+        _ = checkAndRecordSynergyUpgrades(teamIndex: effectiveTeam)
+        state.updatedAt = now
+    }
+
+    public mutating func gmSetMatchSettings(
+        currentStage: Int? = nil,
+        targetScore: Int? = nil,
+        difficulty: GameDifficulty? = nil,
+        mapTheme: MeadowMapTheme? = nil,
+        now: Date = Date()
+    ) {
+        if let currentStage {
+            let clamped = min(state.config.totalStages, max(1, currentStage))
+            state.currentStage = clamped
+            state.clearedStages = min(state.clearedStages, max(0, clamped - 1))
+        }
+        if let targetScore {
+            let clamped = min(500, max(40, targetScore))
+            state.config.targetScore = clamped
+            if case .soloTarget(_, let perStudent) = state.config.mode {
+                state.config.mode = .soloTarget(goalScore: clamped, perStudentGoal: perStudent)
+            }
+        }
+        if let difficulty {
+            state.config.difficulty = difficulty
+        }
+        if let mapTheme {
+            state.config.mapTheme = mapTheme
+        }
+        state.updatedAt = now
+    }
 }
 
 private extension AutoChessConfig {

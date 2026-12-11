@@ -148,12 +148,6 @@ private struct AutoChessStageObservedCanvas: View {
                     teamCount: teamCount
                 )
 
-                // Subtle grounded front / mid / back tactical row lanes (standard & final boss)
-                if let battle, battle.kind != .teamShowdown {
-                    formationRowGuides(battle: battle)
-                        .zIndex(180)
-                }
-
                 // Vertical Team Arena Turf Tints, Physical Rune-Stone Dividers & Live Race Headers
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
                     teamTerritoryAndDividers(battle: battle, theme: theme, now: now)

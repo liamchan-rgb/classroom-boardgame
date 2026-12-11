@@ -1077,6 +1077,14 @@ final class MeadowTeacherCoordinator:ObservableObject {
         autoChess.onCloseHostQuizDock={[weak self] in
             self?.closeAutoChessQuizDock()
         }
+        autoChess.onOpenShieldQuizDock={[weak self] laneIndex in
+            guard let self else { return }
+            // Open the right-side question picker right away when Boss locks its shield;
+            // TV remains clean (autoDraw: false) until the teacher clicks a question.
+            if self.autoChess.activeBankQuestion == nil && !self.autoChess.quizOralMode {
+                self.openAutoChessQuizDock(context: .bossShield(laneIndex: laneIndex), autoDraw: false)
+            }
+        }
     }
     private func publishMirrorFrame(){
         guard renderer?.classroomMirrorEnabled==true,let frame=renderer?.classroomCaptureFrame() else{return}
@@ -1372,7 +1380,14 @@ final class MeadowTeacherCoordinator:ObservableObject {
     }
     func editResources(){openGM()}
     func openGM(){
-        guard ready,!busy,!modalOpen,campaign != nil,let presenter=presentationHost else{return}
+        guard !busy,!modalOpen,let presenter=presentationHost else{return}
+        if autoChess.active, autoChess.engine != nil {
+            let screen=UIHostingController(rootView:AutoChessGMConsole(game:self,autoChess:autoChess,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+            screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:980,height:780)
+            presenter.present(screen,animated:true)
+            return
+        }
+        guard ready,campaign != nil else{return}
         let screen=UIHostingController(rootView:TeacherGMConsole(game:self,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:980,height:780)
         presenter.present(screen,animated:true)

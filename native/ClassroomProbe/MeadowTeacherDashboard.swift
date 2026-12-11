@@ -72,7 +72,7 @@ struct MeadowTeacherDashboard:View {
                         Button{game.resetDuels()}label:{Label("重置 PVP 次数",systemImage:"arrow.counterclockwise.circle")}.disabled(game.busy || game.campaign==nil || (game.campaign?.engine.state.pvpPairs ?? []).isEmpty)
                     }
                     Section("工具") {
-                        Button{game.openGM()}label:{Label("GM 修改数值",systemImage:"wand.and.stars")}.disabled(!game.ready || game.busy || game.campaign==nil)
+                        Button{game.openGM()}label:{Label("GM 修改数值",systemImage:"wand.and.stars")}.disabled(game.busy || (!game.autoChess.active && (!game.ready || game.campaign==nil)))
                         Button{game.openHeirloomConsole()}label:{Label("继承装备管理",systemImage:"shield.lefthalf.filled")}.disabled(game.busy)
                         Button{game.openCharacterStudio()}label:{Label("人物形象",systemImage:"person.crop.circle.badge.plus")}.disabled(game.busy)
                         Button{decks=true}label:{Label("课件",systemImage:"rectangle.stack")}

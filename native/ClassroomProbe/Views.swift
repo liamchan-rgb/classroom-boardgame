@@ -72,7 +72,7 @@ private struct TeacherBookConsole:View {
                         Button{KeyHostingController<EmptyView>.endEditing();game.openArchives()}label:{Label("存档与历史",systemImage:"archivebox")}.disabled(game.busy)
                     }
                     Section("工具") {
-                        Button{KeyHostingController<EmptyView>.endEditing();game.openGM()}label:{Label("GM 修改数值",systemImage:"wand.and.stars")}.disabled(game.busy || game.campaign==nil)
+                        Button{KeyHostingController<EmptyView>.endEditing();game.openGM()}label:{Label("GM 修改数值",systemImage:"wand.and.stars")}.disabled(game.busy || (!game.autoChess.active && game.campaign==nil))
                         Button{KeyHostingController<EmptyView>.endEditing();game.openCharacterStudio()}label:{Label("人物形象",systemImage:"person.crop.circle.badge.plus")}.disabled(game.busy)
                     }
                     Menu {

@@ -1,3 +1,12 @@
+## 课堂自走棋破盾挑题自动弹出、3–7 选人修复、去前/后排标识与金币、资源梳理与专属 GM 后台（2026-12-11，基于 `4d5c1f7`，未改版本号、未存档）
+
+响应用户实机验收反馈（「破盾题直接弹出题目选择界面」「去掉战斗画面前排/中排/后排标识」「绘本按 `3`/`4` 选人无反应并响提示音」「记分板仍显示金币」「梳理理顺资源并完善 GM 后台」），零修改原有 `MeadowCampaignSave`：
+- **修复默认 `3–7` 号选人快捷键未绑定**（`ClassroomTools.swift`）：`ClassroomShortcutAction.defaultKey` 原先仅默认绑定了 `select1="1"` 与 `select2="2"`，导致新环境按 `3–7` 走未处理路径触发系统提示音；现补齐 `select3="3"`…`select7="7"`，双页勾选立即响应无提示音。
+- **Boss 锁盾自动弹出右侧挑题栏 + 清理战斗地面排位标识**（`AutoChessCoordinator.swift`、`MeadowTeacherCoordinator.swift`、`AutoChessStageView.swift`）：Boss 锁盾触发 `openShieldQuiz` 时，经 `onOpenShieldQuizDock` 立即自动弹出教师端右侧 `QuizDock` 挑题列表（`autoDraw: false`，TV 保持洁净绝不自动盖题，同一护盾手动 `Esc` 后不重复打扰；破盾失利反震自动退回挑题列表便于再选题雪耻）；移除战斗舞台 `formationRowGuides` 绘制的 `后排/中排/前排`（`后/中/前`）胶囊与虚线，画面更干净。
+- **记分板去金币 + 清晰化两核心资源发放条与实时进度反馈**（`ClassroomTools.swift`、`TeacherBookGrantBar.swift`、`AutoChessCoordinator.swift`）：`ClassroomScoreboard` 在自走棋模式下彻底去掉 `金币`，改显 `⭐ 积分 / ✨ 星级 / ⚡ 破盾充能` 与底部队伍补正分；`ClassroomTeamScoreboard` 改显含少人补正的 `队伍总分 / 人均分 / 领跑羁绊`。梳理资源为「`⭐ 积分`（唯一主货币：排名 + 自动升星 + 自动孵跟班）」与「`⚡ 破盾充能`（0–3 格独立能量，破盾每格 +60%）」，`BookGrantDraft` 新增独立 `acEnergy`，将自走棋底栏拆为清晰的 `[⭐ 积分] [发积分 G]` 与 `[⚡ 充能] [发充能 M]`（避免点击一次同时误发两项），且发分/充能吐司与状态栏直接回报下阶升星差值、孵蛋进度或破盾爆发百分比。
+- **专属 `AutoChessGMConsole` 后台与纯逻辑 GM 接口**（`AutoChessEngine.swift`、`AutoChessTests.swift`、`AutoChessCoordinator.swift`、`TeacherGMConsole.swift`、`MeadowTeacherDashboard.swift`、`Views.swift`、`MeadowTeacherCoordinator.swift`）：在 `AutoChessEngine` 补齐 7 组守恒型 GM 方法（档案/职业/队伍、积分/星级/XP/共鸣/充能/蓄怒/金冠、跟班增删改星强化、3 槽装备换装与锻造、队伍附加分/虚拟羁绊充能/7 种团队祝福、关卡/目标分/难度/地图主题）并新增 `AutoChessTests` #19 覆盖；在游戏与绘本 `更多 → GM 修改数值` 开放 `AutoChessGMConsole`（附资源说明卡、2 页分栏、全部操作接入 20 步撤销）。
+- **验证、独立测试副本与手册同步**：`scripts/local-build.sh test` 全绿（工程/外观校验、`ProbeCore` 11/11、`AutoChessTests` **19/19**、`ClassroomGameCoreTests` 73/73）；`MAC_OPEN=0 scripts/local-build.sh mac`（126s）+ `codesign --verify --deep --strict artifacts/ClassroomProbe.app` 通过；`audit-v12` 离屏审图确认战斗画面已无前/中/后排标识；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台启动 `artifacts/ClassroomProbe-AutoChessTest.app`，并同步刷新 `/Users/liam/Desktop/课堂自走棋玩法完整说明手册.docx`。**未实测边界**：未在可见桌面窗口或真机 iPad + TV 交互验证按 `3`/`4` 响应、Boss 锁盾时右侧 `QuizDock` 自动弹出的焦点衔接与 `AutoChessGMConsole` 全部交互控件，待用户在独立测试副本实机验收。
+
 ## 课堂自走棋 2.5D 透视界廊重构、原生 QuizDock 手动破盾出题、快捷奖励条/快捷键全复用与完整手册交付（2026-12-11，基于 `6972ac3`，未改版本号、未存档）
 
 响应用户实机截图反馈（「分界线太丑、透视不对劲、纯色色条观感差」「题库改回类似之前出题样式，破盾题绝不自动弹出」「恢复绘本/战斗快捷奖励发放栏、全套快捷键与小游戏可见联动」「输出完整说明 `.docx` 到桌面」），零修改 `MeadowCampaignSave` 与 `GameCore`：

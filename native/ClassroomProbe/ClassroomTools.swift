@@ -98,8 +98,11 @@ struct ClassroomTVOverlays:View {
                 if overlays.scoreboard {
                     let boardState = game.autoChess.active ? game.autoChess.makeMiniGameBridgeState() : game.campaign?.engine.state
                     Group{
-                        if overlays.teamScores {ClassroomTeamScoreboard(state:boardState,unit:unit)}
-                        else {ClassroomScoreboard(players:boardState?.players ?? [],state:boardState,unit:unit)}
+                        if overlays.teamScores {
+                            ClassroomTeamScoreboard(state:boardState,unit:unit,autoChess:game.autoChess.active ? game.autoChess : nil)
+                        } else {
+                            ClassroomScoreboard(players:boardState?.players ?? [],state:boardState,unit:unit,autoChess:game.autoChess.active ? game.autoChess : nil)
+                        }
                     }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
                 if game.quiz != nil {QuizOverlayHost(game:game,teacherPreview:teacherPreview,timerTopCenter:timer.visible && game.miniGame == nil)}
@@ -154,22 +157,40 @@ private struct ClassroomScoreboard:View {
     /// For each student's team (a coloured tag) and, with two teams or more, the teams' standing below.
     var state:GameState?=nil
     let unit:CGFloat
+    var autoChess:AutoChessCoordinator?=nil
     private func team(_ u:GameUnit)->(name:String,tint:Color)? {
         guard let state,state.teams.count>1,let id=u.teamID,let i=state.teams.firstIndex(where:{$0.id==id}) else{return nil}
         return (state.teams[i].name,ClassroomTeamScoreboard.tints[i%ClassroomTeamScoreboard.tints.count])
     }
     private static let tints:[Color]=[Color(red:0.36,green:0.72,blue:0.52),Color(red:0.42,green:0.62,blue:0.95),Color(red:0.95,green:0.62,blue:0.36),Color(red:0.78,green:0.52,blue:0.92),Color(red:0.95,green:0.80,blue:0.38),Color(red:0.40,green:0.80,blue:0.85),Color(red:0.92,green:0.50,blue:0.55)]
     var body:some View {
-        let ranked=players.sorted{($0.score,$0.coins,$1.id)>($1.score,$1.coins,$0.id)}
+        let isAC = autoChess != nil
+        let acEngine = autoChess?.engine
+        let heroLookup = Dictionary(uniqueKeysWithValues: (acEngine?.state.heroes ?? []).map { ($0.id, $0) })
+        let ranked=players.sorted{
+            if $0.score != $1.score { return $0.score > $1.score }
+            if isAC {
+                let s0 = heroLookup[$0.id]?.star ?? 1, s1 = heroLookup[$1.id]?.star ?? 1
+                if s0 != s1 { return s0 > s1 }
+                return $0.id < $1.id
+            }
+            return ($0.coins,$1.id) > ($1.coins,$0.id)
+        }
         VStack(spacing:10*unit){
             HStack{
-                Label("记分板",systemImage:"list.number").font(.system(size:30*unit,weight:.heavy,design:.rounded))
+                Label(isAC ? "自走棋记分板" : "记分板",systemImage:"list.number").font(.system(size:30*unit,weight:.heavy,design:.rounded))
                 Spacer()
-                Label("积分",systemImage:"star.fill").frame(width:150*unit,alignment:.trailing)
-                Label("金币",systemImage:"bitcoinsign.circle.fill").frame(width:150*unit,alignment:.trailing)
+                Label("积分",systemImage:"star.fill").frame(width:140*unit,alignment:.trailing)
+                if isAC {
+                    Label("星级",systemImage:"sparkles").frame(width:110*unit,alignment:.trailing)
+                    Label("破盾充能",systemImage:"bolt.fill").frame(width:145*unit,alignment:.trailing)
+                } else {
+                    Label("金币",systemImage:"bitcoinsign.circle.fill").frame(width:150*unit,alignment:.trailing)
+                }
             }.font(.system(size:20*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
             ForEach(Array(ranked.enumerated()),id:\.element.id){rank,u in
                 let seat=(players.firstIndex{$0.id==u.id} ?? rank)
+                let hero = heroLookup[u.id]
                 HStack(spacing:14*unit){
                     Group{
                         if rank == 0 {
@@ -186,8 +207,15 @@ private struct ClassroomScoreboard:View {
                             .padding(.horizontal,10*unit).padding(.vertical,3*unit).background(t.tint,in:Capsule())
                     }
                     Spacer(minLength:0)
-                    Text("\(u.score)").frame(width:146*unit,alignment:.trailing).foregroundStyle(GameTheme.primary)
-                    Text("\(u.coins)").frame(width:146*unit,alignment:.trailing).foregroundStyle(Color(red:0.78,green:0.48,blue:0.06))
+                    Text("\(u.score)").frame(width:136*unit,alignment:.trailing).foregroundStyle(GameTheme.primary)
+                    if isAC {
+                        let starTxt = hero.map { $0.resonance > 0 ? "\($0.star)★+\($0.resonance)" : "\($0.star)★" } ?? "1★"
+                        let batTxt = "\(hero?.batteries ?? 0)/3⚡"
+                        Text(starTxt).frame(width:110*unit,alignment:.trailing).foregroundStyle(Color(red:0.78,green:0.48,blue:0.06))
+                        Text(batTxt).frame(width:140*unit,alignment:.trailing).foregroundStyle((hero?.batteries ?? 0) > 0 ? Color.orange : GameTheme.muted)
+                    } else {
+                        Text("\(u.coins)").frame(width:146*unit,alignment:.trailing).foregroundStyle(Color(red:0.78,green:0.48,blue:0.06))
+                    }
                 }
                 .font(.system(size:28*unit,weight:.heavy,design:.rounded)).monospacedDigit().foregroundStyle(GameTheme.ink)
                 .padding(.horizontal,16*unit).padding(.vertical,7*unit)
@@ -195,8 +223,30 @@ private struct ClassroomScoreboard:View {
                 .overlay(RoundedRectangle(cornerRadius:15*unit,style:.continuous).stroke(rank==0 ? Color(red:0.90,green:0.62,blue:0.12) : .white.opacity(0.7),lineWidth:rank==0 ? 2*unit : 1*unit))
             }
             if players.isEmpty {Text("还没有进行中的行程").font(.system(size:22*unit)).foregroundStyle(GameTheme.muted)}
-            // Teams: average score of their students (as in the team view), total and head count.
-            if let state,state.teams.count>1 {
+            // Teams: Auto-Chess uses true compensated teamScore; legacy mode uses average score per student.
+            if let acEngine, acEngine.state.config.mode.isTeamMode {
+                let rankings = acEngine.teamRankings()
+                HStack(spacing:10*unit){
+                    ForEach(Array(rankings.enumerated()), id:\.element.teamIndex){ idx, entry in
+                        let tint = AutoChessTeamTheme.color(for: entry.teamIndex)
+                        let members = acEngine.state.heroes.filter { $0.teamIndex == entry.teamIndex }
+                        let rawSum = members.reduce(0) { $0 + $1.personalScore }
+                        let avg = members.isEmpty ? 0.0 : Double(rawSum) / Double(members.count)
+                        HStack(spacing:8*unit){
+                            Text("\(idx + 1)").font(.system(size:20*unit,weight:.heavy,design:.rounded)).foregroundStyle(.white.opacity(0.9))
+                            VStack(alignment:.leading,spacing:1*unit){
+                                Text(AutoChessTeamTheme.name(for: entry.teamIndex)).font(.system(size:20*unit,weight:.heavy,design:.rounded))
+                                Text("\(members.count) 人 · 均 \(avg.formatted(.number.precision(.fractionLength(0...1))))").font(.system(size:13*unit,weight:.bold,design:.rounded)).opacity(0.88)
+                            }
+                            Spacer(minLength:4*unit)
+                            Text("\(entry.score)").font(.system(size:28*unit,weight:.heavy,design:.rounded)).monospacedDigit()
+                        }
+                        .foregroundStyle(.white).padding(.horizontal,14*unit).padding(.vertical,8*unit)
+                        .frame(maxWidth:.infinity).background(RoundedRectangle(cornerRadius:14*unit,style:.continuous).fill(tint))
+                    }
+                }
+                Text("⭐ 积分驱动排名、升星与孵跟班 · ⚡ 破盾充能每格令 Boss 破盾爆发 +60%").font(.system(size:14*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
+            } else if let state,state.teams.count>1 {
                 let rows=GameRules.teamStandings(state),order=state.teams.map(\.id)
                 HStack(spacing:10*unit){
                     ForEach(rows){row in
@@ -215,9 +265,11 @@ private struct ClassroomScoreboard:View {
                     }
                 }
                 Text("队伍按队员平均积分排名").font(.system(size:14*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
+            } else if isAC {
+                Text("⭐ 积分驱动排名、升星与孵跟班 · ⚡ 破盾充能每格令 Boss 破盾爆发 +60%").font(.system(size:14*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
             }
         }
-        .padding(26*unit).frame(width:820*unit)
+        .padding(26*unit).frame(width:(isAC ? 880 : 820)*unit)
         // Static light glass like the console (no live blur over the moving game, which would cost every frame);
         // thick sheet, thinner rows inside it.
         .background(RoundedRectangle(cornerRadius:28*unit,style:.continuous).fill(LinearGradient(colors:[Color(red:0.95,green:0.98,blue:0.98).opacity(0.94),Color(red:0.90,green:0.95,blue:0.96).opacity(0.90)],startPoint:.top,endPoint:.bottom)))
@@ -226,58 +278,118 @@ private struct ClassroomScoreboard:View {
     }
 }
 
-/// Team view of the scoreboard: teams ranked by the average score of their students, with each team's total,
-/// head count and coins; the members' initials sit under the team name.
+/// Team view of the scoreboard: teams ranked by the average score of their students (or compensated team score in Auto-Chess).
 struct ClassroomTeamScoreboard:View {
     let state:GameState?
     let unit:CGFloat
+    var autoChess:AutoChessCoordinator?=nil
     static let tints:[Color]=[Color(red:0.90,green:0.36,blue:0.36),Color(red:0.36,green:0.56,blue:0.92),Color(red:0.32,green:0.70,blue:0.44),Color(red:0.88,green:0.68,blue:0.22),Color(red:0.66,green:0.44,blue:0.88),Color(red:0.94,green:0.56,blue:0.26)]
     var body:some View {
+        let acEngine = autoChess?.engine
+        let isAC = acEngine != nil
         let rows=state.map(GameRules.teamStandings) ?? []
         let order=state?.teams.map(\.id) ?? []
         VStack(spacing:12*unit){
             HStack{
-                Label("队伍记分",systemImage:"person.3.fill").font(.system(size:30*unit,weight:.heavy,design:.rounded))
+                Label(isAC ? "自走棋队伍榜" : "队伍记分",systemImage:"person.3.fill").font(.system(size:30*unit,weight:.heavy,design:.rounded))
                 Spacer()
-                Label("平均积分",systemImage:"star.fill").frame(width:190*unit,alignment:.trailing)
-                Label("总积分",systemImage:"sum").frame(width:130*unit,alignment:.trailing)
-                Label("金币",systemImage:"bitcoinsign.circle.fill").frame(width:130*unit,alignment:.trailing)
-            }.font(.system(size:20*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
-            ForEach(rows){row in
-                let tint=Self.tints[(order.firstIndex(of:row.id) ?? 0)%Self.tints.count]
-                HStack(spacing:14*unit){
-                    Group{
-                        if row.rank == 1 {
-                            Image(systemName:"crown.fill").font(.system(size:23*unit,weight:.heavy)).foregroundStyle(Color(red:0.86,green:0.56,blue:0.06))
-                        } else {
-                            Text("\(row.rank)").font(.system(size:26*unit,weight:.heavy,design:.rounded)).foregroundStyle(GameTheme.muted)
-                        }
-                    }.frame(width:34*unit)
-                    RoundedRectangle(cornerRadius:5*unit).fill(tint).frame(width:10*unit,height:54*unit)
-                    VStack(alignment:.leading,spacing:4*unit){
-                        Text(row.name).font(.system(size:27*unit,weight:.heavy,design:.rounded)).lineLimit(1).minimumScaleFactor(0.6)
-                        HStack(spacing:4*unit){
-                            ForEach(row.memberIDs,id:\.self){id in
-                                Text(String((state?.units[id]?.shortName ?? id).prefix(1)).uppercased())
-                                    .font(.system(size:13*unit,weight:.heavy,design:.rounded)).foregroundStyle(.white)
-                                    .frame(width:24*unit,height:24*unit).background(tint.opacity(0.88),in:Circle())
-                            }
-                            Text("\(row.memberIDs.count) 人").font(.system(size:15*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
-                        }
-                    }
-                    Spacer(minLength:0)
-                    Text(row.averageScore.formatted(.number.precision(.fractionLength(0...1)))).font(.system(size:38*unit,weight:.heavy,design:.rounded))
-                        .frame(width:190*unit,alignment:.trailing).foregroundStyle(GameTheme.primary)
-                    Text("\(row.totalScore)").frame(width:130*unit,alignment:.trailing).foregroundStyle(GameTheme.ink)
-                    Text("\(row.totalCoins)").frame(width:130*unit,alignment:.trailing).foregroundStyle(Color(red:0.78,green:0.48,blue:0.06))
+                if isAC {
+                    Label("队伍总分",systemImage:"star.fill").frame(width:190*unit,alignment:.trailing)
+                    Label("人均分",systemImage:"person.fill").frame(width:140*unit,alignment:.trailing)
+                } else {
+                    Label("平均积分",systemImage:"star.fill").frame(width:190*unit,alignment:.trailing)
+                    Label("总积分",systemImage:"sum").frame(width:130*unit,alignment:.trailing)
+                    Label("金币",systemImage:"bitcoinsign.circle.fill").frame(width:130*unit,alignment:.trailing)
                 }
-                .font(.system(size:26*unit,weight:.heavy,design:.rounded)).monospacedDigit().foregroundStyle(GameTheme.ink)
-                .padding(.horizontal,16*unit).padding(.vertical,9*unit)
-                .background(RoundedRectangle(cornerRadius:15*unit,style:.continuous).fill(row.rank==1 ? Color(red:1.0,green:0.96,blue:0.84) : .white.opacity(0.64)))
-                .overlay(RoundedRectangle(cornerRadius:15*unit,style:.continuous).stroke(row.rank==1 ? Color(red:0.90,green:0.62,blue:0.12) : .white.opacity(0.7),lineWidth:row.rank==1 ? 2*unit : 1*unit))
+            }.font(.system(size:20*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
+            if let acEngine {
+                let rankings = acEngine.teamRankings()
+                ForEach(Array(rankings.enumerated()), id:\.element.teamIndex){ idx, entry in
+                    let tint = AutoChessTeamTheme.color(for: entry.teamIndex)
+                    let members = acEngine.state.config.mode.isTeamMode
+                        ? acEngine.state.heroes.filter { $0.teamIndex == entry.teamIndex }
+                        : acEngine.state.heroes
+                    let rawSum = members.reduce(0) { $0 + $1.personalScore }
+                    let avg = members.isEmpty ? 0.0 : Double(rawSum) / Double(members.count)
+                    let topSyn = acEngine.activeSynergies(forTeam: entry.teamIndex).first(where: { $0.tier > .none })
+                    HStack(spacing:14*unit){
+                        Group{
+                            if idx == 0 {
+                                Image(systemName:"crown.fill").font(.system(size:23*unit,weight:.heavy)).foregroundStyle(Color(red:0.86,green:0.56,blue:0.06))
+                            } else {
+                                Text("\(idx + 1)").font(.system(size:26*unit,weight:.heavy,design:.rounded)).foregroundStyle(GameTheme.muted)
+                            }
+                        }.frame(width:34*unit)
+                        RoundedRectangle(cornerRadius:5*unit).fill(tint).frame(width:10*unit,height:54*unit)
+                        VStack(alignment:.leading,spacing:4*unit){
+                            HStack(spacing:8*unit){
+                                Text(acEngine.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: entry.teamIndex) : "全班联军")
+                                    .font(.system(size:27*unit,weight:.heavy,design:.rounded)).lineLimit(1).minimumScaleFactor(0.6)
+                                if let syn = topSyn {
+                                    Text("\(syn.faction.icon)\(syn.faction.title)\(syn.tier.title)")
+                                        .font(.system(size:14*unit,weight:.bold,design:.rounded))
+                                        .padding(.horizontal,8*unit).padding(.vertical,2*unit)
+                                        .background(tint.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(tint)
+                                }
+                            }
+                            HStack(spacing:4*unit){
+                                ForEach(members){ h in
+                                    Text(String(h.name.prefix(1)).uppercased())
+                                        .font(.system(size:13*unit,weight:.heavy,design:.rounded)).foregroundStyle(.white)
+                                        .frame(width:24*unit,height:24*unit).background(tint.opacity(0.88),in:Circle())
+                                }
+                                Text("\(members.count) 人").font(.system(size:15*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
+                            }
+                        }
+                        Spacer(minLength:0)
+                        Text("\(entry.score)").font(.system(size:38*unit,weight:.heavy,design:.rounded))
+                            .frame(width:190*unit,alignment:.trailing).foregroundStyle(GameTheme.primary)
+                        Text(avg.formatted(.number.precision(.fractionLength(0...1)))).frame(width:140*unit,alignment:.trailing).foregroundStyle(GameTheme.ink)
+                    }
+                    .font(.system(size:26*unit,weight:.heavy,design:.rounded)).monospacedDigit().foregroundStyle(GameTheme.ink)
+                    .padding(.horizontal,16*unit).padding(.vertical,9*unit)
+                    .background(RoundedRectangle(cornerRadius:15*unit,style:.continuous).fill(idx == 0 ? Color(red:1.0,green:0.96,blue:0.84) : .white.opacity(0.64)))
+                    .overlay(RoundedRectangle(cornerRadius:15*unit,style:.continuous).stroke(idx == 0 ? Color(red:0.90,green:0.62,blue:0.12) : .white.opacity(0.7),lineWidth:idx == 0 ? 2*unit : 1*unit))
+                }
+                Text("自走棋队伍总分已含少人组自动补正与关卡/破盾团队加分").font(.system(size:16*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
+            } else {
+                ForEach(rows){row in
+                    let tint=Self.tints[(order.firstIndex(of:row.id) ?? 0)%Self.tints.count]
+                    HStack(spacing:14*unit){
+                        Group{
+                            if row.rank == 1 {
+                                Image(systemName:"crown.fill").font(.system(size:23*unit,weight:.heavy)).foregroundStyle(Color(red:0.86,green:0.56,blue:0.06))
+                            } else {
+                                Text("\(row.rank)").font(.system(size:26*unit,weight:.heavy,design:.rounded)).foregroundStyle(GameTheme.muted)
+                            }
+                        }.frame(width:34*unit)
+                        RoundedRectangle(cornerRadius:5*unit).fill(tint).frame(width:10*unit,height:54*unit)
+                        VStack(alignment:.leading,spacing:4*unit){
+                            Text(row.name).font(.system(size:27*unit,weight:.heavy,design:.rounded)).lineLimit(1).minimumScaleFactor(0.6)
+                            HStack(spacing:4*unit){
+                                ForEach(row.memberIDs,id:\.self){id in
+                                    Text(String((state?.units[id]?.shortName ?? id).prefix(1)).uppercased())
+                                        .font(.system(size:13*unit,weight:.heavy,design:.rounded)).foregroundStyle(.white)
+                                        .frame(width:24*unit,height:24*unit).background(tint.opacity(0.88),in:Circle())
+                                }
+                                Text("\(row.memberIDs.count) 人").font(.system(size:15*unit,weight:.bold,design:.rounded)).foregroundStyle(GameTheme.muted)
+                            }
+                        }
+                        Spacer(minLength:0)
+                        Text(row.averageScore.formatted(.number.precision(.fractionLength(0...1)))).font(.system(size:38*unit,weight:.heavy,design:.rounded))
+                            .frame(width:190*unit,alignment:.trailing).foregroundStyle(GameTheme.primary)
+                        Text("\(row.totalScore)").frame(width:130*unit,alignment:.trailing).foregroundStyle(GameTheme.ink)
+                        Text("\(row.totalCoins)").frame(width:130*unit,alignment:.trailing).foregroundStyle(Color(red:0.78,green:0.48,blue:0.06))
+                    }
+                    .font(.system(size:26*unit,weight:.heavy,design:.rounded)).monospacedDigit().foregroundStyle(GameTheme.ink)
+                    .padding(.horizontal,16*unit).padding(.vertical,9*unit)
+                    .background(RoundedRectangle(cornerRadius:15*unit,style:.continuous).fill(row.rank==1 ? Color(red:1.0,green:0.96,blue:0.84) : .white.opacity(0.64)))
+                    .overlay(RoundedRectangle(cornerRadius:15*unit,style:.continuous).stroke(row.rank==1 ? Color(red:0.90,green:0.62,blue:0.12) : .white.opacity(0.7),lineWidth:row.rank==1 ? 2*unit : 1*unit))
+                }
+                if rows.isEmpty {Text(state==nil ? "还没有进行中的行程":"还没有队伍成员").font(.system(size:22*unit)).foregroundStyle(GameTheme.muted)}
+                Text("按队员平均积分排名（不含老师）").font(.system(size:16*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
             }
-            if rows.isEmpty {Text(state==nil ? "还没有进行中的行程":"还没有队伍成员").font(.system(size:22*unit)).foregroundStyle(GameTheme.muted)}
-            Text("按队员平均积分排名（不含老师）").font(.system(size:16*unit,weight:.semibold,design:.rounded)).foregroundStyle(GameTheme.muted)
         }
         .padding(26*unit).frame(width:900*unit)
         .background(RoundedRectangle(cornerRadius:28*unit,style:.continuous).fill(LinearGradient(colors:[Color(red:0.95,green:0.98,blue:0.98).opacity(0.94),Color(red:0.90,green:0.95,blue:0.96).opacity(0.90)],startPoint:.top,endPoint:.bottom)))
@@ -342,7 +454,7 @@ enum ClassroomShortcutAction:String,CaseIterable,Identifiable {
     var title:String {
         switch self {
         case .select1,.select2,.select3,.select4,.select5,.select6,.select7:return "选择第\(seat!)位成员"
-        case .award:return "发金币（按下后输数字回车；连按两下按输入框）";case .grantMovement:return "发体力/移动（按下后输数字回车；连按两下按输入框）";case .attack:return "战斗：普通攻击";case .endTurn:return "战斗：结束行动"
+        case .award:return "发积分 / 金币（按下后输数字回车；连按两下按输入框）";case .grantMovement:return "发破盾充能 / 体力（按下后输数字回车；连按两下按输入框）";case .attack:return "战斗：普通攻击";case .endTurn:return "战斗：结束行动"
         case .pauseResume:return "暂停 / 继续";case .pageBack:return "绘本上一页";case .pageForward:return "绘本下一页";case .goToPage:return "绘本跳到指定页（输页码回车）"
         case .openTimer:return "打开计时器";case .timerStartPause:return "计时开始 / 暂停";case .timerPlus10:return "计时 +10 秒"
         case .toggleScoreboard:return "显示 / 隐藏记分板"
@@ -367,7 +479,7 @@ enum ClassroomShortcutAction:String,CaseIterable,Identifiable {
     var seat:Int? {["select1":1,"select2":2,"select3":3,"select4":4,"select5":5,"select6":6,"select7":7][rawValue]}
     var defaultKey:String {
         switch self {
-        case .select1:return "1";case .select2:return "2";case .award:return "g";case .grantMovement:return "m";case .attack:return "a";case .endTurn:return "e"
+        case .select1:return "1";case .select2:return "2";case .select3:return "3";case .select4:return "4";case .select5:return "5";case .select6:return "6";case .select7:return "7";case .award:return "g";case .grantMovement:return "m";case .attack:return "a";case .endTurn:return "e"
         case .pauseResume:return " ";case .pageBack:return "←";case .pageForward:return "→";case .goToPage:return "p";case .openTimer:return "t";case .toggleScoreboard:return "s";case .toggleTeamScores:return "d";case .openQuizReport:return "r";case .openQuiz:return "q";case .openClassQuiz:return "⇧q";case .openPractice:return "k";case .openClassPractice:return "⇧k";case .toggleLaser:return "l";case .timerClose:return "⇧t"
         default:return ""
         }
@@ -522,7 +634,7 @@ extension MeadowTeacherCoordinator {
             lastGrantKey=nil;grantCapture=nil
             let fieldText:String
             if autoChess.active {
-                fieldText = (kind == .coins) ? grantDraft.score : grantDraft.steps
+                fieldText = (kind == .coins) ? grantDraft.score : grantDraft.acEnergy
             } else {
                 fieldText = (kind == .coins) ? grantDraft.coins : grantDraft.steps
             }
@@ -530,7 +642,7 @@ extension MeadowTeacherCoordinator {
             grantNow(kind,amount:amount);return
         }
         lastGrantKey=(kind,now);grantCapture=ClassroomGrantCapture(kind:kind,digits:"")
-        let label = autoChess.active ? (kind == .coins ? "积分/XP" : "大招电池") : kind.title
+        let label = autoChess.active ? (kind == .coins ? "⭐积分（升星+孵蛋）" : "⚡破盾充能（破盾+60%/格）") : kind.title
         message="输入\(label)数量后按回车发放（Esc取消）"
     }
     func grantCaptureDigit(_ d:Character) {guard var c=grantCapture,c.digits.count<5 else{return};c.digits.append(d);grantCapture=c}
@@ -593,7 +705,7 @@ struct ClassroomGrantCaptureBanner:View {
     var body:some View {
         if let c=game.grantCapture {
             let icon = game.autoChess.active ? (c.kind == .coins ? "star.fill" : "bolt.fill") : c.kind.icon
-            let title = game.autoChess.active ? (c.kind == .coins ? "积分/XP" : "大招电池") : c.kind.title
+            let title = game.autoChess.active ? (c.kind == .coins ? "⭐ 积分（升星+孵蛋）" : "⚡ 破盾充能（破盾+60%/格）") : c.kind.title
             HStack(spacing:10){
                 Image(systemName:icon).font(.title2.bold()).foregroundStyle(GameTheme.accent)
                 Text("发\(title)").font(.headline)

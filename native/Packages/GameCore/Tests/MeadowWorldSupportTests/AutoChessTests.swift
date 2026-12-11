@@ -943,4 +943,51 @@ final class AutoChessTests: XCTestCase {
         XCTAssertEqual(decoded.lanes[0].chillRemaining, 0)
         XCTAssertEqual(decoded.lanes[0].giantBoostRemaining, 0)
     }
+
+    // 19. GM Console Edits Preserve Resource, Star, Minion, Equipment & Team Invariants
+    func testGMEditsPreserveInvariantsAndSynergies() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 8, seed: 19)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 4, teamCount: 2),
+            catalog: catalog
+        )
+
+        try engine.gmSetHeroProfile(studentID: "s1", name: "小明", classID: "paladin", teamIndex: 0, catalog: catalog)
+        engine.gmSetHeroResources(studentID: "s1", personalScore: 25, star: 4, batteries: 5, rageMark: true)
+        let h1 = try XCTUnwrap(engine.state.heroes.first(where: { $0.id == "s1" }))
+        XCTAssertEqual(h1.name, "小明")
+        XCTAssertEqual(h1.classID, "paladin")
+        XCTAssertEqual(h1.personalScore, 25)
+        XCTAssertEqual(h1.star, 4)
+        XCTAssertGreaterThanOrEqual(h1.xp, engine.starThresholds[3])
+        XCTAssertEqual(h1.batteries, 3, "Batteries must clamp cleanly at 3.")
+        XCTAssertTrue(h1.rageMark)
+        XCTAssertEqual(engine.teamScore(for: 0), 25, "GM personalScore delta syncs into teamScore.")
+
+        _ = engine.gmAddMinion(studentID: "s1", species: "crystalGolem", star: 2)
+        let added = try XCTUnwrap(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.first)
+        XCTAssertEqual(added.star, 2)
+        engine.gmAdjustMinion(studentID: "s1", minionID: added.id, star: 3, enhanceLevel: 4)
+        XCTAssertEqual(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.first?.star, 3)
+        XCTAssertEqual(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.first?.enhanceLevel, 4)
+
+        try engine.gmSetEquipment(studentID: "s1", slot: .weapon, itemID: "starlightBlade", forgeLevel: 5, catalog: catalog)
+        XCTAssertEqual(engine.state.heroes.first(where: { $0.id == "s1" })?.equipped[.weapon], "starlightBlade")
+        XCTAssertEqual(engine.state.heroes.first(where: { $0.id == "s1" })?.forgeLevels[.weapon], 5)
+
+        engine.gmSetTeamState(teamIndex: 0, bonusScore: 12, synergyCharges: 6, blessings: [.goldLightningChain, .prismaticDoubleUlt])
+        XCTAssertEqual(engine.teamScore(for: 0), 37)
+        XCTAssertEqual(engine.state.teamBlessings[0]?.count, 2)
+
+        engine.gmSetMatchSettings(currentStage: 5, targetScore: 300, difficulty: .hard, mapTheme: .skyIsland)
+        XCTAssertEqual(engine.state.currentStage, 5)
+        XCTAssertEqual(engine.state.config.targetScore, 300)
+        XCTAssertEqual(engine.state.config.difficulty, .hard)
+        XCTAssertEqual(engine.state.config.resolvedMapTheme, .skyIsland)
+
+        engine.gmAdjustMinion(studentID: "s1", minionID: added.id, remove: true)
+        XCTAssertTrue(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.isEmpty == true)
+    }
 }

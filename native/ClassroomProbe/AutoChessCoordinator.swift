@@ -147,6 +147,10 @@ final class AutoChessCoordinator: ObservableObject {
     private var pendingRevealFinish: (() -> Void)?
     /// Host callback to dismiss the trailing native `QuizDock` when a session finishes or exits.
     var onCloseHostQuizDock: (() -> Void)?
+    /// Host callback to pop the trailing native `QuizDock` directly into PICKER mode when a Boss locks its shield
+    /// (TV stays completely clear until the teacher clicks a question).
+    var onOpenShieldQuizDock: ((Int) -> Void)?
+    private var autoOpenedShieldSignature: String?
 
     // Mini-game standalone quiz bar (when running mini-games without legacy campaign)
     @Published var miniGameQuestion: QuizQuestion?
@@ -412,35 +416,95 @@ final class AutoChessCoordinator: ObservableObject {
         showToast("↩ 已撤销上一步", tint: .secondary)
     }
 
+    /// Executes a GM mutation atomically with undo snapshot, sprite refresh, and disk save.
+    @discardableResult
+    func applyGM(_ summary: String, _ mutation: (inout AutoChessEngine) throws -> Void) -> String? {
+        guard var eng = engine else { return "当前没有进行中的自走棋战局。" }
+        pushUndoSnapshot()
+        do {
+            try mutation(&eng)
+            engine = eng
+            warmSprites()
+            if eng.state.activeBattle != nil {
+                choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+            }
+            statusMessage = "GM：\(summary)"
+            showToast("🛠️ \(summary)", tint: .purple)
+            saveNow()
+            return nil
+        } catch {
+            // Roll back snapshot on validation error
+            if !undoStack.isEmpty { undoStack.removeLast() }
+            canUndo = !undoStack.isEmpty
+            return error.localizedDescription
+        }
+    }
+
+    private func heroProgressHint(for studentID: String, in eng: AutoChessEngine) -> String {
+        guard let hero = eng.state.heroes.first(where: { $0.id == studentID }) else { return "" }
+        let thresholds = eng.starThresholds
+        let starPart: String
+        if hero.star < 5 {
+            let need = max(0, thresholds[hero.star] - hero.xp)
+            starPart = "\(hero.star)★·升\(hero.star + 1)★差\(need)"
+        } else {
+            let nextRes = (hero.resonance + 1) * eng.resonanceStep
+            let overflow = max(0, hero.xp - thresholds[4])
+            let need = max(0, nextRes - overflow)
+            starPart = "5★+\(hero.resonance)共鸣·下阶差\(need)"
+        }
+        let eggCur = Int(hero.eggProgress.rounded(.down))
+        return "\(starPart) · 孵蛋 \(eggCur)/\(eng.eggInterval)"
+    }
+
     func grantManual(studentIDs: [String], score: Int, batteries: Int) {
         let clampedScore = min(50, max(0, score))
         let clampedBatteries = min(3, max(0, batteries))
         guard (clampedScore > 0 || clampedBatteries > 0), var eng = engine else { return }
         let validIDs = studentIDs.filter { id in eng.state.heroes.contains(where: { $0.id == id }) }
         guard !validIDs.isEmpty else {
-            statusMessage = "请先勾选发放对象（按 1–6 或点选人数按钮）"
+            statusMessage = "请先勾选发放对象（按 1–7 或点选人数按钮）"
             return
         }
         pushUndoSnapshot()
         var allEvents: [AutoChessPrepEvent] = []
+        var beforeBatteries: [String: Int] = [:]
         for id in validIDs {
+            beforeBatteries[id] = eng.state.heroes.first(where: { $0.id == id })?.batteries ?? 0
             if clampedScore > 0 {
                 for _ in 0..<clampedScore {
                     allEvents.append(contentsOf: eng.recordAnswer(studentID: id, kind: .bookPraise, catalog: catalog))
                 }
             }
             if clampedBatteries > 0 {
-                _ = try? eng.applyWheelReward(.batteries(clampedBatteries), to: id, catalog: catalog)
+                eng.gmSetHeroResources(studentID: id, batteries: (beforeBatteries[id] ?? 0) + clampedBatteries)
             }
             emitStarBurst(studentID: id, points: max(1, clampedScore))
         }
         engine = eng
         warmSprites()
-        var parts: [String] = []
-        if clampedScore > 0 { parts.append("+\(clampedScore) 积分/XP") }
-        if clampedBatteries > 0 { parts.append("+\(clampedBatteries)⚡") }
         let names = validIDs.count == eng.state.heroes.count ? "全员" : validIDs.map(heroName).joined(separator: "、")
-        announceEvents(allEvents, fallback: "\(names) \(parts.joined(separator: " · "))")
+        let fallback: String
+        if validIDs.count == 1, let sid = validIDs.first, let hero = eng.state.heroes.first(where: { $0.id == sid }) {
+            if clampedScore > 0 && clampedBatteries == 0 {
+                fallback = "\(hero.name) +\(clampedScore)⭐ 积分（\(heroProgressHint(for: sid, in: eng))）"
+            } else if clampedBatteries > 0 && clampedScore == 0 {
+                let pct = hero.batteries * 60
+                if beforeBatteries[sid] == 3 {
+                    fallback = "\(hero.name) ⚡破盾充能已满（3/3 · 破盾爆发 +180%）"
+                } else {
+                    fallback = "\(hero.name) +\(clampedBatteries)⚡ 破盾充能（\(hero.batteries)/3 · 破盾爆发 +\(pct)%）"
+                }
+            } else {
+                fallback = "\(hero.name) +\(clampedScore)⭐ 积分 · +\(clampedBatteries)⚡ 充能（\(hero.batteries)/3）"
+            }
+        } else {
+            var parts: [String] = []
+            if clampedScore > 0 { parts.append("+\(clampedScore)⭐ 积分（同步涨升星与孵蛋）") }
+            if clampedBatteries > 0 { parts.append("+\(clampedBatteries)⚡ 破盾充能（破盾+60%/格）") }
+            fallback = "\(names) \(parts.joined(separator: " · "))"
+        }
+        announceEvents(allEvents, fallback: fallback)
         saveNow()
     }
 
@@ -452,7 +516,7 @@ final class AutoChessCoordinator: ObservableObject {
         let events = eng.recordAnswer(studentID: studentID, kind: .bookPraise, catalog: catalog)
         engine = eng
         emitStarBurst(studentID: studentID, points: 1)
-        announceEvents(events, fallback: "\(heroName(studentID)) +1 积分")
+        announceEvents(events, fallback: "\(heroName(studentID)) +1⭐ 积分（\(heroProgressHint(for: studentID, in: eng))）")
         saveNow()
     }
 
@@ -461,8 +525,9 @@ final class AutoChessCoordinator: ObservableObject {
         pushUndoSnapshot()
         let events = eng.recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog)
         engine = eng
+        let bats = eng.state.heroes.first(where: { $0.id == studentID })?.batteries ?? 0
         emitStarBurst(studentID: studentID, points: 2)
-        announceEvents(events, fallback: "\(heroName(studentID)) +2 积分 · +1⚡")
+        announceEvents(events, fallback: "\(heroName(studentID)) +2⭐ 积分 · +1⚡破盾充能（\(bats)/3 · \(heroProgressHint(for: studentID, in: eng))）")
         saveNow()
     }
 
@@ -558,6 +623,7 @@ final class AutoChessCoordinator: ObservableObject {
         let battle = eng.beginBattle(stage: stage, kind: kind, catalog: catalog)
         engine = eng
         activeQuizLane = nil
+        autoOpenedShieldSignature = nil
         activeBankQuestion = nil
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
@@ -734,24 +800,26 @@ final class AutoChessCoordinator: ObservableObject {
 
     private func openShieldQuiz(forLane laneIndex: Int) {
         activeQuizLane = laneIndex
-        // Never auto-pop a question onto the TV! Wait for the teacher to open the dock & choose a question.
-        if case .bossShield = quizContext {
-            // Keep whichever shield question the teacher is actively handling undisturbed.
-        } else {
-            clearQuizFields(closeHostDock: false)
-        }
+        let lane = engine?.state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex })
+        let stageNum = engine?.state.activeBattle?.stage ?? (engine?.state.currentStage ?? 1)
+        let sig = "\(stageNum)-\(laneIndex)-\(lane?.triggeredShields ?? 0)"
         let teamTitle: String = {
-            guard let st = engine?.state, st.config.mode.isTeamMode,
-                  let lane = st.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else { return "Boss" }
+            guard let st = engine?.state, st.config.mode.isTeamMode, let lane else { return "Boss" }
             return "\(AutoChessTeamTheme.name(for: lane.teamIndices.first ?? laneIndex)) Boss"
         }()
-        statusMessage = "⚡ \(teamTitle) 护盾已锁定（计时已暂停）！请点下方「选题破盾」亲自出题"
+        statusMessage = "⚡ \(teamTitle) 护盾已锁定（计时已暂停）！请在右侧挑题列表选题破盾"
+        // Pop the teacher's right-side question PICKER immediately (TV stays clean until a question is chosen!).
+        if autoOpenedShieldSignature != sig {
+            autoOpenedShieldSignature = sig
+            onOpenShieldQuizDock?(laneIndex)
+        }
     }
 
     private func onBattleCompleted() {
         guard let eng = engine, let battle = eng.state.activeBattle else { return }
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         activeQuizLane = nil
+        autoOpenedShieldSignature = nil
         clearQuizFields(closeHostDock: true)
         saveNow()
 
@@ -1386,9 +1454,8 @@ final class AutoChessCoordinator: ObservableObject {
                     bossSpecies: bossSpecies,
                     stunnedIDs: outcome.stunnedStudentIDs
                 )
-                statusMessage = "Boss 护盾反击！震倒前排并回血，按空格重新选题或继续答题雪耻复活！"
-                clearQuizMarks()
-                quizShowAnswer = true
+                statusMessage = "Boss 护盾反击！震倒前排并回血，请再选一题雪耻复活（×200%爆发）！"
+                returnToQuizPicker()
             }
             saveNow()
         } catch {

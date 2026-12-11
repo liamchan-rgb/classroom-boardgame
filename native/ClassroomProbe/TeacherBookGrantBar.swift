@@ -9,6 +9,8 @@ import ClassroomGameCore
     @Published var steps="1"
     @Published var coins="10"
     @Published var score="1"
+    /// Auto-Chess shield-break energy charge (`⚡ 破盾充能`, 0–3 cap), kept independent from legacy movement steps.
+    @Published var acEnergy="1"
     /// Digits only (full-width digits from a Chinese keyboard count too); empty means 0.
     static func amount(_ text:String)->Int {
         let digits=text.unicodeScalars.compactMap{s->Character? in
@@ -27,19 +29,39 @@ extension MeadowTeacherCoordinator {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
         DispatchQueue.main.async { [self] in
             if autoChess.active {
-                let ids = grantTargets
-                guard !ids.isEmpty else { message = "请先选择发放对象（可按 1–7 勾选或点人数圆点）。"; return }
-                autoChess.grantManual(
-                    studentIDs: ids,
-                    score: BookGrantDraft.amount(grantDraft.score),
-                    batteries: BookGrantDraft.amount(grantDraft.steps)
-                )
-                message = autoChess.statusMessage
-                revision += 1
+                grantAutoChessScoreFromDraft()
                 return
             }
             let ids=(campaign?.engine.state.players ?? []).map(\.id).filter{grantDraft.recipients.contains($0)}
             grantBookPlayers(ids,movement:BookGrantDraft.amount(grantDraft.steps),coins:BookGrantDraft.amount(grantDraft.coins),score:BookGrantDraft.amount(grantDraft.score))
+        }
+    }
+
+    /// Auto-Chess: grant ⭐ 积分 (drives score + star XP + egg hatching) to ticked recipients.
+    func grantAutoChessScoreFromDraft() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+        DispatchQueue.main.async { [self] in
+            let ids = grantTargets
+            guard !ids.isEmpty else { message = "请先勾选发放对象（按 1–7 或点人数圆点）。"; return }
+            let pts = BookGrantDraft.amount(grantDraft.score)
+            guard pts > 0 else { message = "积分数量为 0，未发放。"; return }
+            autoChess.grantManual(studentIDs: ids, score: pts, batteries: 0)
+            message = autoChess.statusMessage
+            revision += 1
+        }
+    }
+
+    /// Auto-Chess: grant ⚡ 破盾充能 (0–3 cap, +60% Boss shield-break burst per charge) to ticked recipients.
+    func grantAutoChessEnergyFromDraft() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+        DispatchQueue.main.async { [self] in
+            let ids = grantTargets
+            guard !ids.isEmpty else { message = "请先勾选发放对象（按 1–7 或点人数圆点）。"; return }
+            let energy = BookGrantDraft.amount(grantDraft.acEnergy)
+            guard energy > 0 else { message = "破盾充能数量为 0，未发放。"; return }
+            autoChess.grantManual(studentIDs: ids, score: 0, batteries: energy)
+            message = autoChess.statusMessage
+            revision += 1
         }
     }
 }
@@ -49,19 +71,25 @@ struct TeacherBookGrantBar:View {
     @ObservedObject var draft:BookGrantDraft
     var prepare:()->Void={}
     @State private var picking=false
-    enum Box {case steps,coins,score}
+    enum Box {case steps,coins,score,acEnergy}
     /// A box's amount dropped on one player's card: only that player gets it (ticked recipients are left alone).
     private func dropGrant(_ id:String,_ box:Box) {
         prepare()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
         // Read the box after the field has committed what it still holds.
         DispatchQueue.main.async {
-            let amount=BookGrantDraft.amount(box == .steps ? draft.steps:box == .coins ? draft.coins:draft.score)
+            let text:String = switch box {
+                case .steps: draft.steps
+                case .coins: draft.coins
+                case .score: draft.score
+                case .acEnergy: draft.acEnergy
+            }
+            let amount=BookGrantDraft.amount(text)
             if game.autoChess.active {
                 game.autoChess.grantManual(
                     studentIDs: [id],
                     score: box == .score ? amount : 0,
-                    batteries: box == .steps ? amount : 0
+                    batteries: box == .acEnergy ? amount : 0
                 )
                 game.message = game.autoChess.statusMessage
                 game.revision += 1
@@ -105,25 +133,42 @@ struct TeacherBookGrantBar:View {
                 .popover(isPresented:$picking,arrowEdge:.bottom){recipientPicker}
                 #endif
             // Drag the icon onto a player's card in the preview to give that player the amount in the box.
-            HStack(spacing:4){
-                GrantDragHandle(systemImage:isAC ? "bolt.fill":"figure.walk",tint:isAC ? .orange:GameTheme.primary,amount:$draft.steps){id in dropGrant(id,.steps)}
-                ClassroomTextField(placeholder:"0",text:$draft.steps,limit:3,keyboard:.numberPad).frame(width:40,height:36)
-            }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
-                .help(isAC ? "大招电池（⚡）：拖动到学生徽章单发，或按 M 输入数量" : "体力步数")
-            if !isAC {
+            if isAC {
+                // Core Resource 1: ⭐ 积分 (Ranking + Auto Star-Up + Auto Egg Hatching)
+                HStack(spacing:4){
+                    GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
+                    Text("积分").font(.caption.bold()).foregroundStyle(Color(red:0.62,green:0.42,blue:0.06))
+                    ClassroomTextField(placeholder:"1",text:$draft.score,limit:3,keyboard:.numberPad).frame(width:38,height:36)
+                }.padding(.horizontal,9).background(GlassFill.field,in:Capsule()).zIndex(1)
+                    .help("⭐ 积分：同时涨排名 + 涨英雄升星进度 + 自动孵跟班蛋（拖动⭐到学生徽章可单发）")
+                Button{prepare();game.grantAutoChessScoreFromDraft()}label:{Label("发积分 G",systemImage:"star.fill")}
+                    .buttonStyle(GlassIconButtonStyle(tint:Color(red:0.84,green:0.56,blue:0.10),prominent:true)).disabled(selected.isEmpty)
+
+                // Core Resource 2: ⚡ 破盾充能 (0–3 cap, +60% Boss Shield-Break Damage per charge)
+                HStack(spacing:4){
+                    GrantDragHandle(systemImage:"bolt.fill",tint:.orange,amount:$draft.acEnergy){id in dropGrant(id,.acEnergy)}
+                    Text("充能").font(.caption.bold()).foregroundStyle(.orange)
+                    ClassroomTextField(placeholder:"1",text:$draft.acEnergy,limit:2,keyboard:.numberPad).frame(width:32,height:36)
+                }.padding(.horizontal,9).background(GlassFill.field,in:Capsule()).zIndex(1)
+                    .help("⚡ 破盾充能（上限 3 格）：Boss 锁盾答对时自动引爆，每格使破盾爆发伤害 +60%（拖动⚡可单发）")
+                Button{prepare();game.grantAutoChessEnergyFromDraft()}label:{Label("发充能 M",systemImage:"bolt.fill")}
+                    .buttonStyle(GlassIconButtonStyle(tint:.orange)).disabled(selected.isEmpty)
+            } else {
+                HStack(spacing:4){
+                    GrantDragHandle(systemImage:"figure.walk",tint:GameTheme.primary,amount:$draft.steps){id in dropGrant(id,.steps)}
+                    ClassroomTextField(placeholder:"0",text:$draft.steps,limit:3,keyboard:.numberPad).frame(width:40,height:36)
+                }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"bitcoinsign.circle.fill",tint:GameTheme.accent,amount:$draft.coins){id in dropGrant(id,.coins)}
                     ClassroomTextField(placeholder:"0",text:$draft.coins,limit:5,keyboard:.numberPad).frame(width:54,height:36)
                 }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
+                HStack(spacing:4){
+                    GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
+                    ClassroomTextField(placeholder:"0",text:$draft.score,limit:4,keyboard:.numberPad).frame(width:44,height:36)
+                }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
+                Button{prepare();game.grantFromDraft()}label:{Label("发放 G",systemImage:"gift.fill")}
+                    .buttonStyle(GlassIconButtonStyle(tint:GameTheme.accent,prominent:true)).disabled(selected.isEmpty || game.busy)
             }
-            // Points (积分), like the coins: the box, or drag the star onto one card.
-            HStack(spacing:4){
-                GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
-                ClassroomTextField(placeholder:"0",text:$draft.score,limit:4,keyboard:.numberPad).frame(width:44,height:36)
-            }.padding(.horizontal,10).background(GlassFill.field,in:Capsule()).zIndex(1)
-                .help(isAC ? "积分 / XP / 孵蛋（★）：拖动到学生徽章单发，或按 G 输入数量" : "积分")
-            Button{prepare();game.grantFromDraft()}label:{Label("发放 G",systemImage:"gift.fill")}
-                .buttonStyle(GlassIconButtonStyle(tint:GameTheme.accent,prominent:true)).disabled(selected.isEmpty || (!isAC && game.busy))
             Button{
                 prepare()
                 if isAC {
@@ -151,7 +196,7 @@ struct TeacherBookGrantBar:View {
             HStack{
                 VStack(alignment:.leading,spacing:2){
                     Label("发放对象 · 已选 \(selected.count)",systemImage:"person.2.fill").font(.headline)
-                    Text(isAC ? "点选或按 1–7 勾选 · 长按改编号 · G发积分 M发电池（连按两下按输入框）" : "点选或绘本页按1–7勾选 · 长按改编号 · G发金币 M发体力（连按两下按输入框）").font(.caption).foregroundStyle(GameTheme.muted)
+                    Text(isAC ? "按 1–7 勾选 · 长按改座号 · ⭐积分=排名+升星+孵蛋(G) · ⚡充能=破盾爆发+60%/格(M)" : "点选或绘本页按1–7勾选 · 长按改编号 · G发金币 M发体力（连按两下按输入框）").font(.caption).foregroundStyle(GameTheme.muted)
                 }
                 Spacer()
                 Button("完成"){picking=false}.bold()
