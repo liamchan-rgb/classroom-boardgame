@@ -271,6 +271,113 @@ public enum AutoChessFormationRow: String, Codable, CaseIterable, Equatable {
     case front
     case mid
     case back
+
+    /// Human-readable Chinese label for classroom stage overlays.
+    public var title: String {
+        switch self {
+        case .front: return "前排"
+        case .mid: return "中排"
+        case .back: return "后排"
+        }
+    }
+
+    /// Priority used when enemies select the frontmost target (`0` = targeted first).
+    public var frontPriority: Int {
+        switch self {
+        case .front: return 0
+        case .mid: return 1
+        case .back: return 2
+        }
+    }
+
+    /// Initial normalized depth (`0.0` = own rear line, `1.0` = enemy edge).
+    public var deployDepth: Double {
+        switch self {
+        case .back: return 0.10
+        case .mid: return 0.24
+        case .front: return 0.38
+        }
+    }
+}
+
+/// Real-time spatial combat motion state of a hero or minion along a battle lane.
+public enum AutoChessUnitMotionState: String, Codable, Equatable {
+    case holding
+    case advancing
+    case engaged
+    case exposed
+    case defeated
+}
+
+/// Persistent deterministic position & engagement telemetry for one combatant inside a lane.
+public struct AutoChessUnitCombatState: Codable, Equatable {
+    public var unitID: String
+    public var ownerID: String
+    public var teamIndex: Int
+    public var isHero: Bool
+    public var row: AutoChessFormationRow
+    public var isMelee: Bool
+    /// Normalized progress across the lane (`0.0` = friendly rear edge, `1.0` = enemy edge).
+    public var depthX: Double
+    /// Movement speed in normalized lane distance per second (before attack/haste bonuses).
+    public var moveSpeed: Double
+    /// Effective attack reach in normalized lane distance.
+    public var attackRange: Double
+    /// True once a melee attacker has closed inside contact reach (or a ranged unit is within firing range).
+    public var engaged: Bool
+    /// Accumulated closing travel since last contact; >= 0.16 primes a first-hit Charge Strike for melee units.
+    public var traveledSinceContact: Double
+    /// Total charge impacts executed by this unit during the current battle.
+    public var chargeHitsLanded: Int
+    /// Current tactical state driving both DPS modifiers and renderer animations.
+    public var motion: AutoChessUnitMotionState
+
+    public init(
+        unitID: String,
+        ownerID: String,
+        teamIndex: Int,
+        isHero: Bool,
+        row: AutoChessFormationRow,
+        isMelee: Bool,
+        depthX: Double,
+        moveSpeed: Double,
+        attackRange: Double,
+        engaged: Bool = false,
+        traveledSinceContact: Double = 0,
+        chargeHitsLanded: Int = 0,
+        motion: AutoChessUnitMotionState = .holding
+    ) {
+        self.unitID = unitID
+        self.ownerID = ownerID
+        self.teamIndex = teamIndex
+        self.isHero = isHero
+        self.row = row
+        self.isMelee = isMelee
+        self.depthX = min(0.95, max(0.04, depthX))
+        self.moveSpeed = max(0.05, moveSpeed)
+        self.attackRange = max(0.06, attackRange)
+        self.engaged = engaged
+        self.traveledSinceContact = max(0, traveledSinceContact)
+        self.chargeHitsLanded = max(0, chargeHitsLanded)
+        self.motion = motion
+    }
+}
+
+/// Emitted when a melee combatant finishes closing distance and delivers a high-impact opening Charge Strike.
+public struct AutoChessChargeImpact: Equatable {
+    public var laneIndex: Int
+    public var unitID: String
+    public var ownerID: String
+    public var damage: Int
+    public var isBoss: Bool
+
+    public init(laneIndex: Int, unitID: String, ownerID: String, damage: Int, isBoss: Bool) {
+        self.laneIndex = laneIndex
+        self.unitID = unitID
+        self.ownerID = ownerID
+        self.damage = damage
+        self.isBoss = isBoss
+    }
 }
 
 // MARK: - Heroes, Minions & Equipment
@@ -388,6 +495,16 @@ public struct AutoChessHeroCombatStats: Equatable {
     public var shieldBreakPower: Int
     public var startShield: Int
     public var activeSetIDs: [String]
+    public var row: AutoChessFormationRow
+    public var isMelee: Bool
+    public var moveSpeed: Double
+    public var attackRange: Double
+    /// Fractional incoming damage reduction (e.g., 0.15 for frontline tanks, 0.06 for mid melee skirmishers).
+    public var armorMitigation: Double
+    /// Attack multiplier applied once a melee unit closes into real contact (compensates approach travel time).
+    public var engagedAttackMultiplier: Double
+    /// Bonus attack speed fraction from skirmisher/formation role.
+    public var roleSpeedBonus: Double
 }
 
 /// Computed combat statistics for a pixel minion in battle.
@@ -395,6 +512,13 @@ public struct AutoChessMinionCombatStats: Equatable {
     public var maxHP: Int
     public var attack: Int
     public var shieldBreakPower: Int
+    public var row: AutoChessFormationRow
+    public var isMelee: Bool
+    public var moveSpeed: Double
+    public var attackRange: Double
+    public var armorMitigation: Double
+    public var engagedAttackMultiplier: Double
+    public var roleSpeedBonus: Double
 }
 
 // MARK: - Blessings, Prize Wheel & Prep Queue
@@ -635,6 +759,20 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
     public var failed: Bool
     public var moraleBoostRemaining: Double
     public var clearedMobs: Bool
+    /// Normalized leading horizontal depth of the active mob wave or Boss (`0.0` = friendly rear, `1.0` = enemy edge).
+    public var enemyFrontX: Double
+    /// True while at least one alive melee combatant is physically engaged holding back the enemy line.
+    public var frontlineHolding: Bool
+    /// Per-unit spatial state keyed by hero `id` or minion `id.uuidString`.
+    public var unitPositions: [String: AutoChessUnitCombatState]
+    /// Maximum HP snapshot for minions deployed in this lane (used for damage bars & shield-break rallies).
+    public var minionMaxHP: [UUID: Int]
+    /// Internal elapsed accumulator for periodic Forest synergy combat regeneration.
+    public var forestRegenAccumulator: Double
+    /// Fractional friendly damage carry across sub-second battle ticks (never fires while DPS is 0).
+    public var pendingLaneDamage: Double
+    /// Fractional enemy retaliation damage carry across sub-second battle ticks.
+    public var pendingRetaliationDamage: Double
 
     /// Combined completion fraction (`0.0...1.0`) across mob waves (40%) and Boss HP (60%) for live team race bars.
     public var progressFraction: Double {
@@ -675,7 +813,14 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         completed: Bool = false,
         failed: Bool = false,
         moraleBoostRemaining: Double = 0,
-        clearedMobs: Bool = false
+        clearedMobs: Bool = false,
+        enemyFrontX: Double = 0.90,
+        frontlineHolding: Bool = false,
+        unitPositions: [String: AutoChessUnitCombatState] = [:],
+        minionMaxHP: [UUID: Int] = [:],
+        forestRegenAccumulator: Double = 0,
+        pendingLaneDamage: Double = 0,
+        pendingRetaliationDamage: Double = 0
     ) {
         self.laneIndex = laneIndex
         self.teamIndices = teamIndices
@@ -700,6 +845,13 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         self.failed = failed
         self.moraleBoostRemaining = moraleBoostRemaining
         self.clearedMobs = clearedMobs
+        self.enemyFrontX = min(0.95, max(0.14, enemyFrontX))
+        self.frontlineHolding = frontlineHolding
+        self.unitPositions = unitPositions
+        self.minionMaxHP = minionMaxHP
+        self.forestRegenAccumulator = max(0, forestRegenAccumulator)
+        self.pendingLaneDamage = max(0, pendingLaneDamage)
+        self.pendingRetaliationDamage = max(0, pendingRetaliationDamage)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -708,6 +860,8 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         case triggeredShields, shieldActive, shieldHP, shieldMaxHP
         case heroVitals, minionHP, damageByTeam, highlightScoreAwarded
         case completed, failed, moraleBoostRemaining, clearedMobs
+        case enemyFrontX, frontlineHolding, unitPositions, minionMaxHP, forestRegenAccumulator
+        case pendingLaneDamage, pendingRetaliationDamage
     }
 
     public init(from decoder: Decoder) throws {
@@ -735,6 +889,13 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         failed = try c.decode(Bool.self, forKey: .failed)
         moraleBoostRemaining = try c.decodeIfPresent(Double.self, forKey: .moraleBoostRemaining) ?? 0
         clearedMobs = try c.decodeIfPresent(Bool.self, forKey: .clearedMobs) ?? (mobHP <= 0)
+        enemyFrontX = try c.decodeIfPresent(Double.self, forKey: .enemyFrontX) ?? (mobHP > 0 ? 0.90 : 0.86)
+        frontlineHolding = try c.decodeIfPresent(Bool.self, forKey: .frontlineHolding) ?? false
+        unitPositions = try c.decodeIfPresent([String: AutoChessUnitCombatState].self, forKey: .unitPositions) ?? [:]
+        minionMaxHP = try c.decodeIfPresent([UUID: Int].self, forKey: .minionMaxHP) ?? minionHP
+        forestRegenAccumulator = try c.decodeIfPresent(Double.self, forKey: .forestRegenAccumulator) ?? 0
+        pendingLaneDamage = try c.decodeIfPresent(Double.self, forKey: .pendingLaneDamage) ?? 0
+        pendingRetaliationDamage = try c.decodeIfPresent(Double.self, forKey: .pendingRetaliationDamage) ?? 0
     }
 }
 
@@ -826,6 +987,9 @@ public struct AutoChessBattleStepResult: Equatable {
     public var interTeamBanner: String?
     public var interferenceFromLane: Int?
     public var interferenceToLane: Int?
+    public var chargeEvents: [AutoChessChargeImpact]
+    public var defeatedMinionIDs: [UUID]
+    public var enemyAttackLanes: [Int]
 
     public init(
         waitingForQuizLanes: [Int] = [],
@@ -833,7 +997,10 @@ public struct AutoChessBattleStepResult: Equatable {
         battleFinished: Bool = false,
         interTeamBanner: String? = nil,
         interferenceFromLane: Int? = nil,
-        interferenceToLane: Int? = nil
+        interferenceToLane: Int? = nil,
+        chargeEvents: [AutoChessChargeImpact] = [],
+        defeatedMinionIDs: [UUID] = [],
+        enemyAttackLanes: [Int] = []
     ) {
         self.waitingForQuizLanes = waitingForQuizLanes
         self.newlyCompletedLanes = newlyCompletedLanes
@@ -841,6 +1008,9 @@ public struct AutoChessBattleStepResult: Equatable {
         self.interTeamBanner = interTeamBanner
         self.interferenceFromLane = interferenceFromLane
         self.interferenceToLane = interferenceToLane
+        self.chargeEvents = chargeEvents
+        self.defeatedMinionIDs = defeatedMinionIDs
+        self.enemyAttackLanes = enemyAttackLanes
     }
 }
 

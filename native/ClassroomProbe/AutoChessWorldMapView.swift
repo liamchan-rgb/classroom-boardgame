@@ -1185,6 +1185,85 @@ enum AutoChessVisualAudit {
         savePNG(renderStageImage(), name: "09_battle_victory_summary.png")
         coord.pendingBattleSummary = nil
 
+        // 10. Clear 3-row formation opening (mixed hero/minion owners prove minions sort by THEIR OWN row!)
+        let formationStudents = [
+            AutoChessStudentSetup(id: "f1", name: "卫士", classID: "guardian", teamIndex: 0),
+            AutoChessStudentSetup(id: "f2", name: "骑士", classID: "paladin", teamIndex: 0),
+            AutoChessStudentSetup(id: "f3", name: "魔剑", classID: "spellblade", teamIndex: 0),
+            AutoChessStudentSetup(id: "f4", name: "斥候", classID: "scout", teamIndex: 0),
+            AutoChessStudentSetup(id: "f5", name: "游侠", classID: "ranger", teamIndex: 0),
+            AutoChessStudentSetup(id: "f6", name: "法导", classID: "archmage", teamIndex: 0)
+        ]
+        startOrLog(config: cfg1, students: formationStudents)
+        coord.recentToast = nil
+        if var eng = coord.engine {
+            // Backline mage owns frontline stoneGuardian; frontline tank owns backline goblinArcher!
+            eng.grantMinion(to: "f6", species: "stoneGuardian", star: 2)
+            eng.grantMinion(to: "f1", species: "goblinArcher", star: 1)
+            eng.grantMinion(to: "f3", species: "hopShroom", star: 2)
+            _ = eng.beginBattle(stage: 2, catalog: catalog)
+            coord.replaceEngineForAudit(eng)
+            coord.choreographer.reset()
+            coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: eng)
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "10_combat_formation_opening.png")
+
+        // 11. Same squad mid-fight after 2.4s: melee vanguard + mage's stoneGuardian + spellblade physically engaged on mobs!
+        if var eng = coord.engine {
+            for _ in 0..<12 {
+                _ = eng.stepBattle(dt: 0.20, catalog: catalog)
+            }
+            coord.replaceEngineForAudit(eng)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: eng)
+        }
+        savePNG(renderStageImage(), name: "11_combat_melee_engaged_mob.png")
+
+        // 12. Same squad engaged in semicircular flank wrap right around the Boss!
+        if var eng = coord.engine {
+            var st = eng.state
+            if var b = st.activeBattle, !b.lanes.isEmpty {
+                b.lanes[0].mobHP = 0
+                b.lanes[0].clearedMobs = true
+                b.lanes[0].enemyFrontX = 0.86
+                b.lanes[0].bossSpecies = "thornTreant"
+                b.lanes[0].bossName = "千年古树精"
+                b.lanes[0].frontlineHolding = true
+                for (k, var p) in b.lanes[0].unitPositions where p.isMelee {
+                    p.depthX = 0.76
+                    p.engaged = true
+                    p.motion = .engaged
+                    b.lanes[0].unitPositions[k] = p
+                }
+                st.activeBattle = b
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: updated)
+        }
+        savePNG(renderStageImage(), name: "12_combat_melee_engaged_boss.png")
+
+        // 13. All-backline unscreened squad after 5s: enemies rush straight into the rear exposing mages (-25% DPS)!
+        let allRanged = [
+            AutoChessStudentSetup(id: "r1", name: "法导", classID: "archmage", teamIndex: 0),
+            AutoChessStudentSetup(id: "r2", name: "游侠", classID: "ranger", teamIndex: 0)
+        ]
+        startOrLog(config: cfg1, students: allRanged)
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 1, catalog: catalog)
+            for _ in 0..<25 {
+                _ = eng.stepBattle(dt: 0.20, catalog: catalog)
+            }
+            coord.replaceEngineForAudit(eng)
+            coord.choreographer.reset()
+            coord.choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+            coord.choreographer.snapUnitsToEngineForAudit(engine: eng)
+        }
+        warmSync()
+        savePNG(renderStageImage(), name: "13_combat_exposed_backline.png")
+
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)
     }

@@ -165,6 +165,15 @@ public struct AutoChessEngine: Codable, Equatable {
         return 1
     }
 
+    private struct CombatKinematics {
+        let moveSpeed: Double
+        let attackRange: Double
+        let hpMult: Double
+        let armorMitigation: Double
+        let engagedAttackMult: Double
+        let roleSpeedBonus: Double
+    }
+
     public static func formationRow(forClass classID: String) -> AutoChessFormationRow {
         switch classID {
         case "guardian", "paladin", "dragonKnight", "valkyrie", "adventurer":
@@ -176,15 +185,72 @@ public struct AutoChessEngine: Codable, Equatable {
         }
     }
 
+    /// True for close-quarters hero classes that must physically advance into contact before attacking.
+    public static func isMelee(classID: String) -> Bool {
+        switch classID {
+        case "guardian", "paladin", "dragonKnight", "valkyrie", "adventurer", "spellblade":
+            return true
+        default:
+            return false
+        }
+    }
+
     public static func formationRow(forMinion species: String) -> AutoChessFormationRow {
         switch species {
-        case "stoneGuardian", "runeKnight", "crystalGolem",
-             "slime", "wolf", "bubbleCrab", "frostAlphaWolf", "caveTroll":
+        case "stoneGuardian", "runeKnight", "crystalGolem", "caveTroll",
+             "thornTreant", "mushroomKing",
+             "slime", "wolf", "bubbleCrab", "frostAlphaWolf":
             return .front
         case "goblinArcher", "goblinShaman", "shadowOwl", "frostPhoenix", "eclipseBehemoth":
             return .back
         default:
+            // Mid row holds agile melee skirmishers (hopShroom, brambleSprite) and mid-range attackers.
             return .mid
+        }
+    }
+
+    /// True for close-quarters monster species (`attack.range == 0` in catalog).
+    public static func isMelee(minionSpecies species: String) -> Bool {
+        switch species {
+        case "stoneGuardian", "runeKnight", "crystalGolem", "caveTroll",
+             "thornTreant", "mushroomKing",
+             "slime", "wolf", "bubbleCrab", "frostAlphaWolf",
+             "hopShroom", "brambleSprite":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func combatKinematics(forClass classID: String) -> CombatKinematics {
+        switch classID {
+        case "guardian", "paladin":
+            return CombatKinematics(moveSpeed: 0.24, attackRange: 0.11, hpMult: 1.24, armorMitigation: 0.16, engagedAttackMult: 1.22, roleSpeedBonus: 0.0)
+        case "dragonKnight", "valkyrie", "adventurer":
+            return CombatKinematics(moveSpeed: 0.30, attackRange: 0.12, hpMult: 1.18, armorMitigation: 0.13, engagedAttackMult: 1.24, roleSpeedBonus: 0.04)
+        case "spellblade":
+            return CombatKinematics(moveSpeed: 0.36, attackRange: 0.12, hpMult: 1.10, armorMitigation: 0.07, engagedAttackMult: 1.26, roleSpeedBonus: 0.08)
+        case "scout", "bard":
+            return CombatKinematics(moveSpeed: 0.24, attackRange: 0.62, hpMult: 1.00, armorMitigation: 0.0, engagedAttackMult: 1.0, roleSpeedBonus: 0.08)
+        default:
+            return CombatKinematics(moveSpeed: 0.20, attackRange: 0.80, hpMult: 0.88, armorMitigation: 0.0, engagedAttackMult: 1.0, roleSpeedBonus: 0.0)
+        }
+    }
+
+    private static func combatKinematics(forMinion species: String) -> CombatKinematics {
+        switch species {
+        case "stoneGuardian", "runeKnight", "crystalGolem", "caveTroll", "thornTreant", "mushroomKing":
+            return CombatKinematics(moveSpeed: 0.22, attackRange: 0.11, hpMult: 1.22, armorMitigation: 0.15, engagedAttackMult: 1.22, roleSpeedBonus: 0.0)
+        case "wolf", "frostAlphaWolf":
+            return CombatKinematics(moveSpeed: 0.34, attackRange: 0.11, hpMult: 1.14, armorMitigation: 0.10, engagedAttackMult: 1.24, roleSpeedBonus: 0.08)
+        case "slime", "bubbleCrab":
+            return CombatKinematics(moveSpeed: 0.26, attackRange: 0.11, hpMult: 1.15, armorMitigation: 0.11, engagedAttackMult: 1.20, roleSpeedBonus: 0.0)
+        case "hopShroom", "brambleSprite":
+            return CombatKinematics(moveSpeed: 0.33, attackRange: 0.11, hpMult: 1.08, armorMitigation: 0.06, engagedAttackMult: 1.25, roleSpeedBonus: 0.06)
+        case "acornBandit", "stingWasp", "emberLizard", "goblinWarlord", "ruinDragon":
+            return CombatKinematics(moveSpeed: 0.23, attackRange: 0.62, hpMult: 1.00, armorMitigation: 0.0, engagedAttackMult: 1.0, roleSpeedBonus: 0.06)
+        default:
+            return CombatKinematics(moveSpeed: 0.19, attackRange: 0.80, hpMult: 0.88, armorMitigation: 0.0, engagedAttackMult: 1.0, roleSpeedBonus: 0.0)
         }
     }
 
@@ -335,7 +401,11 @@ public struct AutoChessEngine: Codable, Equatable {
         let forestTier = teamSyn.first { $0.faction == .forest }?.tier ?? .none
         let bastionTier = teamSyn.first { $0.faction == .bastion }?.tier ?? .none
 
-        var maxHP = Int(((Double(baseHP) * starMult + Double(itemHP) + Double(armorForge)) * resonanceMult).rounded())
+        let row = Self.formationRow(forClass: hero.classID)
+        let melee = Self.isMelee(classID: hero.classID)
+        let kin = Self.combatKinematics(forClass: hero.classID)
+
+        var maxHP = Int(((Double(baseHP) * starMult + Double(itemHP) + Double(armorForge)) * resonanceMult * kin.hpMult).rounded())
         if forestTier == .prismatic { maxHP *= 2 }
 
         let attack = max(1, Int(((Double(baseDamage + weaponDiceBonus + itemDamage) * starMult + Double(weaponForge)) * resonanceMult).rounded()))
@@ -352,14 +422,22 @@ public struct AutoChessEngine: Codable, Equatable {
         let blessingShieldBonus = blessings.contains(.silverShield) ? 0.15 : 0.0
         let startShield = Int((Double(maxHP) * (shieldPercent + blessingShieldBonus)).rounded())
 
-        let shieldBreakPower = max(2, attack / 2 + accessoryForge + effectiveStar * 2)
+        let baseBreak = max(2, attack / 2 + accessoryForge + effectiveStar * 2)
+        let shieldBreakPower = melee ? max(2, Int((Double(baseBreak) * 1.20).rounded())) : baseBreak
 
         return AutoChessHeroCombatStats(
             maxHP: max(10, maxHP),
             attack: attack,
             shieldBreakPower: shieldBreakPower,
             startShield: startShield,
-            activeSetIDs: activeSets.map(\.set.id)
+            activeSetIDs: activeSets.map(\.set.id),
+            row: row,
+            isMelee: melee,
+            moveSpeed: kin.moveSpeed,
+            attackRange: kin.attackRange,
+            armorMitigation: kin.armorMitigation,
+            engagedAttackMultiplier: kin.engagedAttackMult,
+            roleSpeedBonus: kin.roleSpeedBonus
         )
     }
 
@@ -370,6 +448,9 @@ public struct AutoChessEngine: Codable, Equatable {
         let monster = try? catalog.monster(minion.species)
         let rawHP = max(8, monster?.attributes.maximumHealth ?? (8 + minion.tier * 6))
         let rawAtk = max(2, ((monster?.attack.dice.sides ?? 6) + 1) / 2 + (monster?.attributes.damage ?? minion.tier))
+        let row = Self.formationRow(forMinion: minion.species)
+        let melee = Self.isMelee(minionSpecies: minion.species)
+        let kin = Self.combatKinematics(forMinion: minion.species)
 
         let starMult: Double
         switch minion.star {
@@ -379,12 +460,21 @@ public struct AutoChessEngine: Codable, Equatable {
         }
         let enhanceMult = 1.0 + Double(minion.enhanceLevel) * 0.18
 
-        let maxHP = max(8, Int((Double(rawHP) * starMult * enhanceMult).rounded()))
+        let maxHP = max(8, Int((Double(rawHP) * starMult * enhanceMult * kin.hpMult).rounded()))
         let attack = max(2, Int((Double(rawAtk) * starMult * enhanceMult).rounded()))
+        let baseBreak = max(1, attack / 2)
+        let shieldBreakPower = melee ? max(2, Int((Double(baseBreak) * 1.20).rounded())) : baseBreak
         return AutoChessMinionCombatStats(
             maxHP: maxHP,
             attack: attack,
-            shieldBreakPower: max(1, attack / 2)
+            shieldBreakPower: shieldBreakPower,
+            row: row,
+            isMelee: melee,
+            moveSpeed: kin.moveSpeed,
+            attackRange: kin.attackRange,
+            armorMitigation: kin.armorMitigation,
+            engagedAttackMultiplier: kin.engagedAttackMult,
+            roleSpeedBonus: kin.roleSpeedBonus
         )
     }
 
@@ -1044,6 +1134,9 @@ public struct AutoChessEngine: Codable, Equatable {
             }
             var heroVitals: [String: AutoChessHeroBattleVital] = [:]
             var minionHP: [UUID: Int] = [:]
+            var minionMaxHP: [UUID: Int] = [:]
+            var unitPositions: [String: AutoChessUnitCombatState] = [:]
+            let initialEnemyFrontX: Double = resolvedKind == .teamShowdown ? 0.84 : 0.90
             var totalPower = 0
 
             for team in teamsInLane {
@@ -1069,10 +1162,41 @@ public struct AutoChessEngine: Codable, Equatable {
                     alive: true,
                     rageMark: hero.rageMark
                 )
+                let hDeploy = stats.row.deployDepth
+                let hInRange = !stats.isMelee && (initialEnemyFrontX - hDeploy) <= stats.attackRange
+                unitPositions[hero.id] = AutoChessUnitCombatState(
+                    unitID: hero.id,
+                    ownerID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    isHero: true,
+                    row: stats.row,
+                    isMelee: stats.isMelee,
+                    depthX: hDeploy,
+                    moveSpeed: stats.moveSpeed,
+                    attackRange: stats.attackRange,
+                    engaged: hInRange,
+                    motion: hInRange ? .holding : .advancing
+                )
                 totalPower += stats.attack + stats.maxHP / 5
                 for m in visibleMinions(for: hero) {
                     let mStats = minionCombatStats(for: m, catalog: catalog)
                     minionHP[m.id] = mStats.maxHP
+                    minionMaxHP[m.id] = mStats.maxHP
+                    let mDeploy = mStats.row.deployDepth
+                    let mInRange = !mStats.isMelee && (initialEnemyFrontX - mDeploy) <= mStats.attackRange
+                    unitPositions[m.id.uuidString] = AutoChessUnitCombatState(
+                        unitID: m.id.uuidString,
+                        ownerID: hero.id,
+                        teamIndex: hero.teamIndex,
+                        isHero: false,
+                        row: mStats.row,
+                        isMelee: mStats.isMelee,
+                        depthX: mDeploy,
+                        moveSpeed: mStats.moveSpeed,
+                        attackRange: mStats.attackRange,
+                        engaged: mInRange,
+                        motion: mInRange ? .holding : .advancing
+                    )
                     totalPower += mStats.attack + mStats.maxHP / 6
                 }
             }
@@ -1097,7 +1221,11 @@ public struct AutoChessEngine: Codable, Equatable {
                 bossMaxHP: bossMaxHP,
                 shieldThresholds: shieldThresholds,
                 heroVitals: heroVitals,
-                minionHP: minionHP
+                minionHP: minionHP,
+                enemyFrontX: initialEnemyFrontX,
+                frontlineHolding: false,
+                unitPositions: unitPositions,
+                minionMaxHP: minionMaxHP
             ))
         }
 
@@ -1135,100 +1263,155 @@ public struct AutoChessEngine: Codable, Equatable {
             battle.timeRemaining = max(0, battle.timeRemaining - dt)
         }
 
-        var waiting: [Int] = []
+        var waitingSet = Set<Int>()
         var newlyCompleted: [Int] = []
         var interTeamBanner: String? = nil
         var interferenceFromLane: Int? = nil
         var interferenceToLane: Int? = nil
+        var chargeEvents: [AutoChessChargeImpact] = []
+        var defeatedMinionIDs: [UUID] = []
+        var enemyAttackLaneSet = Set<Int>()
+
+        // Sub-step in <= 0.20s slices so melee travel, charge arrival, and enemy advance remain consistent across dt values.
+        let sliceCount = max(1, Int(ceil(dt / 0.20)))
+        let subDt = dt / Double(sliceCount)
 
         for idx in battle.lanes.indices {
             var lane = battle.lanes[idx]
             if lane.completed || lane.failed { continue }
-            if lane.moraleBoostRemaining > 0 {
-                lane.moraleBoostRemaining = max(0, lane.moraleBoostRemaining - dt)
-            }
+            ensureUnitPositions(in: &lane, catalog: catalog)
 
-            let lanePowerByTeam = computeLaneDPSByTeam(lane: lane, catalog: catalog)
-            let moraleMult = lane.moraleBoostRemaining > 0 ? 1.30 : 1.0
-            let totalDPS = max(1.0, lanePowerByTeam.values.reduce(0, +) * moraleMult)
-
-            if lane.mobHP > 0 {
-                let rawDamage = Int((totalDPS * dt).rounded(.up))
-                let dealt = min(lane.mobHP, max(1, rawDamage))
-                lane.mobHP -= dealt
-                distributeDamage(dealt, by: lanePowerByTeam, into: &lane.damageByTeam)
-                if lane.mobHP <= 0 {
-                    if lane.waveIndex < lane.totalWaves {
-                        lane.waveIndex += 1
-                        lane.mobHP = lane.mobMaxHP
-                    } else {
-                        lane.mobHP = 0
-                        lane.clearedMobs = true
-                        // First team to clear mobs in team mode triggers Morale Surge + Cross-Team Interference!
-                        if battle.lanes.count >= 2 && battle.firstMobClearTeam == nil,
-                           let leadTeam = lane.teamIndices.first {
-                            battle.firstMobClearTeam = leadTeam
-                            lane.moraleBoostRemaining = max(lane.moraleBoostRemaining, 10.0)
-                            let tName = Self.teamLabel(leadTeam)
-                            let msg = "⚡ \(tName)率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！"
-                            battle.interTeamEvents.append(msg)
-                            interTeamBanner = msg
-                            interferenceFromLane = lane.laneIndex
-                            // Award +1 lead point to the leading team's heroes
-                            for hero in state.heroes where hero.teamIndex == leadTeam {
-                                _ = grantScore(to: hero.id, amount: 1)
-                            }
-                            // Reinforce trailing lanes' Boss by +8% HP
-                            for rIdx in battle.lanes.indices where rIdx != idx && !battle.lanes[rIdx].completed {
-                                let bonusHP = max(12, (battle.lanes[rIdx].bossMaxHP * 8) / 100)
-                                battle.lanes[rIdx].bossHP = min(battle.lanes[rIdx].bossMaxHP, battle.lanes[rIdx].bossHP + bonusHP)
-                                if interferenceToLane == nil { interferenceToLane = battle.lanes[rIdx].laneIndex }
-                            }
-                        }
-                    }
+            for _ in 0..<sliceCount {
+                if lane.completed || lane.failed { break }
+                if lane.moraleBoostRemaining > 0 {
+                    lane.moraleBoostRemaining = max(0, lane.moraleBoostRemaining - subDt)
                 }
-            } else if lane.shieldActive {
-                // Shield lock: auto-attacks only scratch the outer shield down to 25% floor, NEVER bypass the quiz.
-                let scratch = max(0, Int((totalDPS * 0.10 * dt).rounded()))
-                let floorHP = max(1, lane.shieldMaxHP / 4)
-                lane.shieldHP = max(floorHP, lane.shieldHP - scratch)
-                waiting.append(lane.laneIndex)
-            } else {
-                let rawDamage = max(1, Int((totalDPS * dt).rounded(.up)))
-                if lane.triggeredShields < lane.shieldThresholds.count {
-                    let threshold = lane.shieldThresholds[lane.triggeredShields]
-                    let lockHP = max(1, Int((Double(lane.bossMaxHP) * threshold).rounded()))
-                    if lane.bossHP - rawDamage <= lockHP {
-                        let actual = max(0, lane.bossHP - lockHP)
-                        lane.bossHP = lockHP
-                        distributeDamage(actual, by: lanePowerByTeam, into: &lane.damageByTeam)
-                        lane.triggeredShields += 1
-                        lane.shieldActive = true
-                        lane.shieldMaxHP = max(30, lane.bossMaxHP / 4)
-                        lane.shieldHP = lane.shieldMaxHP
-                        waiting.append(lane.laneIndex)
-                    } else {
-                        lane.bossHP -= rawDamage
-                        distributeDamage(rawDamage, by: lanePowerByTeam, into: &lane.damageByTeam)
-                    }
-                } else {
-                    let actual = min(lane.bossHP, rawDamage)
-                    lane.bossHP -= actual
-                    distributeDamage(actual, by: lanePowerByTeam, into: &lane.damageByTeam)
-                    if lane.bossHP <= 0 {
-                        lane.bossHP = 0
-                        lane.completed = true
-                        newlyCompleted.append(lane.laneIndex)
-                        if battle.firstFinishTeam == nil, let winTeam = lane.teamIndices.first {
-                            battle.firstFinishTeam = winTeam
+
+                // 1. Advance enemy line when no alive melee blocker pins them in contact.
+                advanceEnemyFrontline(in: &lane, battleKind: battle.kind, dt: subDt)
+
+                // 2. Move units toward attack range; melee units deal 0 DPS in transit and unleash Charge Strikes on contact!
+                let stepCombat = stepLaneUnitsAndDPS(lane: &lane, dt: subDt, catalog: catalog)
+                let lanePowerByTeam = stepCombat.dpsByTeam
+                let moraleMult = lane.moraleBoostRemaining > 0 ? 1.30 : 1.0
+                let totalDPS = lanePowerByTeam.values.reduce(0, +) * moraleMult
+                let chargeTotal = stepCombat.chargeDamageByTeam.values.reduce(0, +)
+                if !lane.shieldActive && !stepCombat.charges.isEmpty {
+                    chargeEvents.append(contentsOf: stepCombat.charges)
+                }
+
+                if lane.mobHP > 0 {
+                    lane.pendingLaneDamage += totalDPS * subDt
+                    let continuousDmg = Int(lane.pendingLaneDamage.rounded(.down))
+                    if continuousDmg > 0 { lane.pendingLaneDamage -= Double(continuousDmg) }
+                    let combined = continuousDmg + chargeTotal
+                    if combined > 0 {
+                        let dealt = min(lane.mobHP, combined)
+                        lane.mobHP -= dealt
+                        var weights = lanePowerByTeam
+                        for (t, cDmg) in stepCombat.chargeDamageByTeam {
+                            weights[t, default: 0] += Double(cDmg)
                         }
-                        markLaneCleared(&lane, battleKind: battle.kind)
+                        distributeDamage(dealt, by: weights, into: &lane.damageByTeam)
+                    }
+                    if lane.mobHP <= 0 {
+                        lane.pendingLaneDamage = 0
+                        if lane.waveIndex < lane.totalWaves {
+                            lane.waveIndex += 1
+                            lane.mobHP = lane.mobMaxHP
+                            resetMeleeForNewContact(in: &lane, newEnemyFrontX: 0.92, clampMeleeMaxX: 0.56)
+                        } else {
+                            lane.mobHP = 0
+                            lane.clearedMobs = true
+                            resetMeleeForNewContact(in: &lane, newEnemyFrontX: 0.86, clampMeleeMaxX: 0.44)
+                            // First team to clear mobs in team mode triggers Morale Surge + Cross-Team Interference!
+                            if battle.lanes.count >= 2 && battle.firstMobClearTeam == nil,
+                               let leadTeam = lane.teamIndices.first {
+                                battle.firstMobClearTeam = leadTeam
+                                lane.moraleBoostRemaining = max(lane.moraleBoostRemaining, 10.0)
+                                let tName = Self.teamLabel(leadTeam)
+                                let msg = "⚡ \(tName)率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！"
+                                battle.interTeamEvents.append(msg)
+                                interTeamBanner = msg
+                                interferenceFromLane = lane.laneIndex
+                                for hero in state.heroes where hero.teamIndex == leadTeam {
+                                    _ = grantScore(to: hero.id, amount: 1)
+                                }
+                                for rIdx in battle.lanes.indices where rIdx != idx && !battle.lanes[rIdx].completed {
+                                    let bonusHP = max(12, (battle.lanes[rIdx].bossMaxHP * 8) / 100)
+                                    battle.lanes[rIdx].bossHP = min(battle.lanes[rIdx].bossMaxHP, battle.lanes[rIdx].bossHP + bonusHP)
+                                    if interferenceToLane == nil { interferenceToLane = battle.lanes[rIdx].laneIndex }
+                                }
+                            }
+                        }
+                    } else {
+                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: false, catalog: catalog)
+                        if hit.didDamage { enemyAttackLaneSet.insert(lane.laneIndex) }
+                        defeatedMinionIDs.append(contentsOf: hit.defeatedMinions)
+                    }
+                } else if lane.shieldActive {
+                    // Shield lock: engaged auto-attacks only scratch the outer shield down to 25% floor, NEVER bypass the quiz.
+                    if totalDPS > 0 {
+                        let scratch = max(0, Int((totalDPS * 0.10 * subDt).rounded()))
+                        let floorHP = max(1, lane.shieldMaxHP / 4)
+                        lane.shieldHP = max(floorHP, lane.shieldHP - scratch)
+                    }
+                    waitingSet.insert(lane.laneIndex)
+                } else {
+                    lane.pendingLaneDamage += totalDPS * subDt
+                    let continuousDmg = Int(lane.pendingLaneDamage.rounded(.down))
+                    if continuousDmg > 0 { lane.pendingLaneDamage -= Double(continuousDmg) }
+                    let rawDamage = continuousDmg + chargeTotal
+                    if rawDamage > 0 {
+                        var weights = lanePowerByTeam
+                        for (t, cDmg) in stepCombat.chargeDamageByTeam {
+                            weights[t, default: 0] += Double(cDmg)
+                        }
+                        if lane.triggeredShields < lane.shieldThresholds.count {
+                            let threshold = lane.shieldThresholds[lane.triggeredShields]
+                            let lockHP = max(1, Int((Double(lane.bossMaxHP) * threshold).rounded()))
+                            if lane.bossHP - rawDamage <= lockHP {
+                                let actual = max(0, lane.bossHP - lockHP)
+                                lane.bossHP = lockHP
+                                distributeDamage(actual, by: weights, into: &lane.damageByTeam)
+                                lane.triggeredShields += 1
+                                lane.shieldActive = true
+                                lane.shieldMaxHP = max(30, lane.bossMaxHP / 4)
+                                lane.shieldHP = lane.shieldMaxHP
+                                lane.pendingLaneDamage = 0
+                                waitingSet.insert(lane.laneIndex)
+                            } else {
+                                lane.bossHP -= rawDamage
+                                distributeDamage(rawDamage, by: weights, into: &lane.damageByTeam)
+                            }
+                        } else {
+                            let actual = min(lane.bossHP, rawDamage)
+                            lane.bossHP -= actual
+                            distributeDamage(actual, by: weights, into: &lane.damageByTeam)
+                            if lane.bossHP <= 0 {
+                                lane.bossHP = 0
+                                lane.completed = true
+                                newlyCompleted.append(lane.laneIndex)
+                                if battle.firstFinishTeam == nil, let winTeam = lane.teamIndices.first {
+                                    battle.firstFinishTeam = winTeam
+                                }
+                                markLaneCleared(&lane, battleKind: battle.kind)
+                            }
+                        }
+                    }
+                    if !lane.completed && !lane.shieldActive {
+                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: true, catalog: catalog)
+                        if hit.didDamage { enemyAttackLaneSet.insert(lane.laneIndex) }
+                        defeatedMinionIDs.append(contentsOf: hit.defeatedMinions)
                     }
                 }
             }
 
             battle.lanes[idx] = lane
         }
+
+        let waiting = waitingSet.sorted()
+        let enemyAttackLanes = enemyAttackLaneSet.sorted()
 
         if battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
             finalizeBattle(&battle, timedOut: false)
@@ -1244,7 +1427,10 @@ public struct AutoChessEngine: Codable, Equatable {
             battleFinished: battle.finished,
             interTeamBanner: interTeamBanner,
             interferenceFromLane: interferenceFromLane,
-            interferenceToLane: interferenceToLane
+            interferenceToLane: interferenceToLane,
+            chargeEvents: chargeEvents,
+            defeatedMinionIDs: defeatedMinionIDs,
+            enemyAttackLanes: enemyAttackLanes
         )
     }
 
@@ -1279,6 +1465,13 @@ public struct AutoChessEngine: Codable, Equatable {
                     vital.alive = true
                     vital.rageMark = false
                     lane.heroVitals[entry.studentID] = vital
+                    if var pos = lane.unitPositions[entry.studentID] {
+                        pos.depthX = pos.row.deployDepth
+                        pos.engaged = !pos.isMelee && (lane.enemyFrontX - pos.depthX) <= pos.attackRange
+                        pos.traveledSinceContact = 0
+                        pos.motion = pos.engaged ? .holding : .advancing
+                        lane.unitPositions[entry.studentID] = pos
+                    }
                     if let hIdx = state.heroes.firstIndex(where: { $0.id == entry.studentID }) {
                         state.heroes[hIdx].rageMark = false
                     }
@@ -1341,6 +1534,20 @@ public struct AutoChessEngine: Codable, Equatable {
             lane.bossHP = max(0, lane.bossHP - bossDamage)
             distributeDamage(bossDamage, by: damageShareWeights, into: &lane.damageByTeam)
 
+            // Rally fallen frontline minions back at 60% HP on shield shatter so they charge back into the fray.
+            for (minionID, currentHP) in lane.minionHP where currentHP <= 0 {
+                let maxMHP = max(8, lane.minionMaxHP[minionID] ?? 12)
+                lane.minionHP[minionID] = max(1, (maxMHP * 60) / 100)
+                let key = minionID.uuidString
+                if var pos = lane.unitPositions[key] {
+                    pos.depthX = pos.row.deployDepth
+                    pos.engaged = !pos.isMelee && (lane.enemyFrontX - pos.depthX) <= pos.attackRange
+                    pos.traveledSinceContact = 0
+                    pos.motion = pos.engaged ? .holding : .advancing
+                    lane.unitPositions[key] = pos
+                }
+            }
+
             // Cap highlight bonus per lane to prevent farm exploits.
             if lane.highlightScoreAwarded < 4, let firstWinner = correctAnswers.first?.studentID {
                 _ = grantScore(to: firstWinner, amount: 2)
@@ -1399,15 +1606,32 @@ public struct AutoChessEngine: Codable, Equatable {
             let heal = max(10, (lane.bossMaxHP * 8) / 100)
             lane.bossHP = min(lane.bossMaxHP, lane.bossHP + heal)
 
-            if let targetHero = lane.heroVitals.keys.sorted().first(where: { lane.heroVitals[$0]?.alive == true }) {
+            // Prioritize frontmost alive row (front -> mid -> back, then alphabetical ID) to absorb shield rebound!
+            let rowLookup = Dictionary(uniqueKeysWithValues: state.heroes.map { ($0.id, Self.formationRow(forClass: $0.classID)) })
+            let targetHero = lane.heroVitals.keys
+                .filter { lane.heroVitals[$0]?.alive == true }
+                .min { lhs, rhs in
+                    let lr = (rowLookup[lhs] ?? .back).frontPriority
+                    let rr = (rowLookup[rhs] ?? .back).frontPriority
+                    if lr != rr { return lr < rr }
+                    return lhs < rhs
+                }
+            if let targetHero {
                 lane.heroVitals[targetHero]?.hp = 0
                 lane.heroVitals[targetHero]?.alive = false
                 lane.heroVitals[targetHero]?.rageMark = true
+                if var pos = lane.unitPositions[targetHero] {
+                    pos.engaged = false
+                    pos.motion = .defeated
+                    lane.unitPositions[targetHero] = pos
+                }
                 if let hIdx = state.heroes.firstIndex(where: { $0.id == targetHero }) {
                     state.heroes[hIdx].rageMark = true
                 }
                 stunned.append(targetHero)
             }
+            // Shockwave knocks remaining engaged melee back slightly so they must surge in again after recovery.
+            resetMeleeForNewContact(in: &lane, newEnemyFrontX: max(lane.enemyFrontX, 0.84), clampMeleeMaxX: 0.46)
 
             battle.lanes[laneIdx] = lane
             state.activeBattle = battle
@@ -1439,41 +1663,394 @@ public struct AutoChessEngine: Codable, Equatable {
         return lane.damageByTeam.mapValues { Double($0) / Double(total) }
     }
 
-    private func computeLaneDPSByTeam(lane: AutoChessLaneBattle, catalog: GameCatalog) -> [Int: Double] {
-        var dps: [Int: Double] = [:]
+    private struct LaneStepCombatOutput {
+        var dpsByTeam: [Int: Double] = [:]
+        var chargeDamageByTeam: [Int: Int] = [:]
+        var charges: [AutoChessChargeImpact] = []
+    }
+
+    private func ensureUnitPositions(in lane: inout AutoChessLaneBattle, catalog: GameCatalog) {
+        for hero in state.heroes where lane.heroVitals[hero.id] != nil {
+            let alive = lane.heroVitals[hero.id]?.alive ?? false
+            if lane.unitPositions[hero.id] == nil {
+                let stats = heroCombatStats(for: hero, catalog: catalog)
+                let deploy = stats.row.deployDepth
+                let inRange = alive && !stats.isMelee && (lane.enemyFrontX - deploy) <= stats.attackRange
+                lane.unitPositions[hero.id] = AutoChessUnitCombatState(
+                    unitID: hero.id,
+                    ownerID: hero.id,
+                    teamIndex: hero.teamIndex,
+                    isHero: true,
+                    row: stats.row,
+                    isMelee: stats.isMelee,
+                    depthX: deploy,
+                    moveSpeed: stats.moveSpeed,
+                    attackRange: stats.attackRange,
+                    engaged: inRange,
+                    motion: !alive ? .defeated : (inRange ? .holding : .advancing)
+                )
+            }
+            for minion in visibleMinions(for: hero) where lane.minionHP[minion.id] != nil {
+                let key = minion.id.uuidString
+                let mStats = minionCombatStats(for: minion, catalog: catalog)
+                if lane.minionMaxHP[minion.id] == nil {
+                    lane.minionMaxHP[minion.id] = max(lane.minionHP[minion.id] ?? mStats.maxHP, mStats.maxHP)
+                }
+                if lane.unitPositions[key] == nil {
+                    let mAlive = alive && (lane.minionHP[minion.id] ?? 0) > 0
+                    let deploy = mStats.row.deployDepth
+                    let inRange = mAlive && !mStats.isMelee && (lane.enemyFrontX - deploy) <= mStats.attackRange
+                    lane.unitPositions[key] = AutoChessUnitCombatState(
+                        unitID: key,
+                        ownerID: hero.id,
+                        teamIndex: hero.teamIndex,
+                        isHero: false,
+                        row: mStats.row,
+                        isMelee: mStats.isMelee,
+                        depthX: deploy,
+                        moveSpeed: mStats.moveSpeed,
+                        attackRange: mStats.attackRange,
+                        engaged: inRange,
+                        motion: !mAlive ? .defeated : (inRange ? .holding : .advancing)
+                    )
+                }
+            }
+        }
+    }
+
+    private func isUnitAlive(_ pos: AutoChessUnitCombatState, in lane: AutoChessLaneBattle) -> Bool {
+        guard lane.heroVitals[pos.ownerID]?.alive == true else { return false }
+        if pos.isHero { return true }
+        guard let uuid = UUID(uuidString: pos.unitID) else { return false }
+        return (lane.minionHP[uuid] ?? 0) > 0
+    }
+
+    private func advanceEnemyFrontline(in lane: inout AutoChessLaneBattle, battleKind: AutoChessBattleKind, dt: Double) {
+        let alivePositions = lane.unitPositions.values.filter { isUnitAlive($0, in: lane) }
+        guard !alivePositions.isEmpty else {
+            lane.frontlineHolding = false
+            return
+        }
+        let blockingMelees = alivePositions.filter {
+            $0.isMelee && (lane.enemyFrontX - $0.depthX) <= ($0.attackRange + 0.015)
+        }
+        if let frontBlockerX = blockingMelees.map(\.depthX).max() {
+            lane.frontlineHolding = true
+            lane.enemyFrontX = max(frontBlockerX + 0.105, lane.enemyFrontX)
+            return
+        }
+        lane.frontlineHolding = false
+        guard !lane.shieldActive, battleKind != .teamShowdown else { return }
+
+        let nearestFriendlyX = alivePositions.map(\.depthX).max() ?? 0.10
+        let hasAnyAliveMelee = alivePositions.contains(where: \.isMelee)
+        if lane.mobHP > 0 {
+            let marchSpeed = hasAnyAliveMelee ? 0.13 : 0.19
+            let stopX = max(0.16, nearestFriendlyX + 0.10)
+            if lane.enemyFrontX > stopX {
+                lane.enemyFrontX = max(stopX, lane.enemyFrontX - marchSpeed * dt)
+            }
+        } else {
+            let bossSpeed = hasAnyAliveMelee ? 0.06 : 0.13
+            let stopX = max(0.24, nearestFriendlyX + 0.12)
+            if lane.enemyFrontX > stopX {
+                lane.enemyFrontX = max(stopX, lane.enemyFrontX - bossSpeed * dt)
+            }
+        }
+    }
+
+    private func resetMeleeForNewContact(in lane: inout AutoChessLaneBattle, newEnemyFrontX: Double, clampMeleeMaxX: Double) {
+        lane.enemyFrontX = min(0.95, max(0.24, newEnemyFrontX))
+        lane.frontlineHolding = false
+        for (key, var pos) in lane.unitPositions {
+            guard isUnitAlive(pos, in: lane) else {
+                pos.engaged = false
+                pos.motion = .defeated
+                lane.unitPositions[key] = pos
+                continue
+            }
+            if pos.isMelee {
+                pos.depthX = min(pos.depthX, max(pos.row.deployDepth, clampMeleeMaxX))
+                pos.engaged = false
+                pos.traveledSinceContact = 0
+                pos.motion = .advancing
+            } else {
+                let inRange = (lane.enemyFrontX - pos.depthX) <= pos.attackRange
+                pos.engaged = inRange
+                pos.motion = inRange ? .holding : .advancing
+            }
+            lane.unitPositions[key] = pos
+        }
+    }
+
+    private func stepLaneUnitsAndDPS(lane: inout AutoChessLaneBattle, dt: Double, catalog: GameCatalog) -> LaneStepCombatOutput {
+        var out = LaneStepCombatOutput()
+        let chargeMinRunUp = 0.14
+        let exposedDangerGap = 0.30
+        let protectedVolleyMult = 1.12
+        let exposedPenaltyMult = 0.75
+        let isBossTarget = lane.mobHP <= 0
+
         for hero in state.heroes {
-            guard let vital = lane.heroVitals[hero.id], vital.alive else { continue }
+            guard let vital = lane.heroVitals[hero.id] else { continue }
+            if !vital.alive {
+                if var pos = lane.unitPositions[hero.id] {
+                    pos.engaged = false
+                    pos.motion = .defeated
+                    lane.unitPositions[hero.id] = pos
+                }
+                for minion in visibleMinions(for: hero) {
+                    let key = minion.id.uuidString
+                    if var mPos = lane.unitPositions[key] {
+                        mPos.engaged = false
+                        mPos.motion = .defeated
+                        lane.unitPositions[key] = mPos
+                    }
+                }
+                continue
+            }
+
             let syn = activeSynergies(forTeam: hero.teamIndex)
             let stats = heroCombatStats(for: hero, synergies: syn, catalog: catalog)
             let beastTier = syn.first { $0.faction == .beast }?.tier ?? .none
             let flameTier = syn.first { $0.faction == .flame }?.tier ?? .none
             let blessings = state.teamBlessings[hero.teamIndex, default: []]
 
-            var speedMult = 1.0
+            var beastSpeed = 0.0
             switch beastTier {
-            case .bronze: speedMult += 0.18
-            case .silver: speedMult += 0.35
-            case .gold: speedMult += 0.60
-            case .prismatic: speedMult += 0.85
+            case .bronze: beastSpeed = 0.18
+            case .silver: beastSpeed = 0.35
+            case .gold: beastSpeed = 0.60
+            case .prismatic: beastSpeed = 0.85
             case .none: break
             }
-            if blessings.contains(.silverAttackSpeed) { speedMult += 0.15 }
-            if hero.reachedPersonalGoal { speedMult += 0.15 }
+            var baseSpeedMult = 1.0 + beastSpeed
+            if blessings.contains(.silverAttackSpeed) { baseSpeedMult += 0.15 }
+            if hero.reachedPersonalGoal { baseSpeedMult += 0.15 }
 
-            var hitBonus = 1.0
-            if flameTier >= .silver { hitBonus += 0.20 }
-            if flameTier >= .gold { hitBonus += 0.25 }
-            if blessings.contains(.goldLightningChain) { hitBonus += 0.20 }
-            if blessings.contains(.goldCritSplash) { hitBonus += 0.20 }
+            let moveHaste = 1.0 + beastSpeed * 0.50 + (lane.moraleBoostRemaining > 0 ? 0.25 : 0.0)
+            let chargeMult = (beastTier >= .gold || lane.moraleBoostRemaining > 0) ? 2.10 : 1.65
 
-            var heroAndMinions = Double(stats.attack) * speedMult * hitBonus
-            for minion in visibleMinions(for: hero) where (lane.minionHP[minion.id] ?? 0) > 0 {
-                let mStats = minionCombatStats(for: minion, catalog: catalog)
-                heroAndMinions += Double(mStats.attack) * speedMult
+            var heroHitBonus = 1.0
+            if flameTier >= .silver { heroHitBonus += 0.20 }
+            if flameTier >= .gold { heroHitBonus += 0.25 }
+            if blessings.contains(.goldLightningChain) { heroHitBonus += 0.20 }
+            if blessings.contains(.goldCritSplash) { heroHitBonus += 0.20 }
+
+            func advanceAndEvaluate(
+                unitID: String,
+                baseAttack: Double,
+                engagedMult: Double,
+                roleSpeedBonus: Double,
+                hitBonus: Double
+            ) {
+                guard var pos = lane.unitPositions[unitID] else { return }
+                let gap = max(0, lane.enemyFrontX - pos.depthX)
+                if gap > pos.attackRange {
+                    let desiredStop = max(pos.depthX, lane.enemyFrontX - pos.attackRange * 0.90)
+                    let maxStep = pos.moveSpeed * moveHaste * dt
+                    let step = min(max(0, desiredStop - pos.depthX), maxStep)
+                    pos.depthX = min(0.95, pos.depthX + step)
+                    pos.traveledSinceContact += step
+                    let remainingGap = max(0, lane.enemyFrontX - pos.depthX)
+                    if remainingGap > pos.attackRange + 0.002 {
+                        // Still running into position: strictly 0 attack DPS while out of reach!
+                        pos.engaged = false
+                        pos.motion = .advancing
+                        lane.unitPositions[unitID] = pos
+                        return
+                    }
+                }
+
+                let effSpeed = baseSpeedMult + roleSpeedBonus
+                if pos.isMelee {
+                    let wasEngaged = pos.engaged
+                    if !wasEngaged && pos.traveledSinceContact >= chargeMinRunUp {
+                        let burst = max(4, Int((baseAttack * chargeMult * hitBonus).rounded()))
+                        out.chargeDamageByTeam[hero.teamIndex, default: 0] += burst
+                        out.charges.append(AutoChessChargeImpact(
+                            laneIndex: lane.laneIndex,
+                            unitID: unitID,
+                            ownerID: hero.id,
+                            damage: burst,
+                            isBoss: isBossTarget
+                        ))
+                        pos.chargeHitsLanded += 1
+                        if !isBossTarget && !lane.shieldActive {
+                            lane.enemyFrontX = min(0.93, lane.enemyFrontX + 0.025)
+                        }
+                    }
+                    // Hug enemy frontline cleanly when engaged.
+                    let contactX = max(pos.row.deployDepth, lane.enemyFrontX - pos.attackRange * 0.90)
+                    pos.depthX = min(0.92, max(pos.depthX, contactX))
+                    pos.engaged = true
+                    pos.traveledSinceContact = 0
+                    pos.motion = .engaged
+                    out.dpsByTeam[hero.teamIndex, default: 0] += baseAttack * engagedMult * effSpeed * hitBonus
+                } else {
+                    let currentGap = max(0, lane.enemyFrontX - pos.depthX)
+                    let exposed = !lane.frontlineHolding && currentGap <= exposedDangerGap
+                    if exposed && pos.depthX > 0.06 {
+                        pos.depthX = max(0.06, pos.depthX - pos.moveSpeed * 0.30 * dt)
+                    }
+                    pos.engaged = true
+                    pos.traveledSinceContact = 0
+                    pos.motion = exposed ? .exposed : .holding
+                    let formationMult = exposed ? exposedPenaltyMult : (lane.frontlineHolding ? protectedVolleyMult : 1.0)
+                    out.dpsByTeam[hero.teamIndex, default: 0] += baseAttack * effSpeed * hitBonus * formationMult
+                }
+                lane.unitPositions[unitID] = pos
             }
-            dps[hero.teamIndex, default: 0] += heroAndMinions
+
+            advanceAndEvaluate(
+                unitID: hero.id,
+                baseAttack: Double(stats.attack),
+                engagedMult: stats.engagedAttackMultiplier,
+                roleSpeedBonus: stats.roleSpeedBonus,
+                hitBonus: heroHitBonus
+            )
+
+            for minion in visibleMinions(for: hero) {
+                let key = minion.id.uuidString
+                guard (lane.minionHP[minion.id] ?? 0) > 0 else {
+                    if var mPos = lane.unitPositions[key] {
+                        mPos.engaged = false
+                        mPos.motion = .defeated
+                        lane.unitPositions[key] = mPos
+                    }
+                    continue
+                }
+                let mStats = minionCombatStats(for: minion, catalog: catalog)
+                advanceAndEvaluate(
+                    unitID: key,
+                    baseAttack: Double(mStats.attack),
+                    engagedMult: mStats.engagedAttackMultiplier,
+                    roleSpeedBonus: mStats.roleSpeedBonus,
+                    hitBonus: 1.0
+                )
+            }
         }
-        return dps
+
+        // Refresh frontlineHolding immediately once melee movement settles for this slice.
+        lane.frontlineHolding = lane.unitPositions.values.contains {
+            $0.isMelee && $0.engaged && isUnitAlive($0, in: lane)
+        }
+        return out
+    }
+
+    private func applyEnemyRetaliationAndRegen(
+        in lane: inout AutoChessLaneBattle,
+        dt: Double,
+        isBoss: Bool,
+        catalog: GameCatalog
+    ) -> (didDamage: Bool, defeatedMinions: [UUID]) {
+        var didDamage = false
+        var defeatedMinions: [UUID] = []
+
+        // Periodic Forest synergy regeneration every 3.0s for alive heroes & minions.
+        lane.forestRegenAccumulator += dt
+        if lane.forestRegenAccumulator >= 3.0 {
+            lane.forestRegenAccumulator -= 3.0
+            for hero in state.heroes where lane.heroVitals[hero.id]?.alive == true {
+                let syn = activeSynergies(forTeam: hero.teamIndex)
+                let forestTier = syn.first { $0.faction == .forest }?.tier ?? .none
+                let pct: Double
+                switch forestTier {
+                case .bronze: pct = 0.05
+                case .silver: pct = 0.10
+                case .gold: pct = 0.16
+                case .prismatic: pct = 0.24
+                case .none: pct = 0
+                }
+                guard pct > 0 else { continue }
+                if var vital = lane.heroVitals[hero.id] {
+                    vital.hp = min(vital.maxHP, vital.hp + max(1, Int((Double(vital.maxHP) * pct).rounded())))
+                    lane.heroVitals[hero.id] = vital
+                }
+                for m in visibleMinions(for: hero) where (lane.minionHP[m.id] ?? 0) > 0 {
+                    let cap = lane.minionMaxHP[m.id] ?? (lane.minionHP[m.id] ?? 1)
+                    let cur = lane.minionHP[m.id] ?? 0
+                    lane.minionHP[m.id] = min(cap, cur + max(1, Int((Double(cap) * pct).rounded())))
+                }
+            }
+        }
+
+        let aliveUnits = lane.unitPositions.values.filter { isUnitAlive($0, in: lane) }
+        guard !aliveUnits.isEmpty else { return (false, []) }
+        let nearestGap = aliveUnits.map { max(0, lane.enemyFrontX - $0.depthX) }.min() ?? 1.0
+        guard lane.frontlineHolding || nearestGap <= 0.30 else { return (false, []) }
+
+        let threatBase = Double(isBoss ? lane.bossMaxHP : lane.mobMaxHP)
+        let incomingDPS = max(1.6, threatBase * (isBoss ? 0.017 : 0.022))
+        lane.pendingRetaliationDamage += incomingDPS * dt
+        let rawHit = Int(lane.pendingRetaliationDamage.rounded(.down))
+        guard rawHit > 0 else { return (false, []) }
+        lane.pendingRetaliationDamage -= Double(rawHit)
+
+        // Strict aggro order: front -> mid -> back; within same row, melee before ranged and minions soak before heroes.
+        guard let target = aliveUnits.min(by: { lhs, rhs in
+            if lhs.row.frontPriority != rhs.row.frontPriority {
+                return lhs.row.frontPriority < rhs.row.frontPriority
+            }
+            if lhs.isMelee != rhs.isMelee {
+                return lhs.isMelee && !rhs.isMelee
+            }
+            if lhs.isHero != rhs.isHero {
+                return !lhs.isHero && rhs.isHero
+            }
+            if abs(lhs.depthX - rhs.depthX) > 0.01 {
+                return lhs.depthX > rhs.depthX
+            }
+            return lhs.unitID < rhs.unitID
+        }) else {
+            return (false, [])
+        }
+
+        if target.isHero {
+            guard var vital = lane.heroVitals[target.unitID],
+                  let hero = state.heroes.first(where: { $0.id == target.unitID }) else {
+                return (false, [])
+            }
+            let stats = heroCombatStats(for: hero, catalog: catalog)
+            let mitigation = target.motion == .exposed ? 0.0 : stats.armorMitigation
+            var remaining = max(1, Int((Double(rawHit) * (1.0 - mitigation)).rounded()))
+            if vital.shield > 0 {
+                let absorbed = min(vital.shield, remaining)
+                vital.shield -= absorbed
+                remaining -= absorbed
+                didDamage = true
+            }
+            if remaining > 0 {
+                // Keep a 15% survival floor during passive auto-attacks so classroom squads always reach the Boss quiz.
+                let floorHP = max(1, (vital.maxHP * 15) / 100)
+                let nextHP = max(floorHP, vital.hp - remaining)
+                if nextHP < vital.hp { didDamage = true }
+                vital.hp = nextHP
+            }
+            lane.heroVitals[target.unitID] = vital
+        } else if let minionUUID = UUID(uuidString: target.unitID),
+                  let owner = state.heroes.first(where: { $0.id == target.ownerID }),
+                  let minion = owner.minions.first(where: { $0.id == minionUUID }) {
+            let mStats = minionCombatStats(for: minion, catalog: catalog)
+            let mitigation = target.motion == .exposed ? 0.0 : mStats.armorMitigation
+            let dealt = max(1, Int((Double(rawHit) * (1.0 - mitigation)).rounded()))
+            let current = lane.minionHP[minionUUID] ?? 0
+            let next = max(0, current - dealt)
+            lane.minionHP[minionUUID] = next
+            didDamage = true
+            if next == 0 {
+                var pos = target
+                pos.engaged = false
+                pos.motion = .defeated
+                lane.unitPositions[target.unitID] = pos
+                defeatedMinions.append(minionUUID)
+                lane.frontlineHolding = lane.unitPositions.values.contains {
+                    $0.isMelee && $0.engaged && isUnitAlive($0, in: lane)
+                }
+            }
+        }
+
+        return (didDamage, defeatedMinions)
     }
 
     private func distributeDamage(_ total: Int, by weights: [Int: Double], into target: inout [Int: Int]) {

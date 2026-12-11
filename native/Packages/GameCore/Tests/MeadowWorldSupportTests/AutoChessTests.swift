@@ -557,4 +557,237 @@ final class AutoChessTests: XCTestCase {
         XCTAssertGreaterThan(finishedBattle.timeBonusPoints[0] ?? 0, 0)
         XCTAssertGreaterThan(engine.teamScore(for: 0), scoreBefore)
     }
+
+    // 13. Catalog-aligned melee classification & role-based combat stat profiles across all 14 classes and 22 monsters.
+    func testMeleeClassificationMatchesCatalogAndRoleStatsDifferentiateRows() throws {
+        let catalog = try makeCatalog()
+        for monster in catalog.monsters {
+            let expectedMelee = monster.attack.range == 0
+            XCTAssertEqual(
+                AutoChessEngine.isMelee(minionSpecies: monster.id),
+                expectedMelee,
+                "Monster \(monster.id) (range=\(monster.attack.range)) melee flag mismatch"
+            )
+            let row = AutoChessEngine.formationRow(forMinion: monster.id)
+            if row == .front {
+                XCTAssertTrue(expectedMelee, "Frontline minion \(monster.id) must be melee")
+            }
+            if row == .back {
+                XCTAssertFalse(expectedMelee, "Backline minion \(monster.id) must be ranged")
+            }
+        }
+        // Spellblade starts in mid row as a fast melee skirmisher; thornTreant & mushroomKing are frontline melee.
+        XCTAssertEqual(AutoChessEngine.formationRow(forClass: "spellblade"), .mid)
+        XCTAssertTrue(AutoChessEngine.isMelee(classID: "spellblade"))
+        XCTAssertEqual(AutoChessEngine.formationRow(forMinion: "thornTreant"), .front)
+        XCTAssertEqual(AutoChessEngine.formationRow(forMinion: "mushroomKing"), .front)
+
+        let engine = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 77),
+            students: [
+                AutoChessStudentSetup(id: "tank", name: "卫士", classID: "guardian"),
+                AutoChessStudentSetup(id: "blade", name: "魔剑", classID: "spellblade"),
+                AutoChessStudentSetup(id: "mage", name: "法师", classID: "archmage")
+            ],
+            catalog: catalog
+        )
+        let tankStats = engine.heroCombatStats(for: engine.state.heroes[0], catalog: catalog)
+        let bladeStats = engine.heroCombatStats(for: engine.state.heroes[1], catalog: catalog)
+        let mageStats = engine.heroCombatStats(for: engine.state.heroes[2], catalog: catalog)
+
+        XCTAssertLessThan(tankStats.attackRange, 0.15)
+        XCTAssertGreaterThan(mageStats.attackRange, 0.70)
+        XCTAssertGreaterThan(tankStats.armorMitigation, mageStats.armorMitigation)
+        XCTAssertGreaterThan(tankStats.engagedAttackMultiplier, 1.15)
+        XCTAssertGreaterThan(bladeStats.moveSpeed, tankStats.moveSpeed)
+        XCTAssertGreaterThan(tankStats.shieldBreakPower, mageStats.shieldBreakPower)
+    }
+
+    // 14. Melee attackers deal 0 damage while traveling out of range, visibly advance, trigger Charge Strike on contact, and re-advance on Boss entry.
+    func testMeleeMustAdvanceBeforeDealingDamageAndTriggersChargeStrike() throws {
+        let catalog = try makeCatalog()
+        var engine = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 19),
+            students: [AutoChessStudentSetup(id: "m1", name: "近战一", classID: "guardian")],
+            catalog: catalog
+        )
+        let initial = engine.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        let startHP = initial.lanes[0].mobHP
+        let startPos = try XCTUnwrap(initial.lanes[0].unitPositions["m1"])
+        XCTAssertEqual(startPos.motion, .advancing)
+        XCTAssertFalse(startPos.engaged)
+        XCTAssertEqual(startPos.depthX, AutoChessFormationRow.front.deployDepth, accuracy: 0.001)
+
+        // Small step: melee is still sprinting across the field and MUST deal zero phantom damage!
+        let earlyStep = engine.stepBattle(dt: 0.30, catalog: catalog)
+        let earlyLane = engine.state.activeBattle!.lanes[0]
+        let earlyPos = try XCTUnwrap(earlyLane.unitPositions["m1"])
+        XCTAssertEqual(earlyPos.motion, .advancing)
+        XCTAssertFalse(earlyPos.engaged)
+        XCTAssertGreaterThan(earlyPos.depthX, startPos.depthX)
+        XCTAssertEqual(earlyLane.mobHP, startHP, "Melee unit must not deal damage before closing into reach")
+        XCTAssertTrue(earlyStep.chargeEvents.isEmpty)
+
+        // Continue stepping until melee closes into contact and lands its opening Charge Strike!
+        var totalCharges = 0
+        for _ in 0..<25 {
+            let res = engine.stepBattle(dt: 0.20, catalog: catalog)
+            totalCharges += res.chargeEvents.count
+            if engine.state.activeBattle!.lanes[0].unitPositions["m1"]?.engaged == true { break }
+        }
+        let contactLane = engine.state.activeBattle!.lanes[0]
+        let contactPos = try XCTUnwrap(contactLane.unitPositions["m1"])
+        XCTAssertTrue(contactPos.engaged)
+        XCTAssertEqual(contactPos.motion, .engaged)
+        XCTAssertTrue(contactLane.frontlineHolding)
+        XCTAssertGreaterThanOrEqual(totalCharges, 1, "Closing melee run-up should trigger a first-hit Charge Strike")
+        XCTAssertLessThan(contactLane.mobHP, startHP)
+        XCTAssertLessThanOrEqual(contactLane.enemyFrontX - contactPos.depthX, contactPos.attackRange + 0.03)
+    }
+
+    // 15. Frontline pins enemy advance & shields backline (+12% vs exposed -25% penalty) and takes aggro/rebound first.
+    func testFrontlinePinsEnemiesProtectsBacklineAndAbsorbsAggroAndRebound() throws {
+        let catalog = try makeCatalog()
+        // Balanced squad: backline has alphabetically earlier ID ("a_mage") than frontline ("z_tank").
+        var balanced = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 31),
+            students: [
+                AutoChessStudentSetup(id: "a_mage", name: "后排法", classID: "archmage"),
+                AutoChessStudentSetup(id: "z_tank", name: "前排盾", classID: "guardian")
+            ],
+            catalog: catalog
+        )
+        balanced.grantMinion(to: "a_mage", species: "stoneGuardian", star: 2)
+        balanced.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        // Unscreened squad: pure backline with zero melee blockers.
+        var exposed = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 31),
+            students: [
+                AutoChessStudentSetup(id: "a_mage", name: "后排法", classID: "archmage"),
+                AutoChessStudentSetup(id: "b_ranger", name: "后排弓", classID: "ranger")
+            ],
+            catalog: catalog
+        )
+        exposed.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        // Even though a_mage owns stoneGuardian, the tank minion MUST deploy into the front row.
+        let tankMinionID = try XCTUnwrap(balanced.state.heroes[0].minions.first?.id)
+        let tankMinionStart = try XCTUnwrap(balanced.state.activeBattle?.lanes[0].unitPositions[tankMinionID.uuidString])
+        XCTAssertEqual(tankMinionStart.row, .front)
+        XCTAssertTrue(tankMinionStart.isMelee)
+
+        for _ in 0..<22 {
+            _ = balanced.stepBattle(dt: 0.25, catalog: catalog)
+            _ = exposed.stepBattle(dt: 0.25, catalog: catalog)
+        }
+        let balLane = balanced.state.activeBattle!.lanes[0]
+        let expLane = exposed.state.activeBattle!.lanes[0]
+
+        XCTAssertTrue(balLane.frontlineHolding)
+        XCTAssertEqual(balLane.unitPositions["a_mage"]?.motion, .holding)
+        XCTAssertEqual(balLane.heroVitals["a_mage"]?.hp, balLane.heroVitals["a_mage"]?.maxHP, "Protected backline should take zero hits while frontline holds")
+
+        XCTAssertFalse(expLane.frontlineHolding)
+        XCTAssertEqual(expLane.unitPositions["a_mage"]?.motion, .exposed)
+        XCTAssertLessThan(expLane.enemyFrontX, balLane.enemyFrontX, "Unblocked enemies should push much deeper toward an exposed backline")
+
+        // Force a Boss shield rebound on the balanced squad -> frontline z_tank absorbs knockdown before alphabetical a_mage!
+        var st = balanced.state
+        st.activeBattle?.lanes[0].mobHP = 0
+        st.activeBattle?.lanes[0].shieldActive = true
+        st.activeBattle?.lanes[0].shieldHP = 40
+        st.activeBattle?.lanes[0].shieldMaxHP = 40
+        balanced = AutoChessEngine(state: st)
+        let rebound = try balanced.resolveShieldQuiz(laneIndex: 0, answers: [("a_mage", false)], stars: 2, catalog: catalog)
+        XCTAssertTrue(rebound.rebound)
+        XCTAssertEqual(rebound.stunnedStudentIDs, ["z_tank"])
+
+        // Backward-compatible decoding of legacy lane JSON missing spatial combat keys.
+        let encoded = try JSONEncoder().encode(balLane)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for key in ["enemyFrontX", "frontlineHolding", "unitPositions", "minionMaxHP", "forestRegenAccumulator", "pendingLaneDamage", "pendingRetaliationDamage"] {
+            json.removeValue(forKey: key)
+        }
+        let stripped = try JSONSerialization.data(withJSONObject: json)
+        let decoded = try JSONDecoder().decode(AutoChessLaneBattle.self, from: stripped)
+        XCTAssertTrue(decoded.unitPositions.isEmpty)
+        XCTAssertFalse(decoded.frontlineHolding)
+    }
+
+    // 16. Protected backline out-damages exposed backline (+12% vs -25%), and Boss arrival forces melee to re-advance.
+    func testProtectedVsExposedDPSAndMeleeReAdvancesOnBossEntry() throws {
+        let catalog = try makeCatalog()
+        // Same hero ("archmage") at identical HP/gear, comparing damage dealt in 3s while holding vs exposed.
+        var prot = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 51),
+            students: [AutoChessStudentSetup(id: "m", name: "法师", classID: "archmage")],
+            catalog: catalog
+        )
+        var unprot = prot
+        prot.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        unprot.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+
+        // Pin prot's enemy line with frontlineHolding simulated via an engaged dummy guardian minion on team 1? Better: compare DPS with a real engaged tank on team 1 in same lane, or give prot a stationary team-1 blocker vs none:
+        var pState = prot.state
+        var uState = unprot.state
+        pState.activeBattle?.lanes[0].mobHP = 500
+        pState.activeBattle?.lanes[0].mobMaxHP = 500
+        uState.activeBattle?.lanes[0].mobHP = 500
+        uState.activeBattle?.lanes[0].mobMaxHP = 500
+        // Position enemy right next to archmage (gap = 0.16 <= 0.30).
+        pState.activeBattle?.lanes[0].enemyFrontX = 0.26
+        uState.activeBattle?.lanes[0].enemyFrontX = 0.26
+        // In `prot`, mark an engaged frontline ally holding the enemy at 0.26 (doesn't belong to state.heroes so archmage is sole DPS source).
+        pState.activeBattle?.lanes[0].heroVitals["dummy_tank"] = AutoChessHeroBattleVital(hp: 100, maxHP: 100, shield: 0, alive: true)
+        pState.activeBattle?.lanes[0].unitPositions["dummy_tank"] = AutoChessUnitCombatState(
+            unitID: "dummy_tank",
+            ownerID: "dummy_tank",
+            teamIndex: 1,
+            isHero: true,
+            row: .front,
+            isMelee: true,
+            depthX: 0.18,
+            moveSpeed: 0.24,
+            attackRange: 0.11,
+            engaged: true,
+            motion: .engaged
+        )
+        pState.activeBattle?.lanes[0].frontlineHolding = true
+        prot = AutoChessEngine(state: pState)
+        unprot = AutoChessEngine(state: uState)
+
+        for _ in 0..<15 {
+            _ = prot.stepBattle(dt: 0.20, catalog: catalog)
+            _ = unprot.stepBattle(dt: 0.20, catalog: catalog)
+        }
+        let protDamage = prot.state.activeBattle!.lanes[0].damageByTeam[0, default: 0]
+        let unprotDamage = unprot.state.activeBattle!.lanes[0].damageByTeam[0, default: 0]
+        XCTAssertEqual(prot.state.activeBattle?.lanes[0].unitPositions["m"]?.motion, .holding)
+        XCTAssertEqual(unprot.state.activeBattle?.lanes[0].unitPositions["m"]?.motion, .exposed)
+        XCTAssertGreaterThan(protDamage, unprotDamage, "Protected backline (+12%) must deal more DPS than exposed backline (-25%)")
+
+        // Verify clearing the final mob wave forces an engaged melee unit back into `.advancing` for the Boss.
+        var rush = try AutoChessEngine.newCampaign(
+            config: AutoChessConfig(seed: 52),
+            students: [AutoChessStudentSetup(id: "k", name: "骑士", classID: "dragonKnight")],
+            catalog: catalog
+        )
+        rush.beginBattle(stage: 1, kind: .standardWave, catalog: catalog)
+        var rState = rush.state
+        let finalWave = rState.activeBattle?.lanes[0].totalWaves ?? 2
+        rState.activeBattle?.lanes[0].waveIndex = finalWave
+        rState.activeBattle?.lanes[0].mobHP = 1
+        rState.activeBattle?.lanes[0].enemyFrontX = 0.72
+        rState.activeBattle?.lanes[0].unitPositions["k"]?.depthX = 0.64
+        rState.activeBattle?.lanes[0].unitPositions["k"]?.engaged = true
+        rState.activeBattle?.lanes[0].unitPositions["k"]?.motion = .engaged
+        rush = AutoChessEngine(state: rState)
+
+        _ = rush.stepBattle(dt: 0.20, catalog: catalog)
+        let bossLane = rush.state.activeBattle!.lanes[0]
+        XCTAssertTrue(bossLane.clearedMobs)
+        XCTAssertEqual(bossLane.unitPositions["k"]?.engaged, false)
+        XCTAssertEqual(bossLane.unitPositions["k"]?.motion, .advancing)
+    }
 }

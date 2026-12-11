@@ -40,6 +40,7 @@ struct AutoChessStageFX: Identifiable, Equatable {
     let anchor: CGPoint
     let pixelScale: CGFloat
     let direction: CGFloat
+    let ownerUnitID: String?
 
     init(
         id: UUID = UUID(),
@@ -47,7 +48,8 @@ struct AutoChessStageFX: Identifiable, Equatable {
         playedAt: Date = Date(),
         anchor: CGPoint,
         pixelScale: CGFloat = 2.0,
-        direction: CGFloat = 1
+        direction: CGFloat = 1,
+        ownerUnitID: String? = nil
     ) {
         self.id = id
         self.clipID = clipID
@@ -55,6 +57,7 @@ struct AutoChessStageFX: Identifiable, Equatable {
         self.anchor = anchor
         self.pixelScale = pixelScale
         self.direction = direction
+        self.ownerUnitID = ownerUnitID
     }
 }
 
@@ -250,9 +253,18 @@ final class AutoChessCoordinator: ObservableObject {
 
     // MARK: - Sprite & Mini-Game Bridge
 
+    private static func defaultDisplayWeapon(forClass classID: String) -> String {
+        if AutoChessEngine.isMelee(classID: classID) { return "trainingSword" }
+        switch classID {
+        case "ranger", "windstalker", "scout": return "huntingBow"
+        default: return "woodenStaff"
+        }
+    }
+
     func heroStudent(for hero: AutoChessHero, index: Int) -> MiniGameModel.Student {
+        let defaultWeapon = Self.defaultDisplayWeapon(forClass: hero.classID)
         if let cached = studentSpriteCache[hero.id] {
-            let currentWeapon = hero.equipped[.weapon] ?? "trainingSword"
+            let currentWeapon = hero.equipped[.weapon] ?? defaultWeapon
             let currentArmor = hero.equipped[.armor]
             let expectedArmor = hero.appearance?.armor(worn: currentArmor) ?? currentArmor
             if cached.look.weapon == currentWeapon && cached.look.armor == expectedArmor {
@@ -261,7 +273,7 @@ final class AutoChessCoordinator: ObservableObject {
         }
         let bodies = PixelHeroLook.presetBodies
         let look: PixelHeroLook
-        let weapon = hero.equipped[.weapon] ?? "trainingSword"
+        let weapon = hero.equipped[.weapon] ?? defaultWeapon
         let armor = hero.equipped[.armor]
         if let a = hero.appearance {
             look = PixelHeroLook(
@@ -279,8 +291,8 @@ final class AutoChessCoordinator: ObservableObject {
                 weapon: weapon
             )
         }
-        let row = AutoChessEngine.formationRow(forClass: hero.classID)
-        let style: MiniGameModel.Student.AttackStyle = row == .front ? .melee : (hero.classID == "ranger" || hero.classID == "windstalker" || hero.classID == "scout" ? .bow : .magic)
+        let isMelee = AutoChessEngine.isMelee(classID: hero.classID)
+        let style: MiniGameModel.Student.AttackStyle = isMelee ? .melee : (hero.classID == "ranger" || hero.classID == "windstalker" || hero.classID == "scout" ? .bow : .magic)
         let seat = (engine?.state.heroes.firstIndex(where: { $0.id == hero.id }) ?? index) + 1
         let built = MiniGameModel.Student(id: hero.id, name: hero.name, look: look, seat: seat, style: style)
         studentSpriteCache[hero.id] = built
@@ -586,6 +598,16 @@ final class AutoChessCoordinator: ObservableObject {
 
         let result = eng.stepBattle(dt: dt * battleSpeed, catalog: catalog)
         engine = eng
+
+        if !result.chargeEvents.isEmpty {
+            choreographer.triggerChargeImpacts(result.chargeEvents)
+        }
+        if !result.defeatedMinionIDs.isEmpty {
+            choreographer.triggerMinionDefeats(result.defeatedMinionIDs)
+        }
+        if !result.enemyAttackLanes.isEmpty {
+            choreographer.triggerEnemyRetaliation(lanes: result.enemyAttackLanes, engine: eng)
+        }
 
         if let banner = result.interTeamBanner, let fromLane = result.interferenceFromLane {
             choreographer.triggerCrossTeamInterference(

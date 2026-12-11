@@ -59,6 +59,7 @@ struct AutoChessMobActor: Identifiable, Equatable {
     var x: CGFloat
     var y: CGFloat
     var targetX: CGFloat
+    var depthJitter: Double
     var facing: CGFloat // -1 facing left (standard), +1 facing right (2-team right half mirror)
     var hp: Int
     var maxHP: Int
@@ -78,16 +79,27 @@ struct AutoChessUnitPose: Identifiable, Equatable {
     let isHero: Bool
     let species: String
     let classID: String
+    let row: AutoChessFormationRow
     let star: Int
     let power: Int
     var x: CGFloat
     var y: CGFloat
+    var homeY: CGFloat
+    var rowStaggerX: CGFloat
     var scale: CGFloat
     var facing: CGFloat // +1 right, -1 left
     var isMelee: Bool
+    var moveSpeedNorm: Double
+    var meleeSlotIndex: Int
+    var motion: AutoChessUnitMotionState = .holding
+    var isMoving: Bool = false
+    var movePhase: Double = 0
+    var lockedMobID: UUID? = nil
     var projectileClip: String
     var nextActAt: Date
     var lungeAt: Date?
+    var chargeFlashAt: Date?
+    var lastDustAt: Date = .distantPast
     var action: HD2DBattleHero.Action
     var actionAt: Date?
     var lastHurtAt: Date?
@@ -349,7 +361,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
             let syn = engine.activeSynergies(forTeam: lane.teamIndices.first ?? 0)
             if (syn.first { $0.faction == .bastion }?.tier ?? .none) >= .bronze {
                 for u in laneUnits where u.isHero {
-                    appendFX(clipID: "astral_dome_barrier", anchor: CGPoint(x: u.x, y: u.y), scale: 1.6 * u.scale, delay: 0.1, now: now)
+                    appendFX(clipID: "astral_dome_barrier", anchor: CGPoint(x: u.x, y: u.y), scale: 1.02 * u.scale, delay: 0.1, ownerUnitID: u.id, now: now)
                 }
             }
         }
@@ -429,34 +441,151 @@ final class AutoChessBattleChoreographer: ObservableObject {
         pruneExpired(now: now)
     }
 
+    // MARK: - Normalized Lane Coordinate Projection (Shared with Stage Row Cues)
+
+    static func laneSpan(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (rearX: CGFloat, enemyEdgeX: CGFloat, facing: CGFloat) {
+        if kind == .standardWave && laneCount == 2 {
+            // Left-Right Symmetric Mirror around midline x = 640
+            return laneIndex == 0 ? (72, 586, 1) : (1208, 694, -1)
+        }
+        if kind == .standardWave && laneCount >= 3 {
+            // 3 Side-by-Side Columns on one unified horizon
+            switch laneIndex {
+            case 0: return (46, 396, 1)
+            case 1: return (470, 820, 1)
+            default: return (894, 1244, 1)
+            }
+        }
+        return (115, 1045, 1)
+    }
+
+    static func projectDepth(_ depthX: Double, laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> CGFloat {
+        let span = laneSpan(laneIndex: laneIndex, laneCount: laneCount, kind: kind)
+        let clamped = CGFloat(min(0.98, max(0.02, depthX)))
+        return span.rearX + (span.enemyEdgeX - span.rearX) * clamped
+    }
+
+    func snapUnitsToEngineForAudit(engine: AutoChessEngine, now: Date = Date()) {
+        guard let battle = engine.state.activeBattle else { return }
+        for lane in battle.lanes {
+            let span = Self.laneSpan(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let bounds = laneYBounds(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let bossBase = bossAnchor(lane: lane, battle: battle, teamCount: engine.state.config.mode.teamCount)
+            if battle.kind != .teamShowdown {
+                let bossDepth = max(0.56, lane.enemyFrontX)
+                bossPositions[lane.laneIndex] = CGPoint(
+                    x: Self.projectDepth(bossDepth, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind),
+                    y: bossBase.y
+                )
+            }
+            let bPos = bossPositions[lane.laneIndex] ?? bossBase
+            for mIdx in mobs.indices where mobs[mIdx].laneIndex == lane.laneIndex && !mobs[mIdx].dead {
+                let target = clampMobX(
+                    Self.projectDepth(lane.enemyFrontX + mobs[mIdx].depthJitter, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind),
+                    laneIndex: lane.laneIndex,
+                    laneCount: battle.lanes.count,
+                    kind: battle.kind
+                )
+                mobs[mIdx].x = target
+                mobs[mIdx].targetX = target
+            }
+            let laneMelees = units.filter { $0.laneIndex == lane.laneIndex && $0.isMelee }
+            let meleeCount = max(1, laneMelees.count)
+            let isTwoTeam = battle.kind == .standardWave && battle.lanes.count == 2
+            let isThreeTeam = battle.kind == .standardWave && battle.lanes.count >= 3
+            let bossRadius: CGFloat = battle.kind == .finalBoss ? 112 : (isThreeTeam ? 54 : (isTwoTeam ? 72 : 90))
+
+            for idx in units.indices where units[idx].laneIndex == lane.laneIndex {
+                var u = units[idx]
+                if let engPos = lane.unitPositions[u.id] {
+                    u.motion = engPos.motion
+                    let projX = Self.projectDepth(engPos.depthX, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+                    if u.isMelee {
+                        if u.motion == .engaged && lane.mobHP <= 0 {
+                            let arcT: CGFloat = meleeCount <= 1 ? 0 : (CGFloat(u.meleeSlotIndex) / CGFloat(meleeCount - 1)) * 2 - 1
+                            let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeam ? 20 : 46)
+                            u.x = bPos.x - span.facing * (bossRadius - arcBack)
+                            u.y = min(bounds.maxY, max(bounds.minY, bPos.y - 54 + arcT * (battle.kind == .finalBoss ? 92 : 76)))
+                            u.action = .attack
+                            u.actionAt = now.addingTimeInterval(-0.22)
+                            u.isMoving = false
+                        } else if u.motion == .engaged, let mob = nearestAliveMob(for: u, in: lane.laneIndex) {
+                            let contact = (isThreeTeam ? 36 : (isTwoTeam ? 46 : 58)) * max(0.80, min(1.12, u.scale)) + CGFloat((u.meleeSlotIndex % 2) * 16)
+                            u.x = mob.x - span.facing * contact
+                            u.y = min(bounds.maxY, max(bounds.minY, mob.y + CGFloat((u.meleeSlotIndex % 3) - 1) * 26))
+                            u.action = .attack
+                            u.actionAt = now.addingTimeInterval(-0.22)
+                            u.isMoving = false
+                        } else {
+                            u.x = projX + u.rowStaggerX
+                            u.y = u.homeY
+                            u.isMoving = (u.motion == .advancing)
+                            u.movePhase = Double(u.meleeSlotIndex) * 1.4 + 0.9
+                        }
+                    } else {
+                        u.x = projX + u.rowStaggerX
+                        u.y = u.homeY
+                        u.isMoving = false
+                    }
+                }
+                units[idx] = u
+            }
+        }
+    }
+
     private func tickStandardLanes(dt: Double, now: Date, engine: AutoChessEngine, battle: AutoChessBattleState) {
+        let isTwoTeamMirror = battle.kind == .standardWave && battle.lanes.count == 2
+        let isThreeTeamCols = battle.kind == .standardWave && battle.lanes.count >= 3
+
         for lane in battle.lanes where !lane.completed && !lane.failed {
             let teamIdx = lane.teamIndices.first ?? 0
             let syn = engine.activeSynergies(forTeam: teamIdx)
             let beastTier = syn.first { $0.faction == .beast }?.tier ?? .none
             let forestTier = syn.first { $0.faction == .forest }?.tier ?? .none
             let flameTier = syn.first { $0.faction == .flame }?.tier ?? .none
+            let span = Self.laneSpan(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let spanLen = abs(span.enemyEdgeX - span.rearX)
+            let bounds = laneYBounds(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let baseFacing = span.facing
+
+            // Smoothly anchor Boss to engine enemyFrontX so an unscreened backline visibly sees the Boss close in.
+            let defaultBoss = bossAnchor(lane: lane, battle: battle, teamCount: engine.state.config.mode.teamCount)
+            let bossDepth = max(0.46, lane.enemyFrontX)
+            let desiredBossX = Self.projectDepth(bossDepth, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let curBoss = bossPositions[lane.laneIndex] ?? defaultBoss
+            let bossDx = desiredBossX - curBoss.x
+            let bossStep = CGFloat(130.0 * dt)
+            let nextBossX = abs(bossDx) <= bossStep ? desiredBossX : curBoss.x + (bossDx > 0 ? bossStep : -bossStep)
+            let bPos = CGPoint(x: nextBossX, y: defaultBoss.y)
+            bossPositions[lane.laneIndex] = bPos
 
             // Periodic Forest heal bloom every 3.0s
             if forestTier >= .bronze {
                 let lastHeal = lastForestHealAt[lane.laneIndex] ?? .distantPast
                 if now.timeIntervalSince(lastHeal) >= 3.0 {
                     lastForestHealAt[lane.laneIndex] = now
-                    for u in units where u.laneIndex == lane.laneIndex && u.isHero {
-                        appendFX(clipID: "elder_tree_bloom", anchor: CGPoint(x: u.x, y: u.y), scale: 1.5 * u.scale, now: now)
+                    for u in units where u.laneIndex == lane.laneIndex && u.isHero && u.motion != .defeated {
+                        appendFX(clipID: "elder_tree_bloom", anchor: CGPoint(x: u.x, y: u.y), scale: 1.35 * u.scale, ownerUnitID: u.id, now: now)
                         spawnNumber("+\(max(2, u.star * 2))", at: CGPoint(x: u.x, y: u.y - 68 * u.scale), kind: .heal, rank: 0, now: now)
                     }
                 }
             }
 
-            // Advance active mobs toward frontline (supports left-moving and right-moving mirrored mobs!)
-            for idx in mobs.indices where mobs[idx].laneIndex == lane.laneIndex {
-                if mobs[idx].dead { continue }
-                let dx = mobs[idx].targetX - mobs[idx].x
-                if abs(dx) > 2 {
-                    let step = CGFloat(46.0 * dt)
+            // Advance active mobs coherently synced to engine `lane.enemyFrontX` (stops at pinned melee wall!).
+            for idx in mobs.indices where mobs[idx].laneIndex == lane.laneIndex && !mobs[idx].dead {
+                let rawTarget = Self.projectDepth(
+                    lane.enemyFrontX + mobs[idx].depthJitter,
+                    laneIndex: lane.laneIndex,
+                    laneCount: battle.lanes.count,
+                    kind: battle.kind
+                )
+                let clampedTarget = clampMobX(rawTarget, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+                mobs[idx].targetX = clampedTarget
+                let dx = clampedTarget - mobs[idx].x
+                if abs(dx) > 2.5 {
+                    let step = CGFloat(max(85.0, Double(spanLen) * 0.28) * dt)
                     mobs[idx].x += dx > 0 ? min(step, dx) : max(-step, dx)
-                } else if randUnit() < 0.025 {
+                } else if lane.frontlineHolding && randUnit() < 0.032 {
                     mobs[idx].attackAt = now
                 }
             }
@@ -470,33 +599,139 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
 
-            // Drive hero & minion attacks / projectiles (accelerated when Morale Surge is active!)
+            // Drive continuous movement + range-gated hero & minion attacks.
             let moraleFactor = lane.moraleBoostRemaining > 0 ? 0.72 : 1.0
             let speedFactor = (beastTier >= .silver ? 0.72 : (beastTier >= .bronze ? 0.85 : 1.0)) * moraleFactor
             let laneUnitIndices = units.indices.filter { units[$0].laneIndex == lane.laneIndex }
+            let aliveMeleeCount = max(1, laneUnitIndices.filter { idx in
+                let unit = units[idx]
+                return unit.isMelee && isPoseAlive(unit, in: lane)
+            }.count)
+            let bossRadius: CGFloat = battle.kind == .finalBoss ? 112 : (isThreeTeamCols ? 54 : (isTwoTeamMirror ? 72 : 90))
+            var aliveMeleeRank = 0
+
             for idx in laneUnitIndices {
                 var u = units[idx]
-                let vital = lane.heroVitals[u.ownerID]
-                if vital?.alive == false { continue }
-                guard now >= u.nextActAt else { continue }
+                guard isPoseAlive(u, in: lane) else {
+                    u.motion = .defeated
+                    u.isMoving = false
+                    u.lockedMobID = nil
+                    units[idx] = u
+                    continue
+                }
 
-                let interval = (u.isMelee ? 1.15 : 1.05) * speedFactor + randUnit() * 0.45
+                let engPos = lane.unitPositions[u.id]
+                let syncedMotion = engPos?.motion ?? (u.isMelee ? .advancing : .holding)
+                u.motion = syncedMotion
+                let engX = Self.projectDepth(
+                    engPos?.depthX ?? u.row.deployDepth,
+                    laneIndex: lane.laneIndex,
+                    laneCount: battle.lanes.count,
+                    kind: battle.kind
+                )
+
+                let destX: CGFloat
+                let destY: CGFloat
+                var meleeTarget: (mobID: UUID?, point: CGPoint)? = nil
+
+                if u.isMelee {
+                    let rank = aliveMeleeRank
+                    aliveMeleeRank += 1
+                    let arcT: CGFloat = aliveMeleeCount <= 1 ? 0 : (CGFloat(rank) / CGFloat(aliveMeleeCount - 1)) * 2 - 1
+
+                    if lane.mobHP > 0, let mob = resolveLockedMob(for: &u, in: lane.laneIndex) {
+                        let contactDist = (isThreeTeamCols ? 36 : (isTwoTeamMirror ? 46 : 58)) * max(0.80, min(1.12, u.scale)) + CGFloat((rank % 2) * 16)
+                        let flankY = CGFloat((rank % 3) - 1) * 26
+                        let mobContactX = mob.x - baseFacing * contactDist
+                        let mobContactY = min(bounds.maxY, max(bounds.minY, mob.y + flankY))
+                        if syncedMotion == .engaged {
+                            destX = mobContactX
+                        } else {
+                            // Advance smoothly following engine depth without teleporting ahead of the mob sprite.
+                            destX = baseFacing > 0 ? min(engX, mobContactX) : max(engX, mobContactX)
+                        }
+                        let blendY: CGFloat = syncedMotion == .engaged ? 1.0 : 0.72
+                        destY = u.homeY + (mobContactY - u.homeY) * blendY
+                        u.facing = (mob.x - u.x) >= 0 ? 1 : -1
+                        meleeTarget = (mob.id, CGPoint(x: mob.x - u.facing * 12, y: mob.y - 34))
+                    } else {
+                        u.lockedMobID = nil
+                        let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeamCols ? 20 : 46)
+                        let bossContactX = bPos.x - baseFacing * (bossRadius - arcBack)
+                        let bossSpreadY: CGFloat = battle.kind == .finalBoss ? 92 : (isThreeTeamCols ? 58 : 76)
+                        let bossContactY = min(bounds.maxY, max(bounds.minY, bPos.y - 54 + arcT * bossSpreadY))
+                        if syncedMotion == .engaged {
+                            destX = bossContactX
+                        } else {
+                            destX = baseFacing > 0 ? min(engX, bossContactX) : max(engX, bossContactX)
+                        }
+                        let blendY: CGFloat = syncedMotion == .engaged ? 1.0 : 0.65
+                        destY = u.homeY + (bossContactY - u.homeY) * blendY
+                        u.facing = baseFacing
+                        meleeTarget = (nil, CGPoint(x: bPos.x - baseFacing * (bossRadius * 0.42), y: bossContactY - 38))
+                    }
+                } else {
+                    u.lockedMobID = nil
+                    destX = engX + u.rowStaggerX
+                    destY = u.homeY
+                    u.facing = baseFacing
+                }
+
+                let dx = destX - u.x
+                let dy = destY - u.y
+                let distToDest = hypot(dx, dy)
+                let basePxSpeed = max(145.0, Double(spanLen) * u.moveSpeedNorm * (lane.moraleBoostRemaining > 0 ? 2.1 : 1.75))
+                let moveStep = CGFloat(basePxSpeed * dt)
+                if distToDest > 2.0 {
+                    let ratio = min(1.0, moveStep / distToDest)
+                    u.x += dx * ratio
+                    u.y += dy * ratio
+                } else {
+                    u.x = destX
+                    u.y = destY
+                }
+
+                let remainingDist = hypot(destX - u.x, destY - u.y)
+                u.isMoving = u.isMelee ? (syncedMotion == .advancing || remainingDist > 8) : (remainingDist > 9)
+                if u.isMoving {
+                    u.movePhase += dt * (u.isMelee ? 15.5 : 10.5)
+                    if u.isMelee && now.timeIntervalSince(u.lastDustAt) >= 0.28 {
+                        u.lastDustAt = now
+                        appendFX(
+                            clipID: "wind_dash_step",
+                            anchor: CGPoint(x: u.x - u.facing * 18 * u.scale, y: u.y - 4),
+                            scale: 0.75 * u.scale,
+                            direction: u.facing,
+                            now: now
+                        )
+                    }
+                }
+
+                // STRICT range gating: melee units NEVER air-slash while running into contact!
+                let canSwing: Bool
+                if u.isMelee {
+                    canSwing = (syncedMotion == .engaged) && remainingDist <= 28
+                } else {
+                    canSwing = (syncedMotion == .holding || syncedMotion == .exposed)
+                }
+                guard canSwing, now >= u.nextActAt else {
+                    units[idx] = u
+                    continue
+                }
+
+                let exposedSlow = syncedMotion == .exposed ? 1.32 : 1.0
+                let interval = (u.isMelee ? 1.08 : 1.05) * speedFactor * exposedSlow + randUnit() * 0.40
                 u.nextActAt = now.addingTimeInterval(interval)
                 u.action = .attack
                 u.actionAt = now
                 if u.isMelee {
                     u.lungeAt = now
-                    if beastTier >= .bronze {
-                        appendFX(clipID: "wind_dash_step", anchor: CGPoint(x: u.x + u.facing * 22, y: u.y), scale: 1.2 * u.scale, direction: u.facing, now: now)
-                    }
                 }
 
-                // Choose target point (nearest alive mob or Boss)
-                let targetInfo = pickTarget(in: lane, battle: battle)
+                let targetInfo = meleeTarget ?? pickTarget(in: lane, near: u, battle: battle)
                 let shooterChest = CGPoint(x: u.x + u.facing * 26 * u.scale, y: u.y - 44 * u.scale)
 
                 if !u.isMelee {
-                    // Spread fan volley for 3★/5★ heroes
                     let count = (u.isHero && u.star >= 4) || (!u.isHero && u.star >= 3) ? 3 : 1
                     for k in 0..<count {
                         let spreadY = count == 1 ? 0 : CGFloat(k - 1) * 26
@@ -513,10 +748,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         )
                     }
                 } else {
-                    appendFX(clipID: "impacts_hit_spark_10", anchor: targetInfo.point, scale: 1.45 * u.scale, delay: 0.14, now: now)
+                    appendFX(clipID: "impacts_hit_spark_10", anchor: targetInfo.point, scale: 1.45 * u.scale, delay: 0.12, now: now)
                 }
 
-                // Flame synergy meteor every 3rd volley
                 if flameTier >= .bronze {
                     let count = (volleyCounter[lane.laneIndex] ?? 0) + 1
                     volleyCounter[lane.laneIndex] = count
@@ -525,7 +759,6 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     }
                 }
 
-                // Apply visual hit to mob or shielded/unshielded Boss
                 applyVisualHit(
                     attacker: u,
                     target: targetInfo,
@@ -537,43 +770,101 @@ final class AutoChessBattleChoreographer: ObservableObject {
         }
     }
 
+    private func isPoseAlive(_ pose: AutoChessUnitPose, in lane: AutoChessLaneBattle) -> Bool {
+        guard lane.heroVitals[pose.ownerID]?.alive != false else { return false }
+        if pose.isHero { return true }
+        guard let uuid = UUID(uuidString: pose.id) else { return true }
+        return (lane.minionHP[uuid] ?? 1) > 0
+    }
+
+    private func clampMobX(_ x: CGFloat, laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> CGFloat {
+        if kind == .standardWave && laneCount == 2 {
+            // Keep full monster silhouettes comfortably inside their own side of the x = 640 VS midline.
+            return laneIndex == 0 ? min(588, max(112, x)) : min(1168, max(694, x))
+        }
+        if kind == .standardWave && laneCount >= 3 {
+            switch laneIndex {
+            case 0: return min(378, max(78, x))
+            case 1: return min(802, max(502, x))
+            default: return min(1224, max(926, x))
+            }
+        }
+        return min(1148, max(175, x))
+    }
+
+    private func nearestAliveMob(for unit: AutoChessUnitPose, in laneIndex: Int) -> AutoChessMobActor? {
+        let alive = mobs.filter { $0.laneIndex == laneIndex && !$0.dead }
+        return alive.min { lhs, rhs in
+            let dl = abs(lhs.y - unit.homeY) * 1.15 + abs(lhs.x - unit.x) * 0.65
+            let dr = abs(rhs.y - unit.homeY) * 1.15 + abs(rhs.x - unit.x) * 0.65
+            return dl < dr
+        }
+    }
+
+    private func resolveLockedMob(for unit: inout AutoChessUnitPose, in laneIndex: Int) -> AutoChessMobActor? {
+        if let locked = unit.lockedMobID,
+           let existing = mobs.first(where: { $0.id == locked && $0.laneIndex == laneIndex && !$0.dead }) {
+            return existing
+        }
+        let picked = nearestAliveMob(for: unit, in: laneIndex)
+        unit.lockedMobID = picked?.id
+        return picked
+    }
+
     private func tickShowdownBrawl(dt: Double, now: Date, engine: AutoChessEngine, battle: AutoChessBattleState) {
         guard let lane = battle.lanes.first else { return }
         let center = CGPoint(x: 640, y: 390)
 
         for idx in units.indices {
             var u = units[idx]
-            if lane.heroVitals[u.ownerID]?.alive == false { continue }
+            guard isPoseAlive(u, in: lane) else {
+                u.motion = .defeated
+                u.isMoving = false
+                units[idx] = u
+                continue
+            }
 
-            // Find nearest enemy unit from another team
-            let enemies = units.filter { $0.teamIndex != u.teamIndex && (lane.heroVitals[$0.ownerID]?.alive ?? true) }
+            let enemies = units.filter { $0.teamIndex != u.teamIndex && isPoseAlive($0, in: lane) }
             if let enemy = enemies.min(by: { hypot($0.x - u.x, $0.y - u.y) < hypot($1.x - u.x, $1.y - u.y) }) {
                 let dx = enemy.x - u.x
                 let dy = enemy.y - u.y
                 let dist = max(1, hypot(dx, dy))
-                let desiredDist: CGFloat = u.isMelee ? 72 : 240
+                let desiredDist: CGFloat = u.isMelee ? 68 : 255
                 u.facing = dx >= 0 ? 1 : -1
 
                 if dist > desiredDist {
-                    let speed: CGFloat = u.isMelee ? 92 : 55
+                    let speed: CGFloat = u.isMelee ? CGFloat(max(118.0, u.moveSpeedNorm * 460.0)) : 62
                     u.x += (dx / dist) * speed * CGFloat(dt)
                     u.y += (dy / dist) * speed * CGFloat(dt)
-                } else if !u.isMelee && dist < 130 {
-                    // Kite slightly back toward arena center
-                    u.x -= (dx / dist) * 32 * CGFloat(dt)
+                    u.isMoving = true
+                    u.movePhase += dt * (u.isMelee ? 15.0 : 10.0)
+                    u.motion = .advancing
+                    if u.isMelee && now.timeIntervalSince(u.lastDustAt) >= 0.30 {
+                        u.lastDustAt = now
+                        appendFX(clipID: "wind_dash_step", anchor: CGPoint(x: u.x - u.facing * 16, y: u.y), scale: 0.72 * u.scale, direction: u.facing, now: now)
+                    }
+                } else if !u.isMelee && dist < 135 {
+                    u.x -= (dx / dist) * 42 * CGFloat(dt)
+                    u.isMoving = true
+                    u.movePhase += dt * 10.0
+                    u.motion = .exposed
+                } else {
+                    u.isMoving = false
+                    u.motion = u.isMelee ? .engaged : .holding
                 }
-                // Keep inside arena bounds
                 u.x = min(1140, max(140, u.x))
-                u.y = min(650, max(210, u.y))
+                u.y = min(610, max(310, u.y))
 
-                if now >= u.nextActAt {
-                    u.nextActAt = now.addingTimeInterval(0.95 + randUnit() * 0.55)
+                // Melee units in showdown MUST close distance before striking!
+                let inStrikeRange = u.isMelee ? (dist <= desiredDist + 18) : (dist <= 560)
+                if inStrikeRange && now >= u.nextActAt {
+                    u.nextActAt = now.addingTimeInterval(0.95 + randUnit() * 0.50)
                     u.action = .attack
                     u.actionAt = now
                     if u.isMelee { u.lungeAt = now }
-                    let enemyPt = CGPoint(x: enemy.x, y: enemy.y - 36 * enemy.scale)
+                    let enemyPt = CGPoint(x: enemy.x - u.facing * 12, y: enemy.y - 36 * enemy.scale)
                     if u.isMelee {
-                        appendFX(clipID: "impacts_hit_spark_10", anchor: enemyPt, scale: 1.4, delay: 0.12, now: now)
+                        appendFX(clipID: "impacts_hit_spark_10", anchor: enemyPt, scale: 1.4, delay: 0.10, now: now)
                     } else {
                         appendProjectile(
                             clipID: u.projectileClip,
@@ -600,13 +891,15 @@ final class AutoChessBattleChoreographer: ObservableObject {
         }
     }
 
-    private func pickTarget(in lane: AutoChessLaneBattle, battle: AutoChessBattleState) -> (mobID: UUID?, point: CGPoint) {
+    private func pickTarget(in lane: AutoChessLaneBattle, near unit: AutoChessUnitPose, battle: AutoChessBattleState) -> (mobID: UUID?, point: CGPoint) {
         let aliveMobs = mobs.filter { $0.laneIndex == lane.laneIndex && !$0.dead }
         if !aliveMobs.isEmpty, lane.mobHP > 0 {
-            let picked = aliveMobs[Int(nextRand() % UInt64(aliveMobs.count))]
+            let picked = unit.isMelee
+                ? (nearestAliveMob(for: unit, in: lane.laneIndex) ?? aliveMobs[0])
+                : aliveMobs[Int(nextRand() % UInt64(aliveMobs.count))]
             return (picked.id, CGPoint(x: picked.x, y: picked.y - 34))
         }
-        let bPos = bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 470)
+        let bPos = bossPositions[lane.laneIndex] ?? CGPoint(x: 915, y: 565)
         return (nil, CGPoint(x: bPos.x, y: bPos.y - 72))
     }
 
@@ -684,20 +977,35 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let bossChest = CGPoint(x: bPos.x, y: bPos.y - 84)
         bossHurtAt[laneIndex] = now
 
-        // Full-army signature FX barrage + Astral double beam
-        let laneUnits = units.filter { $0.laneIndex == laneIndex }
+        // Full-army signature FX barrage: engaged melee unleash point-blank bursts while ranged fire lances.
+        let laneUnits = units.filter { $0.laneIndex == laneIndex && $0.motion != .defeated }
         for (i, u) in laneUnits.enumerated() where i < 8 {
-            let clip = u.isHero ? "skybreaker_lance" : u.projectileClip
-            appendProjectile(
-                clipID: clip,
-                from: CGPoint(x: u.x + 20, y: u.y - 44),
-                to: bossChest,
-                scale: 1.9,
-                delay: Double(i) * 0.04,
-                flight: 0.25,
-                arc: 12,
-                now: now
-            )
+            if u.isMelee {
+                if let uIdx = units.firstIndex(where: { $0.id == u.id }) {
+                    units[uIdx].action = .attack
+                    units[uIdx].actionAt = now
+                    units[uIdx].lungeAt = now
+                }
+                appendFX(
+                    clipID: "impacts_crit_hit_3",
+                    anchor: CGPoint(x: bossChest.x - u.facing * 24, y: bossChest.y + CGFloat((i % 3) - 1) * 18),
+                    scale: 1.85,
+                    delay: Double(i) * 0.04,
+                    now: now
+                )
+            } else {
+                let clip = u.isHero ? "skybreaker_lance" : u.projectileClip
+                appendProjectile(
+                    clipID: clip,
+                    from: CGPoint(x: u.x + u.facing * 20, y: u.y - 44),
+                    to: bossChest,
+                    scale: 1.9,
+                    delay: Double(i) * 0.04,
+                    flight: 0.25,
+                    arc: 12,
+                    now: now
+                )
+            }
         }
         appendFX(clipID: "holy_sunburst_39", anchor: bossChest, scale: 2.5, delay: 0.12, now: now)
         appendFX(clipID: "astral_meteor_rain", anchor: bPos, scale: 2.2, delay: 0.18, now: now)
@@ -734,8 +1042,15 @@ final class AutoChessBattleChoreographer: ObservableObject {
             }
         }()
 
-        let targetPt = units.first(where: { $0.laneIndex == laneIndex && $0.isHero }).map { CGPoint(x: $0.x, y: $0.y - 20) } ?? CGPoint(x: 420, y: 420)
-        appendFX(clipID: counterClip, anchor: targetPt, scale: 2.2, direction: -1, now: now)
+        let targetHero = units
+            .filter { $0.laneIndex == laneIndex && $0.isHero && $0.motion != .defeated }
+            .min { lhs, rhs in
+                if lhs.row.frontPriority != rhs.row.frontPriority { return lhs.row.frontPriority < rhs.row.frontPriority }
+                return lhs.id < rhs.id
+            }
+        let targetPt = targetHero.map { CGPoint(x: $0.x, y: $0.y - 20) } ?? CGPoint(x: 420, y: 420)
+        let dir: CGFloat = (targetHero?.facing ?? 1) * -1
+        appendFX(clipID: counterClip, anchor: targetPt, scale: 2.2, direction: dir, now: now)
 
         for sid in stunnedIDs {
             if let u = units.first(where: { $0.ownerID == sid && $0.isHero }) {
@@ -776,6 +1091,71 @@ final class AutoChessBattleChoreographer: ObservableObject {
         }
     }
 
+    func triggerChargeImpacts(_ impacts: [AutoChessChargeImpact]) {
+        guard !impacts.isEmpty else { return }
+        let now = Date()
+        for impact in impacts.prefix(4) {
+            guard let idx = units.firstIndex(where: { $0.id == impact.unitID }) else { continue }
+            var u = units[idx]
+            u.action = .attack
+            u.actionAt = now
+            u.lungeAt = now
+            u.chargeFlashAt = now
+            units[idx] = u
+            let hitPt = CGPoint(x: u.x + u.facing * 40 * u.scale, y: u.y - 38 * u.scale)
+            appendFX(clipID: "wind_dash_step", anchor: CGPoint(x: u.x - u.facing * 12, y: u.y - 6), scale: 1.35 * u.scale, direction: u.facing, now: now)
+            appendFX(clipID: "impacts_crit_hit_3", anchor: hitPt, scale: 1.75 * u.scale, now: now)
+            spawnNumber("冲锋 \(impact.damage)!", at: CGPoint(x: hitPt.x, y: hitPt.y - 26), kind: .crit, rank: 2, now: now)
+        }
+        triggerShake(amplitude: 3.4, now: now)
+    }
+
+    func triggerMinionDefeats(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        let now = Date()
+        for id in ids {
+            let key = id.uuidString
+            if let idx = units.firstIndex(where: { $0.id == key }) {
+                units[idx].motion = .defeated
+                units[idx].isMoving = false
+                let pt = CGPoint(x: units[idx].x, y: units[idx].y - 32)
+                appendFX(clipID: "bomb_star_smoke", anchor: pt, scale: 1.5, now: now)
+                spawnNumber("力竭!", at: CGPoint(x: pt.x, y: pt.y - 24), kind: .block, rank: 0, now: now)
+            }
+        }
+    }
+
+    func triggerEnemyRetaliation(lanes: [Int], engine: AutoChessEngine) {
+        guard !lanes.isEmpty, let battle = engine.state.activeBattle else { return }
+        let now = Date()
+        for laneIdx in lanes {
+            guard let lane = battle.lanes.first(where: { $0.laneIndex == laneIdx }) else { continue }
+            if let frontIdx = units.indices
+                .filter({ units[$0].laneIndex == laneIdx && isPoseAlive(units[$0], in: lane) })
+                .min(by: { lhs, rhs in
+                    let a = units[lhs], b = units[rhs]
+                    if a.row.frontPriority != b.row.frontPriority { return a.row.frontPriority < b.row.frontPriority }
+                    if a.isMelee != b.isMelee { return a.isMelee && !b.isMelee }
+                    if a.isHero != b.isHero { return !a.isHero && b.isHero }
+                    return a.id < b.id
+                }) {
+                units[frontIdx].lastHurtAt = now
+                let u = units[frontIdx]
+                let hasShield = u.isHero && (lane.heroVitals[u.ownerID]?.shield ?? 0) > 0
+                if hasShield {
+                    spawnNumber("格挡", at: CGPoint(x: u.x, y: u.y - 64 * u.scale), kind: .shield, rank: 0, now: now)
+                }
+            }
+            if lane.mobHP <= 0 {
+                if bossCastAt[laneIdx].map({ now.timeIntervalSince($0) >= 1.8 }) ?? true {
+                    bossCastAt[laneIdx] = now
+                }
+            } else if let mobIdx = mobs.firstIndex(where: { $0.laneIndex == laneIdx && !$0.dead }) {
+                mobs[mobIdx].attackAt = now
+            }
+        }
+    }
+
     // MARK: - Helpers & Spawners
 
     private func desiredMobCount(battle: AutoChessBattleState, engine: AutoChessEngine) -> Int {
@@ -796,27 +1176,22 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
         let mobFacing: CGFloat = isRightMirror ? 1 : -1
 
-        let xRange: (CGFloat, CGFloat) = {
-            if battle.kind == .standardWave && battle.lanes.count == 2 {
-                return lane.laneIndex == 0 ? (435, 585) : (695, 845)
-            }
-            if battle.kind == .standardWave && battle.lanes.count >= 3 {
-                switch lane.laneIndex {
-                case 0: return (290, 395)
-                case 1: return (705, 810)
-                default: return (1120, 1225)
-                }
-            }
-            return (780, 1120)
-        }()
-
         for i in 0..<max(0, count) {
             let species = pool[Int(nextRand() % UInt64(pool.count))]
-            let fracY = CGFloat(0.18 + 0.68 * randUnit())
+            let slotFrac = (Double(i) + 0.5) / Double(max(1, count))
+            let jitterY = (randUnit() - 0.5) * 0.14
+            let fracY = CGFloat(min(0.90, max(0.14, 0.14 + slotFrac * 0.72 + jitterY)))
             let y = laneBounds.minY + (laneBounds.maxY - laneBounds.minY) * fracY
-            let targetX = xRange.0 + CGFloat(randUnit()) * (xRange.1 - xRange.0)
-            let spawnOffset: CGFloat = (stagger ? 65 : 105) * (isRightMirror ? -1 : 1)
-            let spawnX = min(1240, max(40, targetX + spawnOffset))
+            let depthJitter = -0.02 + randUnit() * 0.10
+            let rawTargetX = Self.projectDepth(
+                lane.enemyFrontX + depthJitter,
+                laneIndex: lane.laneIndex,
+                laneCount: battle.lanes.count,
+                kind: battle.kind
+            )
+            let targetX = clampMobX(rawTargetX, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+            let spawnOffset: CGFloat = (stagger ? 52 : 92) * (isRightMirror ? -1 : 1)
+            let spawnX = clampMobX(targetX + spawnOffset, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
             let mobHP = max(18, (lane.mobMaxHP / max(3, desiredMobCount(battle: battle, engine: engine))))
             let delay = stagger ? Double(i) * 0.10 : Double(i) * 0.14
             mobs.append(AutoChessMobActor(
@@ -826,6 +1201,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 x: spawnX,
                 y: y,
                 targetX: targetX,
+                depthJitter: depthJitter,
                 facing: mobFacing,
                 hp: mobHP,
                 maxHP: mobHP,
@@ -850,171 +1226,202 @@ final class AutoChessBattleChoreographer: ObservableObject {
         let bounds = laneYBounds(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
         let isTwoTeamMirror = battle.kind == .standardWave && battle.lanes.count == 2
         let isThreeTeamCols = battle.kind == .standardWave && battle.lanes.count >= 3
-        let isRightMirror = isTwoTeamMirror && lane.laneIndex == 1
-        let facing: CGFloat = isRightMirror ? -1 : 1
+        let span = Self.laneSpan(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind)
+        let facing = span.facing
         let scale: CGFloat = {
             if battle.kind == .teamShowdown || battle.kind == .finalBoss { return 0.86 }
             if isThreeTeamCols { return 0.78 }
-            if isTwoTeamMirror { return 0.90 }
+            if isTwoTeamMirror { return 0.88 }
             return 0.96
         }()
         let catalog = (try? GameCatalog.initial()) ?? (try! GameCatalog.initial())
 
-        // Showdown positions teams at left/right or triangle corners!
-        if battle.kind == .teamShowdown && state.config.mode.isTeamMode {
-            let teams = engine.activeTeamIndices
-            for (hIdx, hero) in laneHeroes.enumerated() {
-                let teamPosIndex = teams.firstIndex(of: hero.teamIndex) ?? 0
-                let basePt: CGPoint
-                let unitFacing: CGFloat
-                if teams.count >= 3 {
-                    let centers = [CGPoint(x: 240, y: 360), CGPoint(x: 1020, y: 360), CGPoint(x: 640, y: 560)]
-                    let c = centers[teamPosIndex % 3]
-                    basePt = CGPoint(x: c.x + CGFloat((hIdx % 2) * 70 - 35), y: c.y + CGFloat((hIdx / 2) * 55))
-                    unitFacing = teamPosIndex == 1 ? -1 : 1
-                } else {
-                    let isLeft = teamPosIndex == 0
-                    basePt = CGPoint(x: isLeft ? 210 + CGFloat((hIdx % 2) * 80) : 1070 - CGFloat((hIdx % 2) * 80), y: 400 + CGFloat(hIdx % 3) * 65)
-                    unitFacing = isLeft ? 1 : -1
-                }
-                let row = AutoChessEngine.formationRow(forClass: hero.classID)
-                let hStats = engine.heroCombatStats(for: hero, synergies: engine.activeSynergies(forTeam: hero.teamIndex), catalog: catalog)
-                result.append(AutoChessUnitPose(
-                    id: hero.id,
-                    laneIndex: lane.laneIndex,
+        struct PendingUnit {
+            let id: String
+            let teamIndex: Int
+            let ownerID: String
+            let ownerName: String
+            let ownerOrder: Int
+            let isHero: Bool
+            let species: String
+            let classID: String
+            let row: AutoChessFormationRow
+            let isMelee: Bool
+            let moveSpeedNorm: Double
+            let star: Int
+            let power: Int
+            let unitScale: CGFloat
+            let projectileClip: String
+        }
+
+        var pending: [PendingUnit] = []
+        for (hOrder, hero) in laneHeroes.enumerated() {
+            let hStats = engine.heroCombatStats(for: hero, synergies: engine.activeSynergies(forTeam: hero.teamIndex), catalog: catalog)
+            pending.append(PendingUnit(
+                id: hero.id,
+                teamIndex: hero.teamIndex,
+                ownerID: hero.id,
+                ownerName: hero.name,
+                ownerOrder: hOrder,
+                isHero: true,
+                species: hero.classID,
+                classID: hero.classID,
+                row: hStats.row,
+                isMelee: hStats.isMelee,
+                moveSpeedNorm: hStats.moveSpeed,
+                star: hero.star,
+                power: hStats.attack + hStats.maxHP / 5,
+                unitScale: scale,
+                projectileClip: projectileForClass(hero.classID)
+            ))
+            for m in engine.visibleMinions(for: hero) {
+                let mStats = engine.minionCombatStats(for: m, catalog: catalog)
+                let starScale: CGFloat = m.star >= 3 ? 1.28 : (m.star == 2 ? 1.08 : 0.90)
+                pending.append(PendingUnit(
+                    id: m.id.uuidString,
                     teamIndex: hero.teamIndex,
                     ownerID: hero.id,
                     ownerName: hero.name,
-                    isHero: true,
-                    species: hero.classID,
+                    ownerOrder: hOrder,
+                    isHero: false,
+                    species: m.species,
                     classID: hero.classID,
-                    star: hero.star,
-                    power: hStats.attack + hStats.maxHP / 5,
-                    x: basePt.x,
-                    y: basePt.y,
-                    scale: scale,
-                    facing: unitFacing,
-                    isMelee: row == .front,
-                    projectileClip: projectileForClass(hero.classID),
-                    nextActAt: now.addingTimeInterval(0.3 + Double(hIdx) * 0.16),
-                    action: .ready
+                    row: mStats.row,
+                    isMelee: mStats.isMelee,
+                    moveSpeedNorm: mStats.moveSpeed,
+                    star: m.star,
+                    power: mStats.attack + mStats.maxHP / 5,
+                    unitScale: scale * starScale,
+                    projectileClip: projectileForMinion(m.species)
                 ))
-                for (mIdx, m) in engine.visibleMinions(for: hero).enumerated() {
-                    let mRow = AutoChessEngine.formationRow(forMinion: m.species)
-                    let mStats = engine.minionCombatStats(for: m, catalog: catalog)
-                    result.append(AutoChessUnitPose(
-                        id: m.id.uuidString,
-                        laneIndex: lane.laneIndex,
-                        teamIndex: hero.teamIndex,
-                        ownerID: hero.id,
-                        ownerName: hero.name,
-                        isHero: false,
-                        species: m.species,
-                        classID: hero.classID,
-                        star: m.star,
-                        power: mStats.attack + mStats.maxHP / 5,
-                        x: basePt.x + unitFacing * CGFloat(74 + mIdx * 36),
-                        y: basePt.y + CGFloat((mIdx % 2 == 0) ? 28 : -24),
-                        scale: scale * (m.star >= 3 ? 1.24 : (m.star == 2 ? 1.06 : 0.88)),
-                        facing: unitFacing,
-                        isMelee: mRow == .front,
-                        projectileClip: projectileForMinion(m.species),
-                        nextActAt: now.addingTimeInterval(0.45 + Double(mIdx) * 0.2),
-                        action: .ready
-                    ))
+            }
+        }
+
+        // Showdown deploys each team in authentic front -> mid -> back layers facing opponents!
+        if battle.kind == .teamShowdown && state.config.mode.isTeamMode {
+            let teams = engine.activeTeamIndices
+            var meleeCounter = 0
+            for (tPos, teamID) in teams.enumerated() {
+                let teamUnits = pending.filter { $0.teamIndex == teamID }
+                let unitFacing: CGFloat = (teams.count == 2 && tPos == 1) || (teams.count >= 3 && tPos == 1) ? -1 : 1
+                for row in [AutoChessFormationRow.back, .mid, .front] {
+                    let rowList = teamUnits.filter { $0.row == row }
+                    let rowDepthOffset: CGFloat = row == .front ? 110 : (row == .mid ? 42 : -26)
+                    for (i, item) in rowList.enumerated() {
+                        let frac = CGFloat(i + 1) / CGFloat(rowList.count + 1)
+                        let pt: CGPoint
+                        if teams.count >= 3 {
+                            let centers = [CGPoint(x: 210, y: 390), CGPoint(x: 1070, y: 390), CGPoint(x: 640, y: 555)]
+                            let c = centers[tPos % 3]
+                            let toCenterX = 640 - c.x
+                            let toCenterY = 435 - c.y
+                            let len = max(1, hypot(toCenterX, toCenterY))
+                            let nx = toCenterX / len, ny = toCenterY / len
+                            let px = -ny, py = nx
+                            let spread = (frac - 0.5) * CGFloat(min(180, rowList.count * 56))
+                            pt = CGPoint(x: c.x + nx * rowDepthOffset + px * spread, y: c.y + ny * rowDepthOffset + py * spread)
+                        } else {
+                            let baseX: CGFloat = tPos == 0 ? 185 : 1095
+                            pt = CGPoint(x: baseX + unitFacing * rowDepthOffset, y: 365 + frac * 225)
+                        }
+                        let mSlot = item.isMelee ? meleeCounter : 0
+                        if item.isMelee { meleeCounter += 1 }
+                        result.append(AutoChessUnitPose(
+                            id: item.id,
+                            laneIndex: lane.laneIndex,
+                            teamIndex: item.teamIndex,
+                            ownerID: item.ownerID,
+                            ownerName: item.ownerName,
+                            isHero: item.isHero,
+                            species: item.species,
+                            classID: item.classID,
+                            row: item.row,
+                            star: item.star,
+                            power: item.power,
+                            x: pt.x,
+                            y: pt.y,
+                            homeY: pt.y,
+                            rowStaggerX: 0,
+                            scale: item.unitScale,
+                            facing: unitFacing,
+                            isMelee: item.isMelee,
+                            moveSpeedNorm: item.moveSpeedNorm,
+                            meleeSlotIndex: mSlot,
+                            motion: item.isMelee ? .advancing : .holding,
+                            projectileClip: item.projectileClip,
+                            nextActAt: now.addingTimeInterval(0.30 + Double(result.count) * 0.12),
+                            action: .ready
+                        ))
+                    }
                 }
             }
             return result
         }
 
-        // Standard Solo / 2-Team Left-Right Mirror / 3-Team Side-by-Side Columns / FinalBoss
-        let backHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .back }
-        let midHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .mid }
-        let frontHeroes = laneHeroes.filter { AutoChessEngine.formationRow(forClass: $0.classID) == .front }
-
-        let rowXs: (back: CGFloat, mid: CGFloat, front: CGFloat) = {
-            if isTwoTeamMirror {
-                return isRightMirror ? (1165, 1085, 1015) : (115, 195, 265)
-            }
-            if isThreeTeamCols {
-                switch lane.laneIndex {
-                case 0: return (84, 128, 170)
-                case 1: return (502, 546, 588)
-                default: return (922, 966, 1008)
+        // Standard Solo / 2-Team Mirror / 3-Team Columns / Final Boss:
+        // Strictly group BOTH heroes and minions by their OWN tactical row (back -> mid -> front)!
+        let orderedRows: [AutoChessFormationRow] = [.back, .mid, .front]
+        for row in orderedRows {
+            let rowItems = pending
+                .filter { $0.row == row }
+                .sorted { lhs, rhs in
+                    if lhs.ownerOrder != rhs.ownerOrder { return lhs.ownerOrder < rhs.ownerOrder }
+                    if lhs.isHero != rhs.isHero { return lhs.isHero && !rhs.isHero }
+                    return lhs.id < rhs.id
                 }
-            }
-            return (175, 300, 425)
-        }()
-
-        func placeRow(_ rowHeroes: [AutoChessHero], xBase: CGFloat) {
-            let count = max(1, rowHeroes.count)
-            for (i, hero) in rowHeroes.enumerated() {
+            let count = max(1, rowItems.count)
+            let staggerAmp: CGFloat = isThreeTeamCols ? 11 : (isTwoTeamMirror ? 16 : 26)
+            for (i, item) in rowItems.enumerated() {
                 let frac = Double(i + 1) / Double(count + 1)
-                let hy = bounds.minY + (bounds.maxY - bounds.minY) * CGFloat(frac)
-                let stepX: CGFloat = isThreeTeamCols ? 18 : (isTwoTeamMirror ? 26 : 38)
-                let staggerX: CGFloat = (count <= 1 ? 0 : CGFloat(i) * stepX - CGFloat(count - 1) * stepX * 0.5) * facing
-                let hx = xBase + staggerX
-                let isMelee = AutoChessEngine.formationRow(forClass: hero.classID) == .front
-                let hStats = engine.heroCombatStats(for: hero, synergies: engine.activeSynergies(forTeam: hero.teamIndex), catalog: catalog)
+                let yPad: CGFloat = row == .front ? 6 : 0
+                let hy = (bounds.minY + yPad) + (bounds.maxY - bounds.minY - yPad * 2) * CGFloat(frac)
+                // Gentle alternating stagger keeps tall sprites & owner nameplates crisp when a row holds 3–6 units.
+                let staggerX: CGFloat
+                if count <= 1 {
+                    staggerX = 0
+                } else if count >= 4 {
+                    staggerX = ((i % 2 == 0) ? -staggerAmp : staggerAmp * 0.85) * facing
+                } else {
+                    staggerX = (CGFloat(i) / CGFloat(count - 1) - 0.5) * staggerAmp * 1.4 * facing
+                }
+                let engPos = lane.unitPositions[item.id]
+                let depthX = engPos?.depthX ?? row.deployDepth
+                let hx = Self.projectDepth(depthX, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind) + staggerX
+                let initialMotion = engPos?.motion ?? (item.isMelee ? .advancing : .holding)
                 result.append(AutoChessUnitPose(
-                    id: hero.id,
+                    id: item.id,
                     laneIndex: lane.laneIndex,
-                    teamIndex: hero.teamIndex,
-                    ownerID: hero.id,
-                    ownerName: hero.name,
-                    isHero: true,
-                    species: hero.classID,
-                    classID: hero.classID,
-                    star: hero.star,
-                    power: hStats.attack + hStats.maxHP / 5,
+                    teamIndex: item.teamIndex,
+                    ownerID: item.ownerID,
+                    ownerName: item.ownerName,
+                    isHero: item.isHero,
+                    species: item.species,
+                    classID: item.classID,
+                    row: item.row,
+                    star: item.star,
+                    power: item.power,
                     x: hx,
                     y: hy,
-                    scale: scale,
+                    homeY: hy,
+                    rowStaggerX: staggerX,
+                    scale: item.unitScale,
                     facing: facing,
-                    isMelee: isMelee,
-                    projectileClip: projectileForClass(hero.classID),
-                    nextActAt: now.addingTimeInterval(0.25 + Double(result.count) * 0.14),
+                    isMelee: item.isMelee,
+                    moveSpeedNorm: item.moveSpeedNorm,
+                    meleeSlotIndex: 0,
+                    motion: initialMotion,
+                    projectileClip: item.projectileClip,
+                    nextActAt: now.addingTimeInterval(0.25 + Double(result.count) * 0.11),
                     action: .ready
                 ))
-
-                let minions = engine.visibleMinions(for: hero)
-                for (mIdx, m) in minions.enumerated() {
-                    let mRow = AutoChessEngine.formationRow(forMinion: m.species)
-                    let mStats = engine.minionCombatStats(for: m, catalog: catalog)
-                    let advance: CGFloat = isThreeTeamCols
-                        ? (mRow == .front ? 86 : 62)
-                        : (isTwoTeamMirror ? (mRow == .front ? 128 : 96) : (mRow == .front ? 148 : 108))
-                    let mX = hx + facing * (advance + CGFloat(mIdx) * (isThreeTeamCols ? 24 : 34))
-                    let mSpreadY: CGFloat = minions.count == 1 ? 16 : CGFloat((mIdx - (minions.count - 1) / 2) * 42)
-                    let mY = min(bounds.maxY + 8, max(bounds.minY - 8, hy + mSpreadY))
-                    result.append(AutoChessUnitPose(
-                        id: m.id.uuidString,
-                        laneIndex: lane.laneIndex,
-                        teamIndex: hero.teamIndex,
-                        ownerID: hero.id,
-                        ownerName: hero.name,
-                        isHero: false,
-                        species: m.species,
-                        classID: hero.classID,
-                        star: m.star,
-                        power: mStats.attack + mStats.maxHP / 5,
-                        x: mX,
-                        y: mY,
-                        // Dramatically larger star scaling: 1★ clear, 2★ hero-sized, 3★ towering beast!
-                        scale: scale * (m.star >= 3 ? 1.32 : (m.star == 2 ? 1.10 : 0.92)),
-                        facing: facing,
-                        isMelee: mRow == .front,
-                        projectileClip: projectileForMinion(m.species),
-                        nextActAt: now.addingTimeInterval(0.35 + Double(mIdx) * 0.22),
-                        action: .ready
-                    ))
-                }
             }
         }
 
-        placeRow(backHeroes, xBase: rowXs.back)
-        placeRow(midHeroes, xBase: rowXs.mid)
-        placeRow(frontHeroes, xBase: rowXs.front)
+        // Order melee flank slots strictly top-to-bottom by homeY so charging units never cross awkwardly.
+        let meleeIndices = result.indices.filter { result[$0].isMelee }.sorted { result[$0].homeY < result[$1].homeY }
+        for (slot, idx) in meleeIndices.enumerated() {
+            result[idx].meleeSlotIndex = slot
+        }
         return result
     }
 
@@ -1032,11 +1439,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
     }
 
     private func laneYBounds(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (minY: CGFloat, maxY: CGFloat) {
-        // ALL modes (Solo, 2-Team Left-Right Mirror, 3-Team Side-by-Side, FinalBoss) stand on ONE natural ground plane!
+        // ALL modes stand cleanly on ONE natural ground plane above the foreground daisies & rocks!
         if kind == .standardWave && laneCount >= 2 {
-            return (410, 588)
+            return (392, 566)
         }
-        return (392, 576)
+        return (384, 564)
     }
 
     private func bossAnchor(lane: AutoChessLaneBattle, battle: AutoChessBattleState, teamCount: Int) -> CGPoint {
@@ -1047,18 +1454,19 @@ final class AutoChessBattleChoreographer: ObservableObject {
             return CGPoint(x: 640, y: 500)
         }
         if battle.kind == .finalBoss {
-            return CGPoint(x: 955, y: 585)
+            return CGPoint(x: Self.projectDepth(0.86, laneIndex: 0, laneCount: 1, kind: .finalBoss), y: 585)
         }
         if battle.lanes.count == 2 {
             // Left-Right Mirror Arena: Red's Boss at center-left, Blue's Boss at center-right!
-            return lane.laneIndex == 0 ? CGPoint(x: 515, y: 562) : CGPoint(x: 765, y: 562)
+            let bx = Self.projectDepth(0.86, laneIndex: lane.laneIndex, laneCount: 2, kind: .standardWave)
+            return CGPoint(x: bx, y: 562)
         }
         if battle.lanes.count >= 3 {
             // 3-Column Arena: Left / Center / Right on one unified horizon!
-            let xs: [CGFloat] = [342, 758, 1176]
-            return CGPoint(x: xs[min(2, lane.laneIndex)], y: 560)
+            let bx = Self.projectDepth(0.86, laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: .standardWave)
+            return CGPoint(x: bx, y: 560)
         }
-        return CGPoint(x: 960, y: 565)
+        return CGPoint(x: Self.projectDepth(0.86, laneIndex: 0, laneCount: 1, kind: .standardWave), y: 565)
     }
 
     private func projectileForClass(_ classID: String) -> String {
@@ -1097,7 +1505,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
         ))
     }
 
-    private func appendFX(clipID: String, anchor: CGPoint, scale: CGFloat, direction: CGFloat = 1, delay: Double = 0, now: Date) {
+    private func appendFX(clipID: String, anchor: CGPoint, scale: CGFloat, direction: CGFloat = 1, delay: Double = 0, ownerUnitID: String? = nil, now: Date) {
         if fxList.count >= Self.maxFX {
             fxList.removeFirst(fxList.count - Self.maxFX + 1)
         }
@@ -1106,7 +1514,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
             playedAt: now.addingTimeInterval(delay),
             anchor: anchor,
             pixelScale: scale,
-            direction: direction
+            direction: direction,
+            ownerUnitID: ownerUnitID
         ))
     }
 

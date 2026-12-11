@@ -127,16 +127,27 @@ private struct AutoChessStageObservedCanvas: View {
                     teamCount: teamCount
                 )
 
+                // Subtle grounded front / mid / back tactical row lanes (standard & final boss)
+                if let battle, battle.kind != .teamShowdown {
+                    formationRowGuides(battle: battle)
+                        .zIndex(180)
+                }
+
                 // Vertical Team Arena Dividers + Live Team Race & Synergy Headers (Left-Right Mirror for 2-Team, 3 Columns for 3-Team!)
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
                     teamArenaDividersAndHeaders(engine: eng, battle: battle, now: now)
                 } else if !isTeam {
-                    HStack {
+                    HStack(alignment: .top, spacing: 10) {
                         synergyRail(synergies: eng.activeSynergies(forTeam: 0))
-                            .padding(.leading, 14)
+                        if let lane = battle?.lanes.first {
+                            frontlineStatusPill(lane: lane, compact: false)
+                                .padding(.top, 2)
+                        }
                         Spacer()
                     }
+                    .padding(.leading, 14)
                     .padding(.top, 74)
+                    .zIndex(790)
                 }
 
                 // Live Cross-Team Interference Drama Banner
@@ -194,12 +205,19 @@ private struct AutoChessStageObservedCanvas: View {
                     .zIndex(830)
                 }
 
-                // Impact / Spell PixelFX (<= 12)
+                // Impact / Spell PixelFX (<= 12; unit-bound buffs follow moving heroes seamlessly!)
                 ForEach(choreographer.fxList) { fx in
+                    let resolvedAnchor: CGPoint = {
+                        if let uid = fx.ownerUnitID,
+                           let u = choreographer.units.first(where: { $0.id == uid }) {
+                            return CGPoint(x: u.x, y: u.y)
+                        }
+                        return fx.anchor
+                    }()
                     HD2DPixelFXEffect(
                         clipID: fx.clipID,
                         playedAt: fx.playedAt,
-                        anchor: fx.anchor,
+                        anchor: resolvedAnchor,
                         pixelScale: fx.pixelScale,
                         direction: fx.direction
                     )
@@ -406,6 +424,7 @@ private struct AutoChessStageObservedCanvas: View {
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(synergyTierColor(topSyn.tier), in: Capsule())
                             }
+                            frontlineStatusPill(lane: lane, compact: true)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12).padding(.vertical, 5)
@@ -421,6 +440,89 @@ private struct AutoChessStageObservedCanvas: View {
         .allowsHitTesting(false)
     }
 
+    @ViewBuilder
+    private func formationRowGuides(battle: AutoChessBattleState) -> some View {
+        let laneCount = battle.lanes.count
+        let isSolo = laneCount == 1
+        let isTwo = laneCount == 2
+        let rows: [(row: AutoChessFormationRow, tint: Color, full: String, mid: String, mini: String)] = [
+            (.back, Color(red: 0.45, green: 0.78, blue: 1.0), "后排 · 远程", "后排", "后"),
+            (.mid, Color(red: 0.98, green: 0.82, blue: 0.36), "中排 · 游击", "中排", "中"),
+            (.front, Color(red: 1.0, green: 0.50, blue: 0.36), "前排 · 近战", "前排", "前")
+        ]
+        ZStack {
+            ForEach(battle.lanes) { lane in
+                ForEach(rows, id: \.row) { entry in
+                    let rx = AutoChessBattleChoreographer.projectDepth(
+                        entry.row.deployDepth,
+                        laneIndex: lane.laneIndex,
+                        laneCount: laneCount,
+                        kind: battle.kind
+                    )
+                    // Faint vertical depth tick along the walkable plane (kept cleanly inside sunlit grass)
+                    Path { p in
+                        p.move(to: CGPoint(x: rx, y: 318))
+                        p.addLine(to: CGPoint(x: rx, y: 562))
+                    }
+                    .stroke(entry.tint.opacity(0.28), style: StrokeStyle(lineWidth: 1.4, dash: [5, 6]))
+
+                    // Row pill sits above the upper unit edge so foreground rocks never obscure it.
+                    Text(isSolo ? entry.full : (isTwo ? entry.mid : entry.mini))
+                        .font(.system(size: isSolo ? 10.5 : 9.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .padding(.horizontal, isSolo ? 8 : 5.5)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.56), in: Capsule())
+                        .overlay(Capsule().stroke(entry.tint.opacity(0.75), lineWidth: 1.0))
+                        .position(x: rx, y: isSolo ? 306 : 316)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func frontlineStatusPill(lane: AutoChessLaneBattle, compact: Bool) -> some View {
+        let hasExposed = lane.unitPositions.values.contains { $0.motion == .exposed }
+        let hasAdvancingMelee = lane.unitPositions.values.contains { $0.isMelee && $0.motion == .advancing }
+        if lane.frontlineHolding {
+            Text(compact ? "🛡稳" : "🛡 前排稳固 · 后排+12%")
+                .font(.system(size: compact ? 10 : 12, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, compact ? 6 : 10)
+                .padding(.vertical, compact ? 2 : 4)
+                .background(Color(red: 0.12, green: 0.56, blue: 0.44).opacity(0.88), in: Capsule())
+                .overlay(Capsule().stroke(Color.mint.opacity(0.85), lineWidth: 1))
+        } else if hasExposed {
+            Text(compact ? "⚠露" : "⚠ 后排受压 · 输出-25%")
+                .font(.system(size: compact ? 10 : 12, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, compact ? 6 : 10)
+                .padding(.vertical, compact ? 2 : 4)
+                .background(Color(red: 0.80, green: 0.28, blue: 0.14).opacity(0.92), in: Capsule())
+                .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.2))
+        } else if hasAdvancingMelee && !compact {
+            Text("⚔ 前排冲锋接敌中…")
+                .font(.system(size: 12, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color(red: 0.72, green: 0.46, blue: 0.12).opacity(0.88), in: Capsule())
+                .overlay(Capsule().stroke(Color.orange.opacity(0.85), lineWidth: 1))
+        }
+    }
+
+    private func roleGlyph(for pose: AutoChessUnitPose) -> String {
+        if pose.row == .front { return "🛡" }
+        if pose.isMelee { return "⚔" }
+        switch pose.classID {
+        case "ranger", "windstalker", "scout" where pose.isHero:
+            return "🏹"
+        default:
+            return pose.species == "goblinArcher" || pose.species == "stingWasp" || pose.species == "acornBandit" ? "🏹" : "✦"
+        }
+    }
+
     // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering)
 
     @ViewBuilder
@@ -432,18 +534,30 @@ private struct AutoChessStageObservedCanvas: View {
         ForEach(choreographer.units) { pose in
             let lane = battle.lanes.first(where: { $0.laneIndex == pose.laneIndex })
             let vital = lane?.heroVitals[pose.ownerID]
-            let alive = vital?.alive ?? true
+            let heroAlive = vital?.alive ?? true
+            // Crisp point-blank strike lunge when melee lands contact (no exaggerated air-slash leaps across the screen!)
             let lungeDx: CGFloat = {
                 guard let lAt = pose.lungeAt else { return 0 }
                 let age = now.timeIntervalSince(lAt)
-                guard age >= 0 && age < 0.45 else { return 0 }
-                return pose.facing * CGFloat(sin((age / 0.45) * .pi)) * 68 * pose.scale
+                guard age >= 0 && age < 0.28 else { return 0 }
+                return pose.facing * CGFloat(sin((age / 0.28) * .pi)) * 24 * pose.scale
             }()
+            let runHopY: CGFloat = pose.isMoving
+                ? -CGFloat(abs(sin(pose.movePhase))) * (pose.isMelee ? 10.5 : 5.0) * pose.scale
+                : 0
+            let runTilt: Double = pose.isMoving
+                ? Double(pose.facing) * (pose.isMelee ? 8.5 : 3.5)
+                : 0
+            let shadowScaleX: CGFloat = pose.isMoving ? 0.84 : 1.0
+            let hurtFlash = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return a >= 0 && a < 0.16 } ?? false
+            let chargeGlow = pose.chargeFlashAt.map { let a = now.timeIntervalSince($0); return a >= 0 && a < 0.45 } ?? false
             let drawX = pose.x + lungeDx
             let drawY = pose.y
+            let badgeGlyph = roleGlyph(for: pose)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID],
                let heroIdx = eng.state.heroes.firstIndex(where: { $0.id == hero.id }) {
+                let alive = heroAlive
                 let student = autoChess.heroStudent(for: hero, index: heroIdx)
                 let starScale: CGFloat = 1.0 + CGFloat(hero.star - 1) * 0.06
                 let teamColor = eng.state.config.mode.isTeamMode
@@ -459,6 +573,13 @@ private struct AutoChessStageObservedCanvas: View {
                             if hero.reachedPersonalGoal || isMVP {
                                 Text("👑").font(.system(size: 14 * pose.scale))
                             }
+                            if alive && pose.motion == .exposed {
+                                Text("⚠受压")
+                                    .font(.system(size: 9 * pose.scale, weight: .black))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.orange.opacity(0.95), in: Capsule())
+                            }
                             if rage {
                                 Text("🔥蓄怒")
                                     .font(.system(size: 9 * pose.scale, weight: .black))
@@ -472,7 +593,7 @@ private struct AutoChessStageObservedCanvas: View {
                         ZStack(alignment: .bottom) {
                             Ellipse()
                                 .fill(Color.black.opacity(0.36))
-                                .frame(width: 72 * pose.scale, height: 18 * pose.scale)
+                                .frame(width: 72 * pose.scale * shadowScaleX, height: 18 * pose.scale)
                                 .offset(y: -2)
                             HD2DBattleHero(
                                 student: student,
@@ -480,24 +601,38 @@ private struct AutoChessStageObservedCanvas: View {
                                 mirrored: pose.facing < 0,
                                 action: alive ? pose.action : .hurt,
                                 actionAt: pose.actionAt,
-                                ringColor: hero.star >= 5 ? .yellow : teamColor
+                                ringColor: chargeGlow ? .orange : (hero.star >= 5 ? .yellow : teamColor)
                             )
+                            .rotationEffect(.degrees(runTilt), anchor: .bottom)
+                            .offset(y: runHopY)
+                            .brightness(hurtFlash ? 0.30 : (chargeGlow ? 0.14 : 0))
                         }
                         .opacity(alive ? 1.0 : 0.45)
                         .grayscale(alive ? 0 : 0.7)
                     }
 
-                    // Compact Ground Nameplate
+                    // Compact Ground Nameplate with HP + Cyan Shield Segment + Row Role Icon
                     VStack(spacing: 1) {
                         if let vital {
+                            let barW = 86 * pose.scale
+                            let hpFrac = CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))
+                            let shieldFrac = min(1.0, CGFloat(vital.shield) / CGFloat(max(1, vital.maxHP)))
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.black.opacity(0.65)).frame(width: 86 * pose.scale, height: 6 * pose.scale)
+                                Capsule().fill(Color.black.opacity(0.68)).frame(width: barW, height: 6 * pose.scale)
                                 Capsule()
-                                    .fill(alive ? Color.green : Color.red)
-                                    .frame(width: max(0, 86 * pose.scale * CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))), height: 6 * pose.scale)
+                                    .fill(alive ? (hpFrac <= 0.25 ? Color.orange : Color.green) : Color.red)
+                                    .frame(width: max(0, barW * hpFrac), height: 6 * pose.scale)
+                                if vital.shield > 0 && alive {
+                                    Capsule()
+                                        .fill(Color.cyan.opacity(0.90))
+                                        .frame(width: max(3, barW * shieldFrac), height: 2.6 * pose.scale)
+                                        .offset(y: -1.8 * pose.scale)
+                                }
                             }
                         }
                         HStack(spacing: 3) {
+                            Text(badgeGlyph)
+                                .font(.system(size: 9 * pose.scale))
                             Text(hero.name)
                                 .font(.system(size: 11 * pose.scale, weight: .heavy, design: .rounded))
                                 .lineLimit(1)
@@ -517,14 +652,18 @@ private struct AutoChessStageObservedCanvas: View {
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7 * pose.scale).padding(.vertical, 2 * pose.scale)
-                        .background(.black.opacity(0.72), in: Capsule())
-                        .overlay(Capsule().stroke(teamColor, lineWidth: 1.2))
+                        .background(.black.opacity(0.74), in: Capsule())
+                        .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
                     }
                 }
                 .position(x: drawX, y: drawY - 46 * pose.scale)
                 .zIndex(Double(drawY))
             } else {
-                // Dramatically Enlarged Grounded Minion Actor with Clear Owner & Strength Identity!
+                // Enlarged Grounded Minion Actor with Row Role, Live Tank HP Bar, Charge Motion & Owner Identity
+                let minionUUID = UUID(uuidString: pose.id)
+                let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
+                let maxMHP = minionUUID.flatMap { lane?.minionMaxHP[$0] } ?? max(1, curMHP)
+                let minionAlive = heroAlive && curMHP > 0
                 let teamColor = eng.state.config.mode.isTeamMode
                     ? AutoChessTeamTheme.color(for: pose.teamIndex)
                     : MiniGamePalette.side(eng.state.heroes.firstIndex(where: { $0.id == pose.ownerID }) ?? 0)
@@ -533,41 +672,67 @@ private struct AutoChessStageObservedCanvas: View {
                 let starsText = String(repeating: "★", count: min(3, max(1, pose.star)))
 
                 VStack(spacing: 2) {
-                    if pose.star >= 3 {
+                    if minionAlive && pose.motion == .exposed {
+                        Text("⚠受压")
+                            .font(.system(size: 8.5, weight: .black))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.92), in: Capsule())
+                    } else if pose.star >= 3 {
                         Text("👑")
                             .font(.system(size: 15))
                             .offset(y: 4)
                     }
                     ZStack(alignment: .bottom) {
-                        // Crisp ground shadow
                         Ellipse()
-                            .fill(Color.black.opacity(0.38))
-                            .frame(width: h * 0.72, height: h * 0.20)
+                            .fill(Color.black.opacity(minionAlive ? 0.38 : 0.16))
+                            .frame(width: h * 0.72 * shadowScaleX, height: h * 0.20)
                             .offset(y: -2)
-                        // Owner-colored aura ring (double radiant ring for 2★ / 3★!)
-                        Ellipse()
-                            .fill(teamColor.opacity(pose.star >= 3 ? 0.34 : 0.22))
-                            .overlay(Ellipse().stroke(tierRim, lineWidth: pose.star >= 3 ? 2.6 : (pose.star == 2 ? 2.0 : 1.4)))
-                            .frame(width: h * 0.80, height: h * 0.25)
-                            .offset(y: -3)
-                        if pose.star >= 3 {
+                        if minionAlive {
                             Ellipse()
-                                .stroke(Color.yellow.opacity(0.75), lineWidth: 1.5)
-                                .frame(width: h * 0.94, height: h * 0.30)
-                                .offset(y: -2)
+                                .fill(teamColor.opacity(pose.star >= 3 ? 0.34 : 0.22))
+                                .overlay(Ellipse().stroke(chargeGlow ? Color.orange : tierRim, lineWidth: pose.star >= 3 ? 2.6 : (pose.star == 2 ? 2.0 : 1.4)))
+                                .frame(width: h * 0.80, height: h * 0.25)
+                                .offset(y: -3)
+                            if pose.star >= 3 {
+                                Ellipse()
+                                    .stroke(Color.yellow.opacity(0.75), lineWidth: 1.5)
+                                    .frame(width: h * 0.94, height: h * 0.30)
+                                    .offset(y: -2)
+                            }
                         }
                         HD2DMonster(
                             id: pose.species,
                             height: h,
                             mirrored: pose.facing > 0,
-                            attackAt: pose.actionAt
+                            hurtAt: pose.lastHurtAt,
+                            attackAt: minionAlive ? pose.actionAt : nil
                         )
+                        .rotationEffect(.degrees(minionAlive ? runTilt : 0), anchor: .bottom)
+                        .offset(y: minionAlive ? runHopY : 0)
+                        .brightness(chargeGlow ? 0.16 : 0)
                     }
-                    // Ownership + Star Tier + Combat Power Pill (unmistakable at classroom distance!)
+                    .opacity(minionAlive ? 1.0 : 0.30)
+                    .grayscale(minionAlive ? 0 : 0.85)
+
+                    if minionAlive && curMHP < maxMHP {
+                        let mBarW: CGFloat = max(48, 66 * pose.scale)
+                        let frac = CGFloat(curMHP) / CGFloat(max(1, maxMHP))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.68)).frame(width: mBarW, height: 4.5)
+                            Capsule()
+                                .fill(frac > 0.4 ? Color.mint : Color.orange)
+                                .frame(width: max(0, mBarW * frac), height: 4.5)
+                        }
+                    }
+
+                    // Role + Ownership + Star Tier + Combat Power Pill
                     HStack(spacing: 3) {
                         Circle()
                             .fill(teamColor)
                             .frame(width: 6, height: 6)
+                        Text(badgeGlyph)
+                            .font(.system(size: 8.5))
                         Text(pose.ownerName)
                             .font(.system(size: 10, weight: .heavy, design: .rounded))
                             .lineLimit(1)
@@ -583,6 +748,7 @@ private struct AutoChessStageObservedCanvas: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Color.black.opacity(0.78), in: Capsule())
                     .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.8 : 1.1))
+                    .opacity(minionAlive ? 1.0 : 0.45)
                 }
                 .position(x: drawX, y: drawY - h * 0.42)
                 .zIndex(Double(drawY))
