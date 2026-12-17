@@ -1065,4 +1065,54 @@ final class AutoChessTests: XCTestCase {
         restored.ensureMapBoard()
         XCTAssertNotNil(restored.state.mapBoard)
     }
+
+    // 22. Per-Hero Battle Telemetry (Damage, Minion Damage, Tanking, Shield Break & Quiz Counts) + Legacy Decode
+    func testPerHeroBattleStatsAccumulateDamageTankHealAndQuizBreak() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 88)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 4, teamCount: 1),
+            catalog: catalog
+        )
+        _ = engine.grantMinion(to: "s1", species: "wolf", star: 2)
+        _ = engine.grantMinion(to: "s2", species: "goblinArcher", star: 2)
+        engine.gmSetHeroResources(studentID: "s1", batteries: 2)
+
+        _ = engine.beginBattle(stage: 1, catalog: catalog)
+        var hitShield = false
+        for _ in 0..<180 {
+            let step = engine.stepBattle(dt: 0.4, catalog: catalog)
+            if !step.waitingForQuizLanes.isEmpty {
+                hitShield = true
+                _ = try engine.resolveShieldQuiz(
+                    laneIndex: 0,
+                    answers: [("s1", true), ("s2", true), ("s3", false), ("s4", true)],
+                    stars: 2,
+                    catalog: catalog
+                )
+            }
+            if step.battleFinished { break }
+        }
+        XCTAssertTrue(hitShield, "Battle should trigger Boss shield.")
+
+        let stats = try XCTUnwrap(engine.state.activeBattle?.heroStats)
+        XCTAssertEqual(stats.count, 4)
+        let s1 = try XCTUnwrap(stats["s1"])
+        XCTAssertGreaterThan(s1.heroDamage, 0)
+        XCTAssertGreaterThan(s1.minionDamage, 0)
+        XCTAssertGreaterThan(s1.shieldBreakDamage, 0)
+        XCTAssertGreaterThan(s1.damageTaken, 0, "Frontline tank/minion owner should absorb damage.")
+        XCTAssertEqual(s1.quizAnswered, 1)
+        XCTAssertEqual(s1.quizCorrect, 1)
+        XCTAssertEqual(stats["s3"]?.quizCorrect, 0)
+
+        // Legacy battle JSON without `heroStats` must decode with empty dictionary.
+        let data = try JSONEncoder().encode(try XCTUnwrap(engine.state.activeBattle))
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        obj.removeValue(forKey: "heroStats")
+        let legacyData = try JSONSerialization.data(withJSONObject: obj)
+        let decoded = try JSONDecoder().decode(AutoChessBattleState.self, from: legacyData)
+        XCTAssertTrue(decoded.heroStats.isEmpty)
+    }
 }

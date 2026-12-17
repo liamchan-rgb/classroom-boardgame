@@ -74,6 +74,35 @@ struct AutoChessBattleSummary: Equatable {
     let timeBonusPoints: [Int: Int]
     let interTeamEvents: [String]
     let isFinalStage: Bool
+    let heroStats: [String: AutoChessHeroBattleStats]
+
+    init(
+        stage: Int,
+        totalStages: Int,
+        kind: AutoChessBattleKind,
+        clearGrade: String,
+        timeRemaining: Int,
+        timeLimit: Int,
+        timedOut: Bool,
+        winningTeamIndex: Int?,
+        timeBonusPoints: [Int: Int],
+        interTeamEvents: [String],
+        isFinalStage: Bool,
+        heroStats: [String: AutoChessHeroBattleStats] = [:]
+    ) {
+        self.stage = stage
+        self.totalStages = totalStages
+        self.kind = kind
+        self.clearGrade = clearGrade
+        self.timeRemaining = timeRemaining
+        self.timeLimit = timeLimit
+        self.timedOut = timedOut
+        self.winningTeamIndex = winningTeamIndex
+        self.timeBonusPoints = timeBonusPoints
+        self.interTeamEvents = interTeamEvents
+        self.isFinalStage = isFinalStage
+        self.heroStats = heroStats
+    }
 }
 
 /// Purpose driving the unified native right-hand `QuizDock` inside Auto-Chess mode.
@@ -570,8 +599,15 @@ final class AutoChessCoordinator: ObservableObject {
 
     // MARK: - Branching Expedition Map Dice, Fork Choice & Quiz-Gated Map Skills
 
+    var isMapWalking: Bool {
+        let hops = max(0, mapWalkNodePath.count - 1)
+        guard hops > 0 else { return false }
+        let duration = Double(hops) * 0.78
+        return Date().timeIntervalSince(mapWalkStartedAt) < duration
+    }
+
     func rollExpeditionDice(forTeam teamIndex: Int? = nil) {
-        guard var eng = engine else { return }
+        guard !isMapWalking, var eng = engine else { return }
         pushUndoSnapshot()
         let result = eng.rollMapDice(forTeam: teamIndex, catalog: catalog)
         engine = eng
@@ -664,7 +700,7 @@ final class AutoChessCoordinator: ObservableObject {
             self?.finishMarchAndBeginBattle(queuedPrep: queued)
         }
         marchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.85, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.40, execute: work)
     }
 
     func skipMarch() {
@@ -908,7 +944,8 @@ final class AutoChessCoordinator: ObservableObject {
             winningTeamIndex: battle.winningTeamIndex,
             timeBonusPoints: battle.timeBonusPoints,
             interTeamEvents: battle.interTeamEvents,
-            isFinalStage: isFinal
+            isFinalStage: isFinal,
+            heroStats: battle.heroStats
         )
         let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · 剩余 \(Int(battle.timeRemaining.rounded()))s 奖 +\($0) 分" : "" } ?? ""
         statusMessage = isFinal

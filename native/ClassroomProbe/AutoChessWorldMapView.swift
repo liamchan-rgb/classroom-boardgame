@@ -290,21 +290,61 @@ struct AutoChessWorldTopology: Equatable {
             ?? nodes.last
     }
 
-    func samplePathPoint(nodeIDs: [Int], progress: CGFloat) -> CGPoint {
-        let clamped = max(0, min(1, progress))
-        guard !nodeIDs.isEmpty else { return CGPoint(x: 640, y: 400) }
-        if nodeIDs.count == 1 { return position(nodeID: nodeIDs[0]) ?? CGPoint(x: 640, y: 400) }
+    func shortestPathNodeIDs(from startID: Int, to endID: Int) -> [Int] {
+        if startID == endID { return [startID] }
+        var directed: [Int: [Int]] = [:]
+        var undirected: [Int: [Int]] = [:]
+        for r in roads {
+            directed[r.fromID, default: []].append(r.toID)
+            undirected[r.fromID, default: []].append(r.toID)
+            undirected[r.toID, default: []].append(r.fromID)
+        }
+        func bfs(adj: [Int: [Int]]) -> [Int]? {
+            var queue: [[Int]] = [[startID]]
+            var visited: Set<Int> = [startID]
+            while !queue.isEmpty {
+                let path = queue.removeFirst()
+                guard let curr = path.last else { continue }
+                for nxt in adj[curr, default: []] {
+                    if nxt == endID { return path + [nxt] }
+                    if visited.insert(nxt).inserted {
+                        queue.append(path + [nxt])
+                    }
+                }
+            }
+            return nil
+        }
+        return bfs(adj: directed) ?? bfs(adj: undirected) ?? [startID, endID]
+    }
+
+    func polyline(nodeIDs: [Int]) -> [CGPoint] {
+        guard !nodeIDs.isEmpty else { return [] }
+        if nodeIDs.count == 1 {
+            return position(nodeID: nodeIDs[0]).map { [$0] } ?? []
+        }
         var chain: [CGPoint] = []
         for i in 0..<(nodeIDs.count - 1) {
             let a = nodeIDs[i], b = nodeIDs[i + 1]
             if let road = roads.first(where: { $0.fromID == a && $0.toID == b }) {
                 if chain.isEmpty { chain.append(contentsOf: road.points) }
                 else { chain.append(contentsOf: road.points.dropFirst()) }
+            } else if let rev = roads.first(where: { $0.fromID == b && $0.toID == a }) {
+                let pts = Array(rev.points.reversed())
+                if chain.isEmpty { chain.append(contentsOf: pts) }
+                else { chain.append(contentsOf: pts.dropFirst()) }
             } else if let pa = position(nodeID: a), let pb = position(nodeID: b) {
                 if chain.isEmpty { chain.append(pa) }
                 chain.append(pb)
             }
         }
+        return chain
+    }
+
+    func samplePathPoint(nodeIDs: [Int], progress: CGFloat) -> CGPoint {
+        let clamped = max(0, min(1, progress))
+        guard !nodeIDs.isEmpty else { return CGPoint(x: 640, y: 400) }
+        if nodeIDs.count == 1 { return position(nodeID: nodeIDs[0]) ?? CGPoint(x: 640, y: 400) }
+        let chain = polyline(nodeIDs: nodeIDs)
         guard chain.count >= 2 else { return position(nodeID: nodeIDs.last!) ?? CGPoint(x: 640, y: 400) }
         return Self.interpolate(polyline: chain, t: clamped)
     }
@@ -837,10 +877,10 @@ struct AutoChessWorldMapView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
                 let now = ctx.date
                 let marchElapsed = autoChess.marchActive ? now.timeIntervalSince(autoChess.marchStartedAt) : 0
-                let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 1.85)) : 0
-                // Gentle zoom-in 1.0 -> 1.28 during the final 0.6s of the march into the target node
-                let zoomScale: CGFloat = autoChess.marchActive && marchProgress > 0.68
-                    ? 1.0 + 0.28 * CGFloat((marchProgress - 0.68) / 0.32)
+                let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 2.40)) : 0
+                // Gentle zoom-in 1.0 -> 1.28 during the final 0.7s of the march into the target node
+                let zoomScale: CGFloat = autoChess.marchActive && marchProgress > 0.70
+                    ? 1.0 + 0.28 * CGFloat((marchProgress - 0.70) / 0.30)
                     : 1.0
                 let focusPt = focusPoint(topology: topology, state: state, marchProgress: marchProgress)
                 let offsetX = (640 - focusPt.x) * (zoomScale - 1.0)
@@ -870,6 +910,22 @@ struct AutoChessWorldMapView: View {
                         AutoChessExpeditionNodeBadges(board: board, time: now.timeIntervalSinceReferenceDate)
                     }
 
+                    // 1c. Glowing road trail during dice-roll walking so every hop is easy to follow!
+                    if !autoChess.marchActive, autoChess.mapWalkNodePath.count >= 2 {
+                        let walkDur = Double(max(1, autoChess.mapWalkNodePath.count - 1)) * 0.78
+                        let walkAge = now.timeIntervalSince(autoChess.mapWalkStartedAt)
+                        if walkAge >= 0 && walkAge < walkDur + 0.55 {
+                            AutoChessMapWalkTrail(
+                                points: topology.polyline(nodeIDs: autoChess.mapWalkNodePath),
+                                tint: state.config.mode.isTeamMode
+                                    ? AutoChessTeamTheme.color(for: autoChess.mapWalkTeamIndex ?? 0)
+                                    : Color(red: 1.0, green: 0.84, blue: 0.28),
+                                progress: min(1, max(0, walkAge / walkDur)),
+                                fade: walkAge > walkDur ? max(0, 1 - (walkAge - walkDur) / 0.55) : 1
+                            )
+                        }
+                    }
+
                     // 2. Cleanly Spaced Heroes Camped Around Current Node, Walking Dice Path, or Marching to Battle Gate
                     AutoChessWorldSquadOverlay(
                         autoChess: autoChess,
@@ -891,7 +947,7 @@ struct AutoChessWorldMapView: View {
                         }
 
                         // 3. Screen-Fixed Node Arrival Banner During March (never collides with top HUD during zoom!)
-                        if autoChess.marchActive, marchProgress > 0.55,
+                        if autoChess.marchActive, marchProgress > 0.58,
                            let destNode = topology.gateNode(forLane: 0) ?? topology.node(forStage: autoChess.marchToStage, lane: 0) {
                             HStack(spacing: 8) {
                                 Text("⚔️")
@@ -909,41 +965,49 @@ struct AutoChessWorldMapView: View {
                     .allowsHitTesting(false)
                 }
                 .overlay(alignment: .bottom) {
-                    // Animated Dice Face & Wonder Summary Card anchored cleanly at bottom-center (zero overlap with top row!)
-                    if !autoChess.marchActive,
-                       let face = autoChess.mapDiceDisplayFace,
-                       let rolledAt = autoChess.mapDiceRollAt,
-                       now.timeIntervalSince(rolledAt) < 3.6 {
-                        let age = now.timeIntervalSince(rolledAt)
-                        let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: autoChess.mapDiceTeamIndex) : "全班"
-                        let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: autoChess.mapDiceTeamIndex) : GameTheme.primary
-                        HStack(spacing: 10) {
-                            Text(face.badge)
-                                .font(.system(size: 17, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12).padding(.vertical, 5)
-                                .background(tColor, in: Capsule())
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("\(tName) · \(face.subtitle)")
-                                    .font(.system(size: 13, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(Color(red: 0.10, green: 0.24, blue: 0.30))
-                                if let sum = state.mapBoard?.lastRollSummary {
-                                    Text(sum)
-                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(Color(red: 0.26, green: 0.38, blue: 0.44))
-                                        .lineLimit(1)
+                    VStack(spacing: 6) {
+                        // Animated Dice Face & Wonder Summary Card floating cleanly ABOVE the Hero Roster Strip
+                        if !autoChess.marchActive,
+                           let face = autoChess.mapDiceDisplayFace,
+                           let rolledAt = autoChess.mapDiceRollAt,
+                           now.timeIntervalSince(rolledAt) < 3.8 {
+                            let age = now.timeIntervalSince(rolledAt)
+                            let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: autoChess.mapDiceTeamIndex) : "全班"
+                            let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: autoChess.mapDiceTeamIndex) : GameTheme.primary
+                            HStack(spacing: 10) {
+                                Text(face.badge)
+                                    .font(.system(size: 16, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 11).padding(.vertical, 4.5)
+                                    .background(tColor, in: Capsule())
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(tName) · \(face.subtitle)")
+                                        .font(.system(size: 12.5, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(Color(red: 0.10, green: 0.24, blue: 0.30))
+                                    if let sum = state.mapBoard?.lastRollSummary {
+                                        Text(sum)
+                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(Color(red: 0.26, green: 0.38, blue: 0.44))
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
+                            .padding(.horizontal, 15).padding(.vertical, 7)
+                            .background(Color(red: 0.96, green: 0.98, blue: 0.98).opacity(0.96), in: Capsule())
+                            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.68, blue: 0.22), lineWidth: 2))
+                            .shadow(color: .black.opacity(0.36), radius: 10, y: 4)
+                            .scaleEffect(age < 0.25 ? (0.86 + CGFloat(age / 0.25) * 0.14) : 1.0)
+                            .opacity(age > 3.2 ? max(0, 1.0 - (age - 3.2) / 0.6) : 1.0)
                         }
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(Color(red: 0.96, green: 0.98, blue: 0.98).opacity(0.96), in: Capsule())
-                        .overlay(Capsule().stroke(Color(red: 0.88, green: 0.68, blue: 0.22), lineWidth: 2))
-                        .shadow(color: .black.opacity(0.36), radius: 10, y: 4)
-                        .scaleEffect(age < 0.25 ? (0.86 + CGFloat(age / 0.25) * 0.14) : 1.0)
-                        .opacity(age > 3.0 ? max(0, 1.0 - (age - 3.0) / 0.6) : 1.0)
-                        .padding(.bottom, 16)
-                        .allowsHitTesting(false)
+
+                        // Persistent Live Hero Roster Strip: Star-Up XP bar, Egg-Hatch bar, Real 3-Slot Gear & Real 3-Slot Minions!
+                        if !autoChess.marchActive {
+                            AutoChessHeroRosterStrip(engine: eng, catalog: autoChess.catalog)
+                                .padding(.horizontal, 12)
+                                .padding(.bottom, 8)
+                        }
                     }
+                    .allowsHitTesting(false)
                 }
             }
         }
@@ -951,10 +1015,12 @@ struct AutoChessWorldMapView: View {
 
     private func focusPoint(topology: AutoChessWorldTopology, state: AutoChessState, marchProgress: Double) -> CGPoint {
         if autoChess.marchActive {
-            let walkK = CGFloat(min(1.0, marchProgress / 0.68))
+            let rawK = CGFloat(min(1.0, marchProgress / 0.70))
+            let walkK = rawK * rawK * (3 - 2 * rawK)
             if let gate = topology.gateNode(forLane: 0),
                let startID = state.mapBoard?.teamProgress[0]?.currentNodeID {
-                return topology.samplePathPoint(nodeIDs: [startID, gate.id], progress: walkK)
+                let route = topology.shortestPathNodeIDs(from: startID, to: gate.id)
+                return topology.samplePathPoint(nodeIDs: route, progress: walkK)
             }
             return topology.sampleRoadPoint(
                 fromStage: autoChess.marchFromStage,
@@ -1181,15 +1247,23 @@ struct AutoChessWorldSquadOverlay: View {
 
     private func heroPosition(localIndex: Int, laneCount: Int, lane: Int, globalIndex: Int) -> CGPoint {
         if autoChess.marchActive {
-            // Staggered marching caravan along the actual road polyline toward the Rally Battle Gate!
-            let leadProgress = CGFloat(min(1.0, marchProgress / 0.68))
-            let trailGap = CGFloat(localIndex) * 0.20
+            // Staggered marching caravan following the ACTUAL road graph via BFS (never flying across rivers!)
+            let rawLead = CGFloat(min(1.0, marchProgress / 0.70))
+            let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
+            let trailGap = CGFloat(localIndex) * 0.10
             let progress = max(0, min(1, leadProgress - trailGap))
             let roadPt: CGPoint
             if let board = state.mapBoard,
                let startID = board.teamProgress[lane]?.currentNodeID,
                let gate = topology.gateNode(forLane: lane) {
-                roadPt = topology.samplePathPoint(nodeIDs: [startID, gate.id], progress: progress)
+                let route = topology.shortestPathNodeIDs(from: startID, to: gate.id)
+                if route.count <= 1 {
+                    // Already camped at the gate — stand formation at gate instead of flying!
+                    let spread = (CGFloat(localIndex) - CGFloat(max(0, laneCount - 1)) * 0.5) * 38
+                    roadPt = CGPoint(x: gate.position.x + spread, y: gate.position.y + 12)
+                } else {
+                    roadPt = topology.samplePathPoint(nodeIDs: route, progress: progress)
+                }
             } else {
                 roadPt = topology.sampleRoadPoint(
                     fromStage: autoChess.marchFromStage,
@@ -1198,31 +1272,34 @@ struct AutoChessWorldSquadOverlay: View {
                     progress: progress
                 )
             }
-            let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 18 : 0)
-            let bob = abs(sin(time * 13 + Double(globalIndex))) * 5
+            let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 15 : 0)
+            let bob = abs(sin(time * 12 + Double(globalIndex))) * 4.5
             return CGPoint(
                 x: min(1224, max(56, roadPt.x)),
-                y: min(656, max(108, roadPt.y + lateral - CGFloat(bob)))
+                y: min(650, max(108, roadPt.y + lateral - CGFloat(bob)))
             )
         }
 
-        // Smooth hop animation right after rolling the expedition die (0.85s along the chosen branching edges)
+        // Smooth hop animation right after rolling the expedition die (0.78s per hop along the real road edges!)
         if autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
+            let hops = max(1, autoChess.mapWalkNodePath.count - 1)
+            let walkDuration = Double(hops) * 0.78
             let walkElapsed = now.timeIntervalSince(autoChess.mapWalkStartedAt)
-            if walkElapsed >= 0 && walkElapsed < 0.85 {
-                let leadProgress = CGFloat(walkElapsed / 0.85)
-                let progress = max(0, min(1, leadProgress - CGFloat(localIndex) * 0.12))
+            if walkElapsed >= 0 && walkElapsed < walkDuration {
+                let rawLead = CGFloat(walkElapsed / walkDuration)
+                let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
+                let progress = max(0, min(1, leadProgress - CGFloat(localIndex) * 0.08))
                 let roadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: progress)
-                let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 14 : 0)
-                let bob = abs(sin(time * 14 + Double(globalIndex))) * 6
+                let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 13 : 0)
+                let bob = abs(sin(time * 13 + Double(globalIndex))) * 5.5
                 return CGPoint(
                     x: min(1224, max(56, roadPt.x)),
-                    y: min(656, max(112, roadPt.y + lateral - CGFloat(bob)))
+                    y: min(556, max(112, roadPt.y + lateral - CGFloat(bob)))
                 )
             }
         }
 
-        // Camped tightly around this team's current branching node ID!
+        // Camped tightly around this team's current branching node ID (kept cleanly above the bottom roster strip!)
         let base: CGPoint = {
             if let id = state.mapBoard?.teamProgress[lane]?.currentNodeID,
                let pt = topology.position(nodeID: id) {
@@ -1234,15 +1311,336 @@ struct AutoChessWorldSquadOverlay: View {
         let row = localIndex / max(1, perRow)
         let col = localIndex % max(1, perRow)
         let colsInRow = min(perRow, laneCount - row * perRow)
-        let spacingX: CGFloat = laneCount <= 4 ? 58 : 52
-        let spacingY: CGFloat = 38
+        let spacingX: CGFloat = laneCount <= 4 ? 56 : 50
+        let spacingY: CGFloat = 34
         let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
-        let offsetY: CGFloat = 8 + CGFloat(row) * spacingY
-        let sway = sin(time * 1.4 + Double(globalIndex)) * 2.0
+        let offsetY: CGFloat = 6 + CGFloat(row) * spacingY
+        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.8
         return CGPoint(
             x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
-            y: min(648, max(125, base.y + offsetY))
+            y: min(554, max(125, base.y + offsetY))
         )
+    }
+}
+
+/// Glowing dashed road trail rendered along the active dice-walk edges so students clearly track every step.
+private struct AutoChessMapWalkTrail: View {
+    let points: [CGPoint]
+    let tint: Color
+    let progress: Double
+    let fade: Double
+
+    var body: some View {
+        Canvas { ctx, _ in
+            guard points.count >= 2 else { return }
+            var full = Path()
+            full.move(to: points[0])
+            for pt in points.dropFirst() { full.addLine(to: pt) }
+            ctx.stroke(
+                full,
+                with: .color(tint.opacity(0.32 * fade)),
+                style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round)
+            )
+            ctx.stroke(
+                full,
+                with: .color(Color(red: 1.0, green: 0.94, blue: 0.60).opacity(0.88 * fade)),
+                style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round, dash: [8, 7])
+            )
+            if let dest = points.last {
+                let r: CGFloat = 14 + CGFloat(progress) * 4
+                let ring = Path(ellipseIn: CGRect(x: dest.x - r, y: dest.y - r * 0.55, width: r * 2, height: r * 1.1))
+                ctx.stroke(ring, with: .color(Color.yellow.opacity(0.90 * fade)), lineWidth: 2.5)
+            }
+        }
+        .frame(width: 1280, height: 720)
+        .allowsHitTesting(false)
+    }
+}
+
+/// Persistent bottom roster bar on the World Map showing every student's live Star-Up XP progress,
+/// Egg-Hatch progress, real 3-slot Equipment icons (+forge), and real 3-slot Minion pixel sprites (+star/enhance).
+private struct AutoChessHeroRosterStrip: View {
+    let engine: AutoChessEngine
+    let catalog: GameCatalog
+
+    var body: some View {
+        let state = engine.state
+        let compact = state.heroes.count >= 5
+        HStack(spacing: compact ? 6 : 8) {
+            ForEach(Array(state.heroes.enumerated()), id: \.element.id) { idx, hero in
+                heroCard(hero: hero, index: idx, compact: compact)
+            }
+        }
+        .frame(maxWidth: 1256)
+    }
+
+    @ViewBuilder
+    private func heroCard(hero: AutoChessHero, index: Int, compact: Bool) -> some View {
+        let state = engine.state
+        let teamColor = state.config.mode.isTeamMode
+            ? AutoChessTeamTheme.color(for: hero.teamIndex)
+            : MiniGamePalette.side(index)
+        let faction = AutoChessEngine.faction(forClass: hero.classID)
+        let thresholds = engine.starThresholds
+        let xpInfo: (label: String, fraction: CGFloat, isResonance: Bool) = {
+            if hero.star < 5 {
+                let lo = thresholds[max(0, hero.star - 1)]
+                let hi = max(lo + 1, thresholds[min(4, hero.star)])
+                let cur = max(0, hero.xp - lo)
+                let span = max(1, hi - lo)
+                return ("\(hero.star)★→\(hero.star + 1)★ \(cur)/\(span)", CGFloat(min(1, Double(cur) / Double(span))), false)
+            } else {
+                let step = max(1, engine.resonanceStep)
+                let overflow = max(0, hero.xp - thresholds[4])
+                let cur = overflow % step
+                return ("5★+\(hero.resonance) \(cur)/\(step)", CGFloat(min(1, Double(cur) / Double(step))), true)
+            }
+        }()
+        let eggSpan = max(1, engine.eggInterval)
+        let eggCur = min(eggSpan, Int(floor(hero.eggProgress + 0.0001)))
+        let eggFrac = CGFloat(min(1, max(0, hero.eggProgress / Double(eggSpan))))
+        let hasPairMergeHint = hasMergePair(minions: hero.minions)
+
+        VStack(alignment: .leading, spacing: 5) {
+            // Row 1: Identity + Score + 3-Pip Energy Gauge
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(teamColor)
+                    .frame(width: 8, height: 8)
+                Text(faction.icon)
+                    .font(.system(size: 10.5))
+                Text(hero.name)
+                    .font(.system(size: compact ? 11.5 : 12.5, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                if !compact {
+                    let power = engine.heroCombatStats(for: hero, catalog: catalog).attack
+                    Text("⚔\(power)")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.white.opacity(0.70))
+                }
+                Spacer(minLength: 2)
+                Text("⭐\(hero.personalScore)")
+                    .font(.system(size: compact ? 11 : 12, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.36))
+                // 3-pip Shield Energy meter
+                HStack(spacing: 2) {
+                    Text("⚡")
+                        .font(.system(size: 9))
+                    ForEach(0..<3, id: \.self) { pip in
+                        Circle()
+                            .fill(pip < hero.batteries ? Color(red: 0.38, green: 0.90, blue: 1.0) : Color.white.opacity(0.20))
+                            .frame(width: 5.5, height: 5.5)
+                    }
+                }
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(Color.white.opacity(0.08), in: Capsule())
+            }
+
+            // Row 2: Live Star-Up XP Bar + Live Egg-Hatch Bar
+            HStack(spacing: 6) {
+                // Star-Up XP bar
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(xpInfo.label)
+                        .font(.system(size: 9.2, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(xpInfo.isResonance ? Color(red: 0.86, green: 0.66, blue: 1.0) : Color(red: 1.0, green: 0.88, blue: 0.45))
+                        .lineLimit(1)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.16))
+                            Capsule()
+                                .fill(
+                                    xpInfo.isResonance
+                                    ? LinearGradient(colors: [.purple, Color(red: 0.92, green: 0.56, blue: 1.0)], startPoint: .leading, endPoint: .trailing)
+                                    : LinearGradient(colors: [Color(red: 1.0, green: 0.68, blue: 0.16), Color(red: 1.0, green: 0.92, blue: 0.42)], startPoint: .leading, endPoint: .trailing)
+                                )
+                                .frame(width: max(4, geo.size.width * xpInfo.fraction))
+                        }
+                    }
+                    .frame(height: 5)
+                }
+
+                // Egg-Hatch bar
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("🥚 \(eggCur)/\(eggSpan)")
+                        .font(.system(size: 9.2, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(red: 0.62, green: 0.96, blue: 0.74))
+                        .lineLimit(1)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.16))
+                            Capsule()
+                                .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.78, blue: 0.48), Color(red: 0.56, green: 0.96, blue: 0.66)], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(3, geo.size.width * eggFrac))
+                        }
+                    }
+                    .frame(height: 5)
+                }
+                .frame(width: compact ? 54 : 66)
+            }
+
+            // Row 3: Real 3-Slot Equipment Icons + Real 3-Slot Minion Sprites
+            HStack(spacing: compact ? 5 : 7) {
+                // 3 Equipment Slots (Weapon / Armor / Accessory)
+                HStack(spacing: 3) {
+                    ForEach([ItemSlot.weapon, .armor, .accessory], id: \.self) { slot in
+                        equipmentSlotView(hero: hero, slot: slot, size: compact ? 24 : 28)
+                    }
+                }
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.18))
+                    .frame(width: 1, height: compact ? 22 : 26)
+
+                // 3 Minion Slots (actual pixel sprites + star + enhance!)
+                HStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { mIdx in
+                        let minion = mIdx < hero.minions.count ? hero.minions[mIdx] : nil
+                        minionSlotView(minion: minion, size: compact ? 26 : 30)
+                    }
+                }
+
+                if !compact {
+                    Spacer(minLength: 2)
+                    VStack(alignment: .trailing, spacing: 1.5) {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "pawprint.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text("\(hero.minions.count)/3")
+                                .font(.system(size: 9.8, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(Color(red: 0.72, green: 0.96, blue: 0.80))
+                        if hasPairMergeHint {
+                            Text("听牌!")
+                                .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 4).padding(.vertical, 0.5)
+                                .background(Color(red: 1.0, green: 0.86, blue: 0.28), in: Capsule())
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 7 : 9)
+        .padding(.vertical, 6.5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(red: 0.08, green: 0.11, blue: 0.16).opacity(0.86))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(teamColor.opacity(0.75), lineWidth: 1.4)
+        )
+        .shadow(color: .black.opacity(0.38), radius: 6, y: 3)
+    }
+
+    @ViewBuilder
+    private func equipmentSlotView(hero: AutoChessHero, slot: ItemSlot, size: CGFloat) -> some View {
+        let itemID = hero.equipped[slot]
+        let itemDef = itemID.flatMap { try? catalog.item($0) }
+        let forge = hero.forgeLevels[slot, default: 0]
+        let rank = itemID.map { AutoChessEngine.equipmentTierRank($0, catalog: catalog) } ?? 0
+        let borderColor: Color = {
+            switch rank {
+            case 5: return Color(red: 0.36, green: 0.94, blue: 1.0)
+            case 4: return Color(red: 1.0, green: 0.78, blue: 0.24)
+            case 3: return Color(red: 0.78, green: 0.48, blue: 1.0)
+            case 2: return Color(red: 0.36, green: 0.72, blue: 1.0)
+            case 1: return Color.white.opacity(0.45)
+            default: return Color.white.opacity(0.16)
+            }
+        }()
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(itemID == nil ? Color.white.opacity(0.05) : borderColor.opacity(0.16))
+            if let itemID, let itemDef {
+                Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: size - 4))
+                    .interpolation(.none)
+                    .resizable()
+                    .frame(width: size - 4, height: size - 4)
+            } else {
+                Image(systemName: slot == .weapon ? "flame" : (slot == .armor ? "shield" : "sparkles"))
+                    .font(.system(size: size * 0.40, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.24))
+            }
+            if forge > 0 {
+                Text("+\(forge)")
+                    .font(.system(size: 7.5, weight: .black, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 2.5)
+                    .background(Color.orange.opacity(0.92), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .offset(x: 2, y: 2)
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(borderColor, lineWidth: itemID == nil ? 0.8 : 1.3)
+        )
+    }
+
+    @ViewBuilder
+    private func minionSlotView(minion: AutoChessMinion?, size: CGFloat) -> some View {
+        let borderColor: Color = {
+            guard let m = minion else { return Color.white.opacity(0.14) }
+            switch m.star {
+            case 3: return Color(red: 1.0, green: 0.84, blue: 0.22)
+            case 2: return Color(red: 0.56, green: 0.84, blue: 1.0)
+            default: return Color(red: 0.50, green: 0.88, blue: 0.64)
+            }
+        }()
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(minion == nil ? Color.white.opacity(0.04) : borderColor.opacity(0.16))
+            if let m = minion {
+                HD2DMonster(id: m.species, height: size - 4, mirrored: false)
+                    .frame(width: size - 2, height: size - 2)
+                    .clipped()
+                Text("\(m.star)★")
+                    .font(.system(size: 7.2, weight: .black, design: .rounded))
+                    .foregroundStyle(m.star >= 3 ? .black : .white)
+                    .padding(.horizontal, 2.5)
+                    .background((m.star >= 3 ? Color.yellow : Color.black.opacity(0.76)), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .offset(x: -1, y: -1)
+                if m.enhanceLevel > 0 {
+                    Text("+\(m.enhanceLevel)")
+                        .font(.system(size: 7.0, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 2)
+                        .background(Color.purple.opacity(0.9), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .offset(x: 1, y: 1)
+                }
+            } else {
+                Image(systemName: "pawprint.fill")
+                    .font(.system(size: size * 0.34, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.20))
+            }
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(borderColor, style: StrokeStyle(lineWidth: minion == nil ? 0.8 : 1.3, dash: minion == nil ? [3, 2] : []))
+        )
+    }
+
+    private func hasMergePair(minions: [AutoChessMinion]) -> Bool {
+        var counts: [String: Int] = [:]
+        for m in minions where m.star < 3 {
+            let key = "\(m.species)#\(m.star)"
+            counts[key, default: 0] += 1
+            if counts[key]! >= 2 { return true }
+        }
+        return false
     }
 }
 
@@ -1324,9 +1722,30 @@ enum AutoChessVisualAudit {
             AutoChessStudentSetup(id: "s4", name: "小芳", classID: "paladin", teamIndex: 0)
         ]
 
-        // 1. Meadow World Map (Solo, idle at CampTent)
+        // 1. Meadow World Map (Solo, idle at CampTent — richly populated gear, minions & progress bars!)
         let cfg1 = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 8, mapTheme: .meadow)
         startOrLog(config: cfg1, students: soloStudents)
+        if var eng = coord.engine {
+            for _ in 0..<5 { _ = eng.recordAnswer(studentID: "s1", kind: .bookHighlight, catalog: catalog) }
+            for _ in 0..<8 { _ = eng.recordAnswer(studentID: "s2", kind: .bookPraise, catalog: catalog) }
+            for _ in 0..<4 { _ = eng.recordAnswer(studentID: "s3", kind: .bookPraise, catalog: catalog) }
+            for _ in 0..<7 { _ = eng.recordAnswer(studentID: "s4", kind: .bookHighlight, catalog: catalog) }
+            _ = try? eng.equipOrForge(studentID: "s1", itemID: "greatSword", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s1", itemID: "runeArmor", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s1", itemID: "greatSword", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s2", itemID: "huntingBow", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s2", itemID: "actionRing", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s3", itemID: "legendaryStaff", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s4", itemID: "starlightBlade", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s4", itemID: "starlightArmor", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s4", itemID: "starlightCharm", catalog: catalog)
+            eng.grantMinion(to: "s1", species: "stoneGuardian", star: 2)
+            eng.grantMinion(to: "s2", species: "hopShroom", star: 1)
+            eng.grantMinion(to: "s2", species: "hopShroom", star: 1)
+            eng.grantMinion(to: "s3", species: "shadowOwl", star: 1)
+            eng.grantMinion(to: "s4", species: "wolf", star: 3)
+            coord.replaceEngineForAudit(eng)
+        }
         warmSync()
         let topo1 = AutoChessWorldTopology.build(config: cfg1, board: coord.engine?.state.mapBoard)
         let snap1 = waitMetalSnapshot(topology: topo1, cleared: 0, current: 1)
@@ -1343,7 +1762,7 @@ enum AutoChessVisualAudit {
             coord.replaceEngineForAudit(AutoChessEngine(state: st))
         }
         warmSync()
-        let topo2 = AutoChessWorldTopology.build(config: cfg2)
+        let topo2 = AutoChessWorldTopology.build(config: cfg2, board: coord.engine?.state.mapBoard)
         let snap2 = waitMetalSnapshot(topology: topo2, cleared: 2, current: 3)
         savePNG(snap2, name: "00_raw_metal_sky.png")
         savePNG(renderStageImage(staticBackdrop: snap2), name: "02_world_sky_solo.png")
@@ -1362,7 +1781,7 @@ enum AutoChessVisualAudit {
         coord.marchStartedAt = Date().addingTimeInterval(-0.65)
         coord.marchActive = true
         warmSync()
-        let topo3 = AutoChessWorldTopology.build(config: cfg3)
+        let topo3 = AutoChessWorldTopology.build(config: cfg3, board: coord.engine?.state.mapBoard)
         let snap3 = waitMetalSnapshot(topology: topo3, cleared: 0, current: 1)
         savePNG(snap3, name: "00_raw_metal_meadow_2team.png")
         savePNG(renderStageImage(staticBackdrop: snap3), name: "03_world_meadow_2team_march.png")
@@ -1490,7 +1909,7 @@ enum AutoChessVisualAudit {
         warmSync()
         savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")
 
-        // 9. Post-Battle Victory & Remaining-Time Speed Bonus Settlement Popup!
+        // 9. Post-Battle Victory & Per-Student Damage / Tanking / MVP Telemetry Settlement Popup!
         coord.pendingBattleSummary = AutoChessBattleSummary(
             stage: 2,
             totalStages: 6,
@@ -1502,7 +1921,13 @@ enum AutoChessVisualAudit {
             winningTeamIndex: 0,
             timeBonusPoints: [0: 5, 1: 2],
             interTeamEvents: ["⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", "🔥 红队率先破盾！团队 +2 分并触发狂暴压制！"],
-            isFinalStage: false
+            isFinalStage: false,
+            heroStats: [
+                "r1": AutoChessHeroBattleStats(studentID: "r1", heroDamage: 268, minionDamage: 144, shieldBreakDamage: 112, damageTaken: 315, shieldAbsorbed: 84, healingDone: 28, chargeHits: 2, quizCorrect: 2, quizAnswered: 2),
+                "r2": AutoChessHeroBattleStats(studentID: "r2", heroDamage: 382, minionDamage: 196, shieldBreakDamage: 138, damageTaken: 62, shieldAbsorbed: 12, healingDone: 0, chargeHits: 0, quizCorrect: 2, quizAnswered: 2),
+                "b1": AutoChessHeroBattleStats(studentID: "b1", heroDamage: 214, minionDamage: 98, shieldBreakDamage: 88, damageTaken: 274, shieldAbsorbed: 60, healingDone: 42, chargeHits: 1, quizCorrect: 1, quizAnswered: 2),
+                "b2": AutoChessHeroBattleStats(studentID: "b2", heroDamage: 305, minionDamage: 128, shieldBreakDamage: 95, damageTaken: 84, shieldAbsorbed: 18, healingDone: 0, chargeHits: 0, quizCorrect: 2, quizAnswered: 2)
+            ]
         )
         savePNG(renderStageImage(), name: "09_battle_victory_summary.png")
         coord.pendingBattleSummary = nil
@@ -1746,6 +2171,21 @@ enum AutoChessVisualAudit {
             AutoChessStudentSetup(id: "b2", name: "蓝二", classID: "archmage", teamIndex: 1)
         ]
         startOrLog(config: cfg18, students: team2Students)
+        if var eng = coord.engine {
+            for _ in 0..<4 { _ = eng.recordAnswer(studentID: "r1", kind: .bookHighlight, catalog: catalog) }
+            for _ in 0..<6 { _ = eng.recordAnswer(studentID: "r2", kind: .bookHighlight, catalog: catalog) }
+            for _ in 0..<4 { _ = eng.recordAnswer(studentID: "b1", kind: .bookPraise, catalog: catalog) }
+            for _ in 0..<5 { _ = eng.recordAnswer(studentID: "b2", kind: .bookHighlight, catalog: catalog) }
+            _ = try? eng.equipOrForge(studentID: "r1", itemID: "greatSword", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "r2", itemID: "huntingBow", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "b1", itemID: "runeArmor", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "b2", itemID: "legendaryStaff", catalog: catalog)
+            eng.grantMinion(to: "r1", species: "wolf", star: 2)
+            eng.grantMinion(to: "r2", species: "goblinArcher", star: 1)
+            eng.grantMinion(to: "b1", species: "stoneGuardian", star: 1)
+            eng.grantMinion(to: "b2", species: "shadowOwl", star: 2)
+            coord.replaceEngineForAudit(eng)
+        }
         warmSync()
         coord.rollExpeditionDice(forTeam: 0)
         let topo18 = AutoChessWorldTopology.build(config: cfg18, board: coord.engine?.state.mapBoard)

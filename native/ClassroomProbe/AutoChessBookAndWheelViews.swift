@@ -87,34 +87,65 @@ struct AutoChessBookTopBar: View {
                                 let teamColor = state.config.mode.isTeamMode
                                     ? AutoChessTeamTheme.color(for: hero.teamIndex)
                                     : MiniGamePalette.side(state.heroes.firstIndex(where: { $0.id == hero.id }) ?? 0)
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(teamColor)
-                                        .frame(width: 8, height: 8)
-                                    Text(hero.name)
-                                        .font(.system(size: 11, weight: .bold))
-                                        .lineLimit(1)
-                                    Text("\(hero.personalScore)")
-                                        .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.42))
-                                    Text("\(hero.star)★")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(.cyan)
-                                    if hero.batteries > 0 {
-                                        Text("⚡\(hero.batteries)")
-                                            .font(.system(size: 10, weight: .heavy))
-                                            .foregroundStyle(.yellow)
+                                let xpFrac: CGFloat = {
+                                    let th = eng.starThresholds
+                                    if hero.star < 5 {
+                                        let lo = th[max(0, hero.star - 1)]
+                                        let hi = max(lo + 1, th[min(4, hero.star)])
+                                        return CGFloat(max(0, min(1, Double(hero.xp - lo) / Double(hi - lo))))
                                     }
-                                    if burst != nil {
-                                        Text("★+\(burst!.points)")
-                                            .font(.system(size: 10, weight: .black))
-                                            .foregroundStyle(.yellow)
-                                            .transition(.scale.combined(with: .opacity))
+                                    let overflow = max(0, hero.xp - th[4])
+                                    return CGFloat(Double(overflow % max(1, eng.resonanceStep)) / Double(max(1, eng.resonanceStep)))
+                                }()
+                                VStack(spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(teamColor)
+                                            .frame(width: 7.5, height: 7.5)
+                                        Text(hero.name)
+                                            .font(.system(size: 11, weight: .bold))
+                                            .lineLimit(1)
+                                        Text("⭐\(hero.personalScore)")
+                                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.42))
+                                        Text("\(hero.star)★")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.cyan)
+                                        HStack(spacing: 2) {
+                                            Image(systemName: "pawprint.fill")
+                                                .font(.system(size: 8, weight: .bold))
+                                            Text("\(hero.minions.count)/3")
+                                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                                .monospacedDigit()
+                                        }
+                                        .foregroundStyle(Color(red: 0.68, green: 0.96, blue: 0.78))
+                                        if hero.batteries > 0 {
+                                            Text("⚡\(hero.batteries)")
+                                                .font(.system(size: 10, weight: .heavy))
+                                                .foregroundStyle(.yellow)
+                                        }
+                                        if burst != nil {
+                                            Text("★+\(burst!.points)")
+                                                .font(.system(size: 10, weight: .black))
+                                                .foregroundStyle(.yellow)
+                                                .transition(.scale.combined(with: .opacity))
+                                        }
                                     }
+                                    // Live golden Star-Up progress bar right inside each student pill!
+                                    GeometryReader { bg in
+                                        ZStack(alignment: .leading) {
+                                            Capsule().fill(Color.white.opacity(0.18))
+                                            Capsule()
+                                                .fill(hero.star >= 5 ? Color.purple : Color(red: 1.0, green: 0.84, blue: 0.30))
+                                                .frame(width: max(4, bg.size.width * xpFrac))
+                                        }
+                                    }
+                                    .frame(height: 3.5)
                                 }
-                                .padding(.horizontal, 7)
-                                .frame(height: 24)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .frame(height: 30)
                                 .background(
                                     Color.white.opacity((interactive && dropTargets.hover == hero.id) ? 0.42 : (burst != nil ? 0.28 : 0.14)),
                                     in: Capsule()

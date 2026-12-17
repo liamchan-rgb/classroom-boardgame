@@ -1272,6 +1272,11 @@ public struct AutoChessEngine: Codable, Equatable {
             state.mapBoard = board
         }
 
+        var initialHeroStats: [String: AutoChessHeroBattleStats] = [:]
+        for hero in state.heroes {
+            initialHeroStats[hero.id] = AutoChessHeroBattleStats(studentID: hero.id)
+        }
+
         let timeLimit: Double = resolvedKind == .finalBoss ? 90 : (resolvedKind == .teamShowdown ? 75 : 60)
         let battle = AutoChessBattleState(
             stage: stage,
@@ -1280,7 +1285,8 @@ public struct AutoChessEngine: Codable, Equatable {
             timeLimit: timeLimit,
             timeRemaining: timeLimit,
             interTeamEvents: openingHighlights,
-            nextBorderCrateAt: openingCrateDelay
+            nextBorderCrateAt: openingCrateDelay,
+            heroStats: initialHeroStats
         )
         state.activeBattle = battle
         state.updatedAt = now
@@ -1376,6 +1382,7 @@ public struct AutoChessEngine: Codable, Equatable {
                             weights[t, default: 0] += Double(cDmg)
                         }
                         distributeDamage(dealt, by: weights, into: &lane.damageByTeam)
+                        recordHeroDamageAttribution(dealt: dealt, output: stepCombat, into: &battle.heroStats)
                     }
                     if lane.mobHP <= 0 {
                         lane.pendingLaneDamage = 0
@@ -1408,7 +1415,7 @@ public struct AutoChessEngine: Codable, Equatable {
                             }
                         }
                     } else {
-                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: false, catalog: catalog)
+                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: false, catalog: catalog, heroStats: &battle.heroStats)
                         if hit.didDamage { enemyAttackLaneSet.insert(lane.laneIndex) }
                         defeatedMinionIDs.append(contentsOf: hit.defeatedMinions)
                     }
@@ -1438,6 +1445,7 @@ public struct AutoChessEngine: Codable, Equatable {
                                 lane.bossHP = lockHP
                                 damageDealtByLaneThisTick[lane.laneIndex, default: 0] += actual
                                 distributeDamage(actual, by: weights, into: &lane.damageByTeam)
+                                recordHeroDamageAttribution(dealt: actual, output: stepCombat, into: &battle.heroStats)
                                 lane.triggeredShields += 1
                                 lane.shieldActive = true
                                 lane.shieldMaxHP = max(30, lane.bossMaxHP / 4)
@@ -1448,12 +1456,14 @@ public struct AutoChessEngine: Codable, Equatable {
                                 lane.bossHP -= rawDamage
                                 damageDealtByLaneThisTick[lane.laneIndex, default: 0] += rawDamage
                                 distributeDamage(rawDamage, by: weights, into: &lane.damageByTeam)
+                                recordHeroDamageAttribution(dealt: rawDamage, output: stepCombat, into: &battle.heroStats)
                             }
                         } else {
                             let actual = min(lane.bossHP, rawDamage)
                             lane.bossHP -= actual
                             damageDealtByLaneThisTick[lane.laneIndex, default: 0] += actual
                             distributeDamage(actual, by: weights, into: &lane.damageByTeam)
+                            recordHeroDamageAttribution(dealt: actual, output: stepCombat, into: &battle.heroStats)
                             if lane.bossHP <= 0 {
                                 lane.bossHP = 0
                                 lane.completed = true
@@ -1466,7 +1476,7 @@ public struct AutoChessEngine: Codable, Equatable {
                         }
                     }
                     if !lane.completed && !lane.shieldActive {
-                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: true, catalog: catalog)
+                        let hit = applyEnemyRetaliationAndRegen(in: &lane, dt: subDt, isBoss: true, catalog: catalog, heroStats: &battle.heroStats)
                         if hit.didDamage { enemyAttackLaneSet.insert(lane.laneIndex) }
                         defeatedMinionIDs.append(contentsOf: hit.defeatedMinions)
                     }
@@ -1825,7 +1835,14 @@ public struct AutoChessEngine: Codable, Equatable {
 
             case .candySwapHeal:
                 for (hid, var vital) in battle.lanes[srcIdx].heroVitals where vital.alive {
+                    let beforeHP = vital.hp
                     vital.hp = min(vital.maxHP, vital.hp + max(2, (vital.maxHP * 35) / 100))
+                    let healed = max(0, vital.hp - beforeHP)
+                    if healed > 0 {
+                        var st = battle.heroStats[hid] ?? AutoChessHeroBattleStats(studentID: hid)
+                        st.healingDone += healed
+                        battle.heroStats[hid] = st
+                    }
                     battle.lanes[srcIdx].heroVitals[hid] = vital
                 }
                 for (mid, curHP) in battle.lanes[srcIdx].minionHP {
@@ -1889,6 +1906,10 @@ public struct AutoChessEngine: Codable, Equatable {
         var revengeMultiplier = 1.0
 
         for entry in answers {
+            var hs = battle.heroStats[entry.studentID] ?? AutoChessHeroBattleStats(studentID: entry.studentID)
+            hs.quizAnswered += 1
+            if entry.correct { hs.quizCorrect += 1 }
+            battle.heroStats[entry.studentID] = hs
             if entry.correct {
                 let beforeScore = state.heroes.first(where: { $0.id == entry.studentID })?.personalScore ?? 0
                 _ = recordAnswer(studentID: entry.studentID, kind: .quiz(stars: stars), catalog: catalog, now: now)
@@ -1933,6 +1954,7 @@ public struct AutoChessEngine: Codable, Equatable {
             var batteriesConsumed = 0
             var burstPower = 0.0
             var damageShareWeights: [Int: Double] = [:]
+            var heroBurstWeights: [String: Double] = [:]
 
             for entry in correctAnswers {
                 guard let hIdx = state.heroes.firstIndex(where: { $0.id == entry.studentID }) else { continue }
@@ -1960,6 +1982,7 @@ public struct AutoChessEngine: Codable, Equatable {
                     * blessingMult
                 burstPower += unitBurst
                 damageShareWeights[hero.teamIndex, default: 0] += unitBurst
+                heroBurstWeights[hero.id, default: 0] += unitBurst
             }
 
             let totalBurst = max(lane.shieldHP + 15, Int((burstPower * revengeMultiplier * 2.2).rounded()))
@@ -1968,6 +1991,22 @@ public struct AutoChessEngine: Codable, Equatable {
             let bossDamage = min(lane.bossHP, totalBurst)
             lane.bossHP = max(0, lane.bossHP - bossDamage)
             distributeDamage(bossDamage, by: damageShareWeights, into: &lane.damageByTeam)
+            if bossDamage > 0 {
+                let sumW = heroBurstWeights.values.reduce(0, +)
+                if sumW > 0 {
+                    var rem = bossDamage
+                    let keys = heroBurstWeights.keys.sorted()
+                    for (i, sid) in keys.enumerated() {
+                        let share = (i == keys.count - 1)
+                            ? max(0, rem)
+                            : min(rem, max(0, Int((Double(bossDamage) * ((heroBurstWeights[sid] ?? 0) / sumW)).rounded())))
+                        rem -= share
+                        var hs = battle.heroStats[sid] ?? AutoChessHeroBattleStats(studentID: sid)
+                        hs.shieldBreakDamage += share
+                        battle.heroStats[sid] = hs
+                    }
+                }
+            }
 
             // Rally fallen frontline minions back at 60% HP on shield shatter so they charge back into the fray.
             for (minionID, currentHP) in lane.minionHP where currentHP <= 0 {
@@ -2102,6 +2141,41 @@ public struct AutoChessEngine: Codable, Equatable {
         var dpsByTeam: [Int: Double] = [:]
         var chargeDamageByTeam: [Int: Int] = [:]
         var charges: [AutoChessChargeImpact] = []
+        var heroDPSByOwner: [String: Double] = [:]
+        var minionDPSByOwner: [String: Double] = [:]
+        var heroChargeByOwner: [String: Int] = [:]
+        var minionChargeByOwner: [String: Int] = [:]
+        var chargeHitsByOwner: [String: Int] = [:]
+    }
+
+    private func recordHeroDamageAttribution(
+        dealt: Int,
+        output: LaneStepCombatOutput,
+        into heroStats: inout [String: AutoChessHeroBattleStats]
+    ) {
+        guard dealt > 0 else { return }
+        for (sid, hits) in output.chargeHitsByOwner where hits > 0 {
+            var hs = heroStats[sid] ?? AutoChessHeroBattleStats(studentID: sid)
+            hs.chargeHits += hits
+            heroStats[sid] = hs
+        }
+        var weights: [(sid: String, isHero: Bool, w: Double)] = []
+        for (sid, v) in output.heroDPSByOwner where v > 0 { weights.append((sid, true, v)) }
+        for (sid, v) in output.minionDPSByOwner where v > 0 { weights.append((sid, false, v)) }
+        for (sid, v) in output.heroChargeByOwner where v > 0 { weights.append((sid, true, Double(v) * 4.0)) }
+        for (sid, v) in output.minionChargeByOwner where v > 0 { weights.append((sid, false, Double(v) * 4.0)) }
+        let sum = weights.reduce(0.0) { $0 + $1.w }
+        guard sum > 0 else { return }
+        var rem = dealt
+        for (i, entry) in weights.enumerated() {
+            let share = (i == weights.count - 1)
+                ? max(0, rem)
+                : min(rem, max(0, Int((Double(dealt) * (entry.w / sum)).rounded())))
+            rem -= share
+            var hs = heroStats[entry.sid] ?? AutoChessHeroBattleStats(studentID: entry.sid)
+            if entry.isHero { hs.heroDamage += share } else { hs.minionDamage += share }
+            heroStats[entry.sid] = hs
+        }
     }
 
     private func ensureUnitPositions(in lane: inout AutoChessLaneBattle, catalog: GameCatalog) {
@@ -2306,6 +2380,9 @@ public struct AutoChessEngine: Codable, Equatable {
                     if !wasEngaged && pos.traveledSinceContact >= chargeMinRunUp {
                         let burst = max(4, Int((baseAttack * chargeMult * hitBonus).rounded()))
                         out.chargeDamageByTeam[hero.teamIndex, default: 0] += burst
+                        if pos.isHero { out.heroChargeByOwner[hero.id, default: 0] += burst }
+                        else { out.minionChargeByOwner[hero.id, default: 0] += burst }
+                        out.chargeHitsByOwner[hero.id, default: 0] += 1
                         out.charges.append(AutoChessChargeImpact(
                             laneIndex: lane.laneIndex,
                             unitID: unitID,
@@ -2324,7 +2401,10 @@ public struct AutoChessEngine: Codable, Equatable {
                     pos.engaged = true
                     pos.traveledSinceContact = 0
                     pos.motion = .engaged
-                    out.dpsByTeam[hero.teamIndex, default: 0] += baseAttack * engagedMult * effSpeed * hitBonus
+                    let dps = baseAttack * engagedMult * effSpeed * hitBonus
+                    out.dpsByTeam[hero.teamIndex, default: 0] += dps
+                    if pos.isHero { out.heroDPSByOwner[hero.id, default: 0] += dps }
+                    else { out.minionDPSByOwner[hero.id, default: 0] += dps }
                 } else {
                     let currentGap = max(0, lane.enemyFrontX - pos.depthX)
                     let exposed = !lane.frontlineHolding && currentGap <= exposedDangerGap
@@ -2335,7 +2415,10 @@ public struct AutoChessEngine: Codable, Equatable {
                     pos.traveledSinceContact = 0
                     pos.motion = exposed ? .exposed : .holding
                     let formationMult = exposed ? exposedPenaltyMult : (lane.frontlineHolding ? protectedVolleyMult : 1.0)
-                    out.dpsByTeam[hero.teamIndex, default: 0] += baseAttack * effSpeed * hitBonus * formationMult
+                    let dps = baseAttack * effSpeed * hitBonus * formationMult
+                    out.dpsByTeam[hero.teamIndex, default: 0] += dps
+                    if pos.isHero { out.heroDPSByOwner[hero.id, default: 0] += dps }
+                    else { out.minionDPSByOwner[hero.id, default: 0] += dps }
                 }
                 lane.unitPositions[unitID] = pos
             }
@@ -2380,7 +2463,8 @@ public struct AutoChessEngine: Codable, Equatable {
         in lane: inout AutoChessLaneBattle,
         dt: Double,
         isBoss: Bool,
-        catalog: GameCatalog
+        catalog: GameCatalog,
+        heroStats: inout [String: AutoChessHeroBattleStats]
     ) -> (didDamage: Bool, defeatedMinions: [UUID]) {
         var didDamage = false
         var defeatedMinions: [UUID] = []
@@ -2401,14 +2485,24 @@ public struct AutoChessEngine: Codable, Equatable {
                 case .none: pct = 0
                 }
                 guard pct > 0 else { continue }
+                var healedTotal = 0
                 if var vital = lane.heroVitals[hero.id] {
+                    let before = vital.hp
                     vital.hp = min(vital.maxHP, vital.hp + max(1, Int((Double(vital.maxHP) * pct).rounded())))
+                    healedTotal += max(0, vital.hp - before)
                     lane.heroVitals[hero.id] = vital
                 }
                 for m in visibleMinions(for: hero) where (lane.minionHP[m.id] ?? 0) > 0 {
                     let cap = lane.minionMaxHP[m.id] ?? (lane.minionHP[m.id] ?? 1)
                     let cur = lane.minionHP[m.id] ?? 0
-                    lane.minionHP[m.id] = min(cap, cur + max(1, Int((Double(cap) * pct).rounded())))
+                    let next = min(cap, cur + max(1, Int((Double(cap) * pct).rounded())))
+                    healedTotal += max(0, next - cur)
+                    lane.minionHP[m.id] = next
+                }
+                if healedTotal > 0 {
+                    var hs = heroStats[hero.id] ?? AutoChessHeroBattleStats(studentID: hero.id)
+                    hs.healingDone += healedTotal
+                    heroStats[hero.id] = hs
                 }
             }
         }
@@ -2452,19 +2546,28 @@ public struct AutoChessEngine: Codable, Equatable {
             let stats = heroCombatStats(for: hero, catalog: catalog)
             let mitigation = target.motion == .exposed ? 0.0 : stats.armorMitigation
             var remaining = max(1, Int((Double(rawHit) * (1.0 - mitigation)).rounded()))
+            var absorbedByShield = 0
+            var hpLost = 0
             if vital.shield > 0 {
                 let absorbed = min(vital.shield, remaining)
                 vital.shield -= absorbed
                 remaining -= absorbed
+                absorbedByShield = absorbed
                 didDamage = true
             }
             if remaining > 0 {
                 // Keep a 15% survival floor during passive auto-attacks so classroom squads always reach the Boss quiz.
                 let floorHP = max(1, (vital.maxHP * 15) / 100)
                 let nextHP = max(floorHP, vital.hp - remaining)
+                hpLost = max(0, vital.hp - nextHP)
                 if nextHP < vital.hp { didDamage = true }
                 vital.hp = nextHP
             }
+            let totalAbsorbed = absorbedByShield + max(hpLost, remaining)
+            var hs = heroStats[target.ownerID] ?? AutoChessHeroBattleStats(studentID: target.ownerID)
+            hs.damageTaken += totalAbsorbed
+            hs.shieldAbsorbed += absorbedByShield
+            heroStats[target.ownerID] = hs
             lane.heroVitals[target.unitID] = vital
         } else if let minionUUID = UUID(uuidString: target.unitID),
                   let owner = state.heroes.first(where: { $0.id == target.ownerID }),
@@ -2474,6 +2577,10 @@ public struct AutoChessEngine: Codable, Equatable {
             let dealt = max(1, Int((Double(rawHit) * (1.0 - mitigation)).rounded()))
             let current = lane.minionHP[minionUUID] ?? 0
             let next = max(0, current - dealt)
+            let actualTaken = max(1, current - next)
+            var hs = heroStats[target.ownerID] ?? AutoChessHeroBattleStats(studentID: target.ownerID)
+            hs.damageTaken += actualTaken
+            heroStats[target.ownerID] = hs
             lane.minionHP[minionUUID] = next
             didDamage = true
             if next == 0 {
@@ -3040,16 +3147,15 @@ public struct AutoChessEngine: Codable, Equatable {
         var startNodeByTeam: [Int: Int] = [:]
 
         if teamCount == 1 {
-            // 7 spacious branching landmarks across 1280×720:
-            // Camp(1) -> ForkEntry(2) -> [Upper(3)->Upper(5), Lower(4)->Lower(6)] -> BattleGate(7)
+            // 7 spacious branching landmarks cleanly above the bottom Hero Roster Strip (y = 212...490):
             let w = pickDistinctWonders(count: 5)
-            let n1 = AutoChessMapNode(id: 1, lane: 0, stage: stage, depth: 0, branch: 0, kind: .camp, title: stage == 1 ? "林间大营" : "第\(stage - 1)关营地", x: 142, y: 406, nextIDs: [2])
-            let n2 = AutoChessMapNode(id: 2, lane: 0, stage: stage, depth: 1, branch: 0, kind: w[0], title: w[0].shortTitle, x: 356, y: 406, nextIDs: [3, 4])
-            let n3 = AutoChessMapNode(id: 3, lane: 0, stage: stage, depth: 2, branch: 0, kind: w[1], title: "上路·\(w[1].shortTitle)", x: 618, y: 248, nextIDs: [5])
-            let n4 = AutoChessMapNode(id: 4, lane: 0, stage: stage, depth: 2, branch: 1, kind: w[2], title: "下路·\(w[2].shortTitle)", x: 618, y: 556, nextIDs: [6])
-            let n5 = AutoChessMapNode(id: 5, lane: 0, stage: stage, depth: 3, branch: 0, kind: w[3], title: "上路·\(w[3].shortTitle)", x: 874, y: 266, nextIDs: [7])
-            let n6 = AutoChessMapNode(id: 6, lane: 0, stage: stage, depth: 3, branch: 1, kind: w[4], title: "下路·\(w[4].shortTitle)", x: 874, y: 540, nextIDs: [7])
-            let n7 = AutoChessMapNode(id: 7, lane: 0, stage: stage, depth: 4, branch: 0, kind: gateKind, title: gateTitle, x: 1126, y: 406, nextIDs: [])
+            let n1 = AutoChessMapNode(id: 1, lane: 0, stage: stage, depth: 0, branch: 0, kind: .camp, title: stage == 1 ? "林间大营" : "第\(stage - 1)关营地", x: 142, y: 356, nextIDs: [2])
+            let n2 = AutoChessMapNode(id: 2, lane: 0, stage: stage, depth: 1, branch: 0, kind: w[0], title: w[0].shortTitle, x: 356, y: 356, nextIDs: [3, 4])
+            let n3 = AutoChessMapNode(id: 3, lane: 0, stage: stage, depth: 2, branch: 0, kind: w[1], title: "上路·\(w[1].shortTitle)", x: 618, y: 224, nextIDs: [5])
+            let n4 = AutoChessMapNode(id: 4, lane: 0, stage: stage, depth: 2, branch: 1, kind: w[2], title: "下路·\(w[2].shortTitle)", x: 618, y: 486, nextIDs: [6])
+            let n5 = AutoChessMapNode(id: 5, lane: 0, stage: stage, depth: 3, branch: 0, kind: w[3], title: "上路·\(w[3].shortTitle)", x: 874, y: 238, nextIDs: [7])
+            let n6 = AutoChessMapNode(id: 6, lane: 0, stage: stage, depth: 3, branch: 1, kind: w[4], title: "下路·\(w[4].shortTitle)", x: 874, y: 472, nextIDs: [7])
+            let n7 = AutoChessMapNode(id: 7, lane: 0, stage: stage, depth: 4, branch: 0, kind: gateKind, title: gateTitle, x: 1126, y: 356, nextIDs: [])
             nodes = [n1, n2, n3, n4, n5, n6, n7]
             edges = [
                 AutoChessMapEdge(fromID: 1, toID: 2, lane: 0),
@@ -3062,20 +3168,20 @@ public struct AutoChessEngine: Codable, Equatable {
             ]
             startNodeByTeam[0] = 1
         } else if teamCount == 2 {
-            // 2-Team Diamond Branching Expedition (Red top band y=196..346, Blue bottom band y=458..604)
+            // 2-Team Diamond Branching Expedition above bottom Hero Roster Strip (Red y=184..296, Blue y=402..514)
             let sharedGate = isFinal || isShowdown
             let sharedGateID = 900
-            let centersY: [Double] = [270, 532]
+            let centersY: [Double] = [240, 458]
             for (laneIdx, teamID) in teams.enumerated() {
                 let base = (laneIdx + 1) * 100
                 let cy = centersY[min(laneIdx, centersY.count - 1)]
                 let w = pickDistinctWonders(count: 4)
                 let gateID = sharedGate ? sharedGateID : (base + 5)
                 let camp = AutoChessMapNode(id: base, lane: laneIdx, stage: stage, depth: 0, branch: 0, kind: .camp, title: "\(Self.teamLabel(teamID))大营", x: 138, y: cy, nextIDs: [base + 1, base + 2])
-                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 432, y: cy - 66, nextIDs: [base + 3])
-                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 432, y: cy + 66, nextIDs: [base + 4])
-                let u2 = AutoChessMapNode(id: base + 3, lane: laneIdx, stage: stage, depth: 2, branch: 0, kind: w[2], title: "上·\(w[2].shortTitle)", x: 758, y: cy - 58, nextIDs: [gateID])
-                let l2 = AutoChessMapNode(id: base + 4, lane: laneIdx, stage: stage, depth: 2, branch: 1, kind: w[3], title: "下·\(w[3].shortTitle)", x: 758, y: cy + 58, nextIDs: [gateID])
+                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 432, y: cy - 56, nextIDs: [base + 3])
+                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 432, y: cy + 56, nextIDs: [base + 4])
+                let u2 = AutoChessMapNode(id: base + 3, lane: laneIdx, stage: stage, depth: 2, branch: 0, kind: w[2], title: "上·\(w[2].shortTitle)", x: 758, y: cy - 50, nextIDs: [gateID])
+                let l2 = AutoChessMapNode(id: base + 4, lane: laneIdx, stage: stage, depth: 2, branch: 1, kind: w[3], title: "下·\(w[3].shortTitle)", x: 758, y: cy + 50, nextIDs: [gateID])
                 nodes.append(contentsOf: [camp, u1, l1, u2, l2])
                 if !sharedGate {
                     let g = AutoChessMapNode(id: gateID, lane: laneIdx, stage: stage, depth: 3, branch: 0, kind: gateKind, title: "\(Self.teamLabel(teamID))·\(gateKind.shortTitle)", x: 1110, y: cy, nextIDs: [])
@@ -3092,21 +3198,21 @@ public struct AutoChessEngine: Codable, Equatable {
                 startNodeByTeam[teamID] = base
             }
             if sharedGate {
-                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 402, nextIDs: []))
+                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 350, nextIDs: []))
             }
         } else {
-            // 3-Team Compact Branching Lanes (Red y=204, Blue y=402, Yellow y=596)
+            // 3-Team Compact Branching Lanes above bottom Hero Roster Strip (Red y=194, Blue y=354, Yellow y=506)
             let sharedGate = isFinal || isShowdown
             let sharedGateID = 900
-            let centersY: [Double] = [206, 404, 594]
+            let centersY: [Double] = [194, 354, 506]
             for (laneIdx, teamID) in teams.enumerated() {
                 let base = (laneIdx + 1) * 100
                 let cy = centersY[min(laneIdx, centersY.count - 1)]
                 let w = pickDistinctWonders(count: 3)
                 let gateID = sharedGate ? sharedGateID : (base + 4)
                 let camp = AutoChessMapNode(id: base, lane: laneIdx, stage: stage, depth: 0, branch: 0, kind: .camp, title: "\(Self.teamLabel(teamID))大营", x: 136, y: cy, nextIDs: [base + 1, base + 2])
-                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 468, y: cy - 44, nextIDs: [base + 3])
-                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 468, y: cy + 44, nextIDs: [base + 3])
+                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 468, y: cy - 36, nextIDs: [base + 3])
+                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 468, y: cy + 36, nextIDs: [base + 3])
                 let mid = AutoChessMapNode(id: base + 3, lane: laneIdx, stage: stage, depth: 2, branch: 0, kind: w[2], title: w[2].shortTitle, x: 804, y: cy, nextIDs: [gateID])
                 nodes.append(contentsOf: [camp, u1, l1, mid])
                 if !sharedGate {
@@ -3123,7 +3229,7 @@ public struct AutoChessEngine: Codable, Equatable {
                 startNodeByTeam[teamID] = base
             }
             if sharedGate {
-                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 404, nextIDs: []))
+                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 354, nextIDs: []))
             }
         }
 
@@ -3319,8 +3425,8 @@ public struct AutoChessEngine: Codable, Equatable {
             }
         }
 
-        // Credit distance steps (even if stopping cleanly at the Rally Gate, credit full dice stride for fair milestones!).
-        let distanceCredit = max(actualStepsMoved, steps)
+        // Credit distance steps using the die's milestone weight (so 3/4 rolls push milestones fast while keeping hops readable!).
+        let distanceCredit = max(actualStepsMoved, face.milestoneSteps)
         prog.totalSteps += distanceCredit
 
         let landed = nodeByID[prog.currentNodeID] ?? board.nodes[0]

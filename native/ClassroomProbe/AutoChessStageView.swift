@@ -2428,39 +2428,182 @@ private struct AutoChessBattleSummaryOverlay: View {
                     }
                 }
 
-                // Compact Hero Scoreboard Grid (2 columns)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    ForEach(Array(ranked.enumerated()), id: \.element.id) { idx, hero in
-                        let bestMinion = hero.minions.max(by: { $0.star < $1.star })
+                // Per-Student Combat Telemetry Report (Damage / Tanking / Healing / Shield Break + MVP Badges!)
+                let statsMap = summary.heroStats
+                let rankedByDamage = engine.state.heroes.sorted { lhs, rhs in
+                    let ld = statsMap[lhs.id]?.totalDamage ?? 0
+                    let rd = statsMap[rhs.id]?.totalDamage ?? 0
+                    if ld != rd { return ld > rd }
+                    return lhs.personalScore > rhs.personalScore
+                }
+                let maxDmg = max(1, rankedByDamage.map { statsMap[$0.id]?.totalDamage ?? 0 }.max() ?? 1)
+                let maxTaken = max(1, rankedByDamage.map { statsMap[$0.id]?.damageTaken ?? 0 }.max() ?? 1)
+                let topDamageID = rankedByDamage.first(where: { (statsMap[$0.id]?.totalDamage ?? 0) > 0 })?.id
+                let topTankID = rankedByDamage.max(by: { (statsMap[$0.id]?.damageTaken ?? 0) < (statsMap[$1.id]?.damageTaken ?? 0) })
+                    .flatMap { (statsMap[$0.id]?.damageTaken ?? 0) > 0 ? $0.id : nil }
+                let topBreakID = rankedByDamage.max(by: { (statsMap[$0.id]?.shieldBreakDamage ?? 0) < (statsMap[$1.id]?.shieldBreakDamage ?? 0) })
+                    .flatMap { (statsMap[$0.id]?.shieldBreakDamage ?? 0) > 0 ? $0.id : nil }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        Text("本场个人战报（输出 / 承伤 / 破盾）")
+                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .foregroundStyle(GameTheme.ink)
+                        Spacer()
                         HStack(spacing: 8) {
-                            Text(idx == 0 ? "👑" : "#\(idx + 1)")
-                                .font(.system(size: 15, weight: .black))
-                                .frame(width: 28)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(hero.name)
-                                    .font(.system(size: 16, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(GameTheme.ink)
-                                Text("\(hero.star)★" + (bestMinion.map { " · 最高跟班 \($0.star)★" } ?? ""))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(GameTheme.muted)
-                            }
-                            Spacer()
-                            Text("\(hero.personalScore) 分")
-                                .font(.system(size: 18, weight: .black, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(GameTheme.primary)
+                            Label("英雄伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.28))
+                            Label("跟班伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.92, green: 0.62, blue: 0.14))
+                            Label("破盾爆发", systemImage: "circle.fill").foregroundStyle(Color.purple)
+                            Label("承伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.14, green: 0.56, blue: 0.76))
                         }
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(idx == 0 ? Color.yellow.opacity(0.20) : Color.white.opacity(0.82), in: RoundedRectangle(cornerRadius: 12))
+                        .font(.system(size: 10.5, weight: .bold))
+                    }
+
+                    ForEach(Array(rankedByDamage.enumerated()), id: \.element.id) { idx, hero in
+                        let st = statsMap[hero.id] ?? AutoChessHeroBattleStats(studentID: hero.id)
+                        let tColor = engine.state.config.mode.isTeamMode
+                            ? AutoChessTeamTheme.color(for: hero.teamIndex)
+                            : MiniGamePalette.side(idx)
+                        let dmgTotal = st.totalDamage
+                        let heroFrac = CGFloat(st.heroDamage) / CGFloat(maxDmg)
+                        let minFrac = CGFloat(st.minionDamage) / CGFloat(maxDmg)
+                        let brkFrac = CGFloat(st.shieldBreakDamage) / CGFloat(maxDmg)
+                        let tankFrac = CGFloat(st.damageTaken) / CGFloat(maxTaken)
+
+                        HStack(spacing: 10) {
+                            // Rank + Name + MVP Awards
+                            HStack(spacing: 6) {
+                                Text(idx == 0 ? "👑" : "#\(idx + 1)")
+                                    .font(.system(size: 14, weight: .black))
+                                    .frame(width: 24)
+                                Circle().fill(tColor).frame(width: 9, height: 9)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 4) {
+                                        Text(hero.name)
+                                            .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                            .foregroundStyle(GameTheme.ink)
+                                            .lineLimit(1)
+                                        Text("\(hero.star)★")
+                                            .font(.system(size: 11, weight: .black))
+                                            .foregroundStyle(Color(red: 0.78, green: 0.52, blue: 0.08))
+                                        if hero.id == topDamageID {
+                                            Text("⚔️输出MVP")
+                                                .font(.system(size: 9.5, weight: .black))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                                .background(Color(red: 0.86, green: 0.28, blue: 0.24), in: Capsule())
+                                        }
+                                        if hero.id == topTankID {
+                                            Text("🛡️铁壁")
+                                                .font(.system(size: 9.5, weight: .black))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                                .background(Color(red: 0.14, green: 0.54, blue: 0.72), in: Capsule())
+                                        }
+                                        if hero.id == topBreakID && hero.id != topDamageID {
+                                            Text("⚡破盾")
+                                                .font(.system(size: 9.5, weight: .black))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                                .background(Color.purple, in: Capsule())
+                                        }
+                                    }
+                                    HStack(spacing: 6) {
+                                        Text("总分 ⭐\(hero.personalScore)")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(GameTheme.primary)
+                                        Text("跟班 \(hero.minions.count)/3")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(GameTheme.muted)
+                                        if st.healingDone > 0 {
+                                            Text("💚治 +\(st.healingDone)")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.green)
+                                        }
+                                        if st.quizAnswered > 0 {
+                                            Text("✓答 \(st.quizCorrect)/\(st.quizAnswered)")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(.purple)
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(width: 248, alignment: .leading)
+
+                            // Stacked Damage Bar (Hero + Minion + Shield Break)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("输出 \(dmgTotal)")
+                                        .font(.system(size: 11.5, weight: .black, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Color(red: 0.78, green: 0.24, blue: 0.20))
+                                    Spacer()
+                                    Text("英\(st.heroDamage) · 班\(st.minionDamage)" + (st.shieldBreakDamage > 0 ? " · 盾\(st.shieldBreakDamage)" : ""))
+                                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(GameTheme.muted)
+                                }
+                                GeometryReader { g in
+                                    HStack(spacing: 0) {
+                                        Rectangle()
+                                            .fill(Color(red: 0.88, green: 0.34, blue: 0.28))
+                                            .frame(width: max(st.heroDamage > 0 ? 3 : 0, g.size.width * heroFrac))
+                                        Rectangle()
+                                            .fill(Color(red: 0.92, green: 0.62, blue: 0.14))
+                                            .frame(width: max(st.minionDamage > 0 ? 3 : 0, g.size.width * minFrac))
+                                        Rectangle()
+                                            .fill(Color.purple)
+                                            .frame(width: max(st.shieldBreakDamage > 0 ? 3 : 0, g.size.width * brkFrac))
+                                        Spacer(minLength: 0)
+                                    }
+                                    .background(Color.black.opacity(0.08))
+                                    .clipShape(Capsule())
+                                }
+                                .frame(height: 8)
+                            }
+                            .frame(maxWidth: .infinity)
+
+                            // Tanking / Shield Absorbed Bar
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("承伤 \(st.damageTaken)")
+                                        .font(.system(size: 11.5, weight: .black, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Color(red: 0.10, green: 0.48, blue: 0.68))
+                                    Spacer()
+                                    if st.shieldAbsorbed > 0 {
+                                        Text("盾抵 \(st.shieldAbsorbed)")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(.cyan)
+                                    }
+                                }
+                                GeometryReader { g in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.black.opacity(0.08))
+                                        Capsule()
+                                            .fill(Color(red: 0.14, green: 0.56, blue: 0.76))
+                                            .frame(width: max(st.damageTaken > 0 ? 4 : 0, g.size.width * tankFrac))
+                                    }
+                                }
+                                .frame(height: 8)
+                            }
+                            .frame(width: 170)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(idx == 0 ? Color.yellow.opacity(0.16) : Color.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(idx == 0 ? Color.orange.opacity(0.45) : Color.black.opacity(0.06), lineWidth: 1)
+                        )
                     }
                 }
 
                 Text("请老师点击下方按钮确认收下战果并继续 →")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     .foregroundStyle(GameTheme.muted)
             }
-            .padding(24)
-            .frame(width: 760)
+            .padding(20)
+            .frame(width: 890)
             .background(Color(red: 0.97, green: 0.99, blue: 0.99).opacity(0.97), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(gradeColor, lineWidth: 3))
             .shadow(color: .black.opacity(0.45), radius: 26, y: 12)

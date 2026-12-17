@@ -1031,6 +1031,47 @@ public struct AutoChessBorderCrate: Codable, Equatable, Identifiable {
     }
 }
 
+/// Per-student combat statistics accumulated over a single stage battle for post-battle MVP summaries.
+public struct AutoChessHeroBattleStats: Codable, Equatable, Identifiable {
+    public var id: String { studentID }
+    public var studentID: String
+    public var heroDamage: Int
+    public var minionDamage: Int
+    public var shieldBreakDamage: Int
+    public var damageTaken: Int
+    public var shieldAbsorbed: Int
+    public var healingDone: Int
+    public var chargeHits: Int
+    public var quizCorrect: Int
+    public var quizAnswered: Int
+
+    public var totalDamage: Int { heroDamage + minionDamage + shieldBreakDamage }
+
+    public init(
+        studentID: String,
+        heroDamage: Int = 0,
+        minionDamage: Int = 0,
+        shieldBreakDamage: Int = 0,
+        damageTaken: Int = 0,
+        shieldAbsorbed: Int = 0,
+        healingDone: Int = 0,
+        chargeHits: Int = 0,
+        quizCorrect: Int = 0,
+        quizAnswered: Int = 0
+    ) {
+        self.studentID = studentID
+        self.heroDamage = heroDamage
+        self.minionDamage = minionDamage
+        self.shieldBreakDamage = shieldBreakDamage
+        self.damageTaken = damageTaken
+        self.shieldAbsorbed = shieldAbsorbed
+        self.healingDone = healingDone
+        self.chargeHits = chargeHits
+        self.quizCorrect = quizCorrect
+        self.quizAnswered = quizAnswered
+    }
+}
+
 /// Complete active battle snapshot persisted across picture-book round-trips and saves.
 public struct AutoChessBattleState: Codable, Equatable {
     public var stage: Int
@@ -1056,6 +1097,8 @@ public struct AutoChessBattleState: Codable, Equatable {
     public var nextCrateDividerCursor: Int
     /// Cumulative barrier-breaking interactions fired during this stage.
     public var totalCrossLaneEvents: Int
+    /// Per-student damage, tanking, healing & shield-break telemetry for post-battle summary.
+    public var heroStats: [String: AutoChessHeroBattleStats]
 
     public init(
         stage: Int,
@@ -1076,7 +1119,8 @@ public struct AutoChessBattleState: Codable, Equatable {
         activeBorderCrate: AutoChessBorderCrate? = nil,
         nextBorderCrateAt: Double = 3.5,
         nextCrateDividerCursor: Int = 0,
-        totalCrossLaneEvents: Int = 0
+        totalCrossLaneEvents: Int = 0,
+        heroStats: [String: AutoChessHeroBattleStats] = [:]
     ) {
         self.stage = stage
         self.kind = kind
@@ -1097,6 +1141,7 @@ public struct AutoChessBattleState: Codable, Equatable {
         self.nextBorderCrateAt = nextBorderCrateAt
         self.nextCrateDividerCursor = nextCrateDividerCursor
         self.totalCrossLaneEvents = totalCrossLaneEvents
+        self.heroStats = heroStats
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1105,6 +1150,7 @@ public struct AutoChessBattleState: Codable, Equatable {
         case firstMobClearTeam, firstShieldBreakTeam, firstFinishTeam
         case interTeamEvents, timedOut
         case activeBorderCrate, nextBorderCrateAt, nextCrateDividerCursor, totalCrossLaneEvents
+        case heroStats
     }
 
     public init(from decoder: Decoder) throws {
@@ -1129,6 +1175,7 @@ public struct AutoChessBattleState: Codable, Equatable {
         nextBorderCrateAt = try c.decodeIfPresent(Double.self, forKey: .nextBorderCrateAt) ?? 3.5
         nextCrateDividerCursor = try c.decodeIfPresent(Int.self, forKey: .nextCrateDividerCursor) ?? 0
         totalCrossLaneEvents = try c.decodeIfPresent(Int.self, forKey: .totalCrossLaneEvents) ?? 0
+        heroStats = try c.decodeIfPresent([String: AutoChessHeroBattleStats].self, forKey: .heroStats) ?? [:]
     }
 }
 
@@ -1374,6 +1421,14 @@ public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
 
     public var baseSteps: Int {
         switch self {
+        case .precision1, .buffSkill, .disruptSkill: return 1
+        case .steady2, .stride3, .tailwind4: return 2
+        }
+    }
+
+    /// Distance credit counted toward the 4-step Expedition Milestone bar (keeps map hops readable while rewarding big rolls!).
+    public var milestoneSteps: Int {
+        switch self {
         case .precision1: return 1
         case .steady2, .buffSkill, .disruptSkill: return 2
         case .stride3: return 3
@@ -1387,8 +1442,8 @@ public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
         case .steady2: return "🎲 2·稳进"
         case .stride3: return "🎲 3·疾行"
         case .tailwind4: return "🎲 4·顺风"
-        case .buffSkill: return "✨ 2·自强技"
-        case .disruptSkill: return "🧨 2·扰敌技"
+        case .buffSkill: return "✨ 1·自强技"
+        case .disruptSkill: return "🧨 1·扰敌技"
         }
     }
 
@@ -1396,10 +1451,10 @@ public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
         switch self {
         case .precision1: return "走 1 格 · 落点奇遇双倍收获！"
         case .steady2: return "走 2 格 · 稳步收集沿途奇遇"
-        case .stride3: return "走 3 格 · 加速冲刺里程碑大奖"
-        case .tailwind4: return "走 4 格 · 疾风冲刺直逼战门与里程碑！"
-        case .buffSkill: return "走 2 格 · 答对 1 题立即发动自强特技！"
-        case .disruptSkill: return "走 2 格 · 答对 1 题向领先对手发动扰敌技！"
+        case .stride3: return "走 2 格 · 里程碑进度 +3 步！"
+        case .tailwind4: return "走 2 格 · 顺风里程碑进度 +4 步！"
+        case .buffSkill: return "走 1 格 · 答对 1 题立即发动自强特技！"
+        case .disruptSkill: return "走 1 格 · 答对 1 题向领先对手发动扰敌技！"
         }
     }
 }
