@@ -463,33 +463,33 @@ struct AutoChessWheelPublicOverlay: View {
                                 .foregroundStyle(.white)
                         }
 
-                        Text("正在为 \(hero.name) 抽取奖励")
-                            .font(.system(size: 30, weight: .black, design: .rounded))
+                        Text(hero.name)
+                            .font(.system(size: 32, weight: .black, design: .rounded))
                             .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.45))
 
-                        Text("当前：\(hero.personalScore) 分 · \(hero.star)★ 主英雄 · \(hero.minions.count) 只跟班")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.86))
+                        HStack(spacing: 12) {
+                            Text("⭐ \(hero.personalScore)")
+                            Text("\(hero.star)★")
+                            HStack(spacing: 3) {
+                                Image(systemName: "pawprint.fill")
+                                Text("\(hero.minions.count)/3")
+                            }
+                        }
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.88))
 
                         if let result = autoChess.wheelLastResult, result.studentID == hero.id {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Label("抽中：\(result.title)", systemImage: "gift.fill")
-                                    .font(.system(size: 22, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(Color(red: 1.0, green: 0.92, blue: 0.48))
-                                Text("已化作流光直接飞入 \(hero.name) 的自走棋队列并生效！")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(.green)
-                            }
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
-                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.yellow.opacity(0.8), lineWidth: 1.5))
-                            .transition(.scale.combined(with: .opacity))
+                            Label(result.title, systemImage: "gift.fill")
+                                .font(.system(size: 22, weight: .heavy, design: .rounded))
+                                .foregroundStyle(Color(red: 1.0, green: 0.92, blue: 0.48))
+                                .padding(16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.yellow.opacity(0.8), lineWidth: 1.5))
+                                .transition(.scale.combined(with: .opacity))
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("本档奖池：")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(.white.opacity(0.7))
                                 ForEach(Array(autoChess.wheelPoolEntries.enumerated()), id: \.offset) { _, e in
                                     Text("• \(e.title)")
                                         .font(.system(size: 15, weight: .semibold))

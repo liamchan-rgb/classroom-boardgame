@@ -1624,8 +1624,9 @@ private struct AutoChessStageObservedCanvas: View {
             Spacer()
             if state.config.mode.isTeamMode {
                 HStack(spacing: 16) {
-                    Text("⚔️ 第 \(battle?.stage ?? state.currentStage)/\(state.config.totalStages) 关")
+                    Text("⚔️ \(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
                         .font(.system(size: 17, weight: .black, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(MiniGamePalette.goldBright)
 
                     Divider().frame(height: 22).background(Color.white.opacity(0.4))
@@ -1661,8 +1662,9 @@ private struct AutoChessStageObservedCanvas: View {
                 let goal = state.config.targetScore
                 let crowns = state.heroes.filter(\.reachedPersonalGoal).count
                 HStack(spacing: 14) {
-                    Text("⚔️ 第 \(battle?.stage ?? state.currentStage)/\(state.config.totalStages) 关")
+                    Text("⚔️ \(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
                         .font(.system(size: 17, weight: .black, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(MiniGamePalette.goldBright)
 
                     ZStack(alignment: .leading) {
@@ -1677,8 +1679,9 @@ private struct AutoChessStageObservedCanvas: View {
                         .monospacedDigit()
                         .foregroundStyle(.white)
 
-                    Text("👑 \(crowns)/\(state.heroes.count) 达标")
+                    Text("👑 \(crowns)/\(state.heroes.count)")
                         .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.45))
 
                     if let battle, !battle.finished {
@@ -1702,9 +1705,9 @@ private struct AutoChessStageObservedCanvas: View {
         let tint: Color = paused ? .purple : (urgent ? .red : (eval.grade == "S" ? Color(red: 0.96, green: 0.72, blue: 0.14) : Color(red: 0.24, green: 0.72, blue: 0.50)))
         return HStack(spacing: 5) {
             Image(systemName: paused ? "pause.circle.fill" : "timer")
-            Text(paused ? "答题暂停 \(secs)s" : "\(secs)s")
+            Text("\(secs)s")
                 .monospacedDigit()
-            Text("\(eval.grade)级 +\(eval.bonus)分")
+            Text("\(eval.grade) +\(eval.bonus)")
                 .font(.system(size: 12, weight: .black, design: .rounded))
                 .padding(.horizontal, 6).padding(.vertical, 1.5)
                 .background(Color.black.opacity(0.32), in: Capsule())
@@ -2342,65 +2345,48 @@ private struct AutoChessBattleSummaryOverlay: View {
         }()
         let headline: String = {
             if summary.timedOut {
-                return "⏱ 第 \(summary.stage) 关 时间到 · 本场结算"
+                return "⏱ 第 \(summary.stage) 关"
             }
             if engine.state.config.mode.isTeamMode, let winTeam = summary.winningTeamIndex {
-                return "🏆 \(AutoChessTeamTheme.badge(for: winTeam)) \(AutoChessTeamTheme.name(for: winTeam)) 率先击破第 \(summary.stage) 关！"
+                return "🏆 \(AutoChessTeamTheme.badge(for: winTeam)) \(AutoChessTeamTheme.name(for: winTeam)) · 第 \(summary.stage) 关"
             }
-            return "🏆 第 \(summary.stage) 关 战斗大捷！"
+            return "🏆 第 \(summary.stage) 关"
         }()
         let topBonus = summary.timeBonusPoints.values.max() ?? 0
-        let ranked = engine.state.heroes.sorted { $0.personalScore > $1.personalScore }
 
         ZStack {
             Color.black.opacity(0.56)
-            VStack(spacing: 14) {
-                HStack(spacing: 16) {
+            VStack(spacing: 12) {
+                HStack(spacing: 14) {
                     ZStack {
                         Circle()
                             .fill(LinearGradient(colors: [gradeColor, gradeColor.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 72, height: 72)
+                            .frame(width: 64, height: 64)
                             .overlay(Circle().stroke(Color.white, lineWidth: 3))
                             .shadow(color: gradeColor.opacity(0.5), radius: 10)
-                        VStack(spacing: -2) {
-                            Text(summary.clearGrade)
-                                .font(.system(size: 36, weight: .black, design: .rounded))
-                            Text("速通评级")
-                                .font(.system(size: 9, weight: .heavy))
-                        }
-                        .foregroundStyle(.white)
+                        Text(summary.clearGrade)
+                            .font(.system(size: 36, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text(headline)
                             .font(.system(size: 26, weight: .black, design: .rounded))
                             .foregroundStyle(GameTheme.ink)
                         HStack(spacing: 10) {
-                            Label("剩余时间 \(summary.timeRemaining)s / \(summary.timeLimit)s", systemImage: "timer")
+                            Label("\(summary.timeRemaining)s / \(summary.timeLimit)s", systemImage: "timer")
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .monospacedDigit()
                                 .foregroundStyle(GameTheme.primary)
                             if topBonus > 0 {
-                                Text("⚡ 计时加分 +\(topBonus) 分")
-                                    .font(.system(size: 15, weight: .black, design: .rounded))
+                                Text("⭐ +\(topBonus)")
+                                    .font(.system(size: 14, weight: .black, design: .rounded))
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 10).padding(.vertical, 3)
+                                    .padding(.horizontal, 9).padding(.vertical, 2.5)
                                     .background(gradeColor, in: Capsule())
                             }
                         }
                     }
                     Spacer()
-                }
-
-                if !summary.interTeamEvents.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(summary.interTeamEvents.prefix(2).enumerated()), id: \.offset) { _, ev in
-                            Text(ev)
-                                .font(.system(size: 14, weight: .bold, design: .rounded))
-                                .foregroundStyle(Color(red: 0.72, green: 0.30, blue: 0.06))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 if engine.state.config.mode.isTeamMode {
@@ -2409,20 +2395,20 @@ private struct AutoChessBattleSummaryOverlay: View {
                             let bonus = summary.timeBonusPoints[row.teamIndex] ?? 0
                             HStack(spacing: 8) {
                                 Text("\(AutoChessTeamTheme.badge(for: row.teamIndex)) \(AutoChessTeamTheme.name(for: row.teamIndex))")
-                                    .font(.system(size: 17, weight: .black, design: .rounded))
+                                    .font(.system(size: 16, weight: .black, design: .rounded))
                                 Spacer()
                                 if bonus > 0 {
-                                    Text("+\(bonus)时间分")
+                                    Text("⏱ +\(bonus)")
                                         .font(.system(size: 12, weight: .black))
                                         .padding(.horizontal, 7).padding(.vertical, 2)
                                         .background(Color.white.opacity(0.22), in: Capsule())
                                 }
-                                Text("\(row.score) 分")
-                                    .font(.system(size: 20, weight: .black, design: .rounded))
+                                Text("⭐ \(row.score)")
+                                    .font(.system(size: 19, weight: .black, design: .rounded))
                                     .monospacedDigit()
                             }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
                             .background(AutoChessTeamTheme.color(for: row.teamIndex), in: RoundedRectangle(cornerRadius: 14))
                         }
                     }
@@ -2445,15 +2431,12 @@ private struct AutoChessBattleSummaryOverlay: View {
                     .flatMap { (statsMap[$0.id]?.shieldBreakDamage ?? 0) > 0 ? $0.id : nil }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 12) {
-                        Text("本场个人战报（输出 / 承伤 / 破盾）")
-                            .font(.system(size: 13, weight: .black, design: .rounded))
-                            .foregroundStyle(GameTheme.ink)
+                    HStack(spacing: 10) {
                         Spacer()
-                        HStack(spacing: 8) {
-                            Label("英雄伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.28))
-                            Label("跟班伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.92, green: 0.62, blue: 0.14))
-                            Label("破盾爆发", systemImage: "circle.fill").foregroundStyle(Color.purple)
+                        HStack(spacing: 10) {
+                            Label("英雄", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.28))
+                            Label("跟班", systemImage: "circle.fill").foregroundStyle(Color(red: 0.92, green: 0.62, blue: 0.14))
+                            Label("破盾", systemImage: "circle.fill").foregroundStyle(Color.purple)
                             Label("承伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.14, green: 0.56, blue: 0.76))
                         }
                         .font(.system(size: 10.5, weight: .bold))
@@ -2471,7 +2454,6 @@ private struct AutoChessBattleSummaryOverlay: View {
                         let tankFrac = CGFloat(st.damageTaken) / CGFloat(maxTaken)
 
                         HStack(spacing: 10) {
-                            // Rank + Name + MVP Awards
                             HStack(spacing: 6) {
                                 Text(idx == 0 ? "👑" : "#\(idx + 1)")
                                     .font(.system(size: 14, weight: .black))
@@ -2487,7 +2469,7 @@ private struct AutoChessBattleSummaryOverlay: View {
                                             .font(.system(size: 11, weight: .black))
                                             .foregroundStyle(Color(red: 0.78, green: 0.52, blue: 0.08))
                                         if hero.id == topDamageID {
-                                            Text("⚔️输出MVP")
+                                            Text("⚔️MVP")
                                                 .font(.system(size: 9.5, weight: .black))
                                                 .foregroundStyle(.white)
                                                 .padding(.horizontal, 5).padding(.vertical, 1.5)
@@ -2508,37 +2490,39 @@ private struct AutoChessBattleSummaryOverlay: View {
                                                 .background(Color.purple, in: Capsule())
                                         }
                                     }
-                                    HStack(spacing: 6) {
-                                        Text("总分 ⭐\(hero.personalScore)")
+                                    HStack(spacing: 7) {
+                                        Text("⭐\(hero.personalScore)")
                                             .font(.system(size: 10.5, weight: .bold))
                                             .foregroundStyle(GameTheme.primary)
-                                        Text("跟班 \(hero.minions.count)/3")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(GameTheme.muted)
+                                        HStack(spacing: 2) {
+                                            Image(systemName: "pawprint.fill").font(.system(size: 8.5))
+                                            Text("\(hero.minions.count)/3").font(.system(size: 10, weight: .semibold))
+                                        }
+                                        .foregroundStyle(GameTheme.muted)
                                         if st.healingDone > 0 {
-                                            Text("💚治 +\(st.healingDone)")
+                                            Text("💚+\(st.healingDone)")
                                                 .font(.system(size: 10, weight: .bold))
                                                 .foregroundStyle(.green)
                                         }
                                         if st.quizAnswered > 0 {
-                                            Text("✓答 \(st.quizCorrect)/\(st.quizAnswered)")
+                                            Text("✓\(st.quizCorrect)/\(st.quizAnswered)")
                                                 .font(.system(size: 10, weight: .bold))
                                                 .foregroundStyle(.purple)
                                         }
                                     }
                                 }
                             }
-                            .frame(width: 248, alignment: .leading)
+                            .frame(width: 236, alignment: .leading)
 
                             // Stacked Damage Bar (Hero + Minion + Shield Break)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text("输出 \(dmgTotal)")
+                                    Text("⚔️ \(dmgTotal)")
                                         .font(.system(size: 11.5, weight: .black, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(Color(red: 0.78, green: 0.24, blue: 0.20))
                                     Spacer()
-                                    Text("英\(st.heroDamage) · 班\(st.minionDamage)" + (st.shieldBreakDamage > 0 ? " · 盾\(st.shieldBreakDamage)" : ""))
+                                    Text("\(st.heroDamage) · \(st.minionDamage)" + (st.shieldBreakDamage > 0 ? " · \(st.shieldBreakDamage)" : ""))
                                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(GameTheme.muted)
@@ -2566,13 +2550,13 @@ private struct AutoChessBattleSummaryOverlay: View {
                             // Tanking / Shield Absorbed Bar
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text("承伤 \(st.damageTaken)")
+                                    Text("🛡️ \(st.damageTaken)")
                                         .font(.system(size: 11.5, weight: .black, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(Color(red: 0.10, green: 0.48, blue: 0.68))
                                     Spacer()
                                     if st.shieldAbsorbed > 0 {
-                                        Text("盾抵 \(st.shieldAbsorbed)")
+                                        Text("💠\(st.shieldAbsorbed)")
                                             .font(.system(size: 9.5, weight: .bold))
                                             .foregroundStyle(.cyan)
                                     }
@@ -2587,7 +2571,7 @@ private struct AutoChessBattleSummaryOverlay: View {
                                 }
                                 .frame(height: 8)
                             }
-                            .frame(width: 170)
+                            .frame(width: 165)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(idx == 0 ? Color.yellow.opacity(0.16) : Color.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 12))
@@ -2597,13 +2581,9 @@ private struct AutoChessBattleSummaryOverlay: View {
                         )
                     }
                 }
-
-                Text("请老师点击下方按钮确认收下战果并继续 →")
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(GameTheme.muted)
             }
             .padding(20)
-            .frame(width: 890)
+            .frame(width: 860)
             .background(Color(red: 0.97, green: 0.99, blue: 0.99).opacity(0.97), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(gradeColor, lineWidth: 3))
             .shadow(color: .black.opacity(0.45), radius: 26, y: 12)
@@ -2628,47 +2608,48 @@ struct AutoChessTeacherBattleBar: View {
             VStack(alignment: .leading, spacing: 8) {
                 // Priority 1: Post-battle confirmation bar so every battle has a crystal-clear confirm action!
                 if let summary = autoChess.pendingBattleSummary {
-                    HStack(spacing: 10) {
-                        Label("🏆 第 \(summary.stage) 关结算（\(summary.clearGrade)级 · 剩 \(summary.timeRemaining)s）", systemImage: "checkmark.seal.fill")
+                    HStack(spacing: 8) {
+                        Label("\(summary.clearGrade) · \(summary.timeRemaining)s", systemImage: "checkmark.seal.fill")
                             .font(.subheadline.bold())
+                            .monospacedDigit()
                             .foregroundStyle(.orange)
                         Spacer(minLength: 4)
                         if summary.isFinalStage {
                             Button {
                                 autoChess.confirmBattleSummary(action: .worldMap)
                             } label: {
-                                Label("🏆 确认并开启课终荣誉榜", systemImage: "trophy.fill")
+                                Label("荣誉榜", systemImage: "trophy.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         } else {
                             Button {
                                 autoChess.confirmBattleSummary(action: .worldMap)
                             } label: {
-                                Label("✅ 确认并返回大地图", systemImage: "map.fill")
+                                Label("大地图", systemImage: "map.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
 
                             Button {
                                 autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
                             } label: {
-                                Label("📖 确认并回绘本", systemImage: "book.pages.fill")
+                                Label("绘本", systemImage: "book.pages.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
 
                             Button {
                                 autoChess.confirmBattleSummary(action: .nextStage)
                             } label: {
-                                Label("⚔️ 直接进第 \(state.currentStage) 关", systemImage: "flame.fill")
+                                Label("第\(state.currentStage)关", systemImage: "flame.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
                     }
                 } else {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 7) {
                         Button {
                             onGoBook()
                         } label: {
-                            Label("📖 回到绘本", systemImage: "book.pages.fill")
+                            Label("绘本", systemImage: "book.pages.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
 
@@ -2676,14 +2657,14 @@ struct AutoChessTeacherBattleBar: View {
                             Button {
                                 autoChess.skipMarch()
                             } label: {
-                                Label("跳过行军", systemImage: "forward.fill")
+                                Label("跳过", systemImage: "forward.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         } else if autoChess.prepWaterfallActive {
                             Button {
                                 autoChess.skipPrepWaterfall()
                             } label: {
-                                Label("跳过整备", systemImage: "forward.fill")
+                                Label("跳过", systemImage: "forward.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         } else if activeBattle == nil || activeBattle?.finished == true {
@@ -2699,118 +2680,110 @@ struct AutoChessTeacherBattleBar: View {
 
                             if let fork = forkProgress, let board {
                                 let nodeMap = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
-                                let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: fork.teamIndex) : "全班"
                                 let badges = ["①", "②", "③"]
                                 let tints: [Color] = [.teal, .indigo, .orange]
-                                HStack(spacing: 6) {
-                                    Text("🔀 \(tName)选路：")
-                                        .font(.caption.bold())
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.triangle.branch")
                                         .foregroundStyle(.orange)
                                     ForEach(Array(fork.pendingBranchChoices.prefix(3).enumerated()), id: \.offset) { idx, nodeID in
                                         if let target = nodeMap[nodeID] {
                                             Button {
                                                 autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: target.id)
                                             } label: {
-                                                Text("\(badges[idx]) \(target.kind.icon)\(target.kind.shortTitle)")
-                                                    .font(.caption.bold())
+                                                Text("\(badges[idx]) \(target.kind.icon)")
+                                                    .font(.subheadline.bold())
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tints[idx % tints.count], prominent: true))
                                         }
                                     }
                                 }
                             } else if let pending = pendingSkill {
-                                let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: pending.teamIndex) : "全班"
-                                HStack(spacing: 6) {
+                                HStack(spacing: 5) {
                                     Button {
                                         game.openAutoChessQuizDock(context: .mapSkill(teamIndex: pending.teamIndex, skill: pending.skill), autoDraw: false)
                                     } label: {
-                                        Label("⚡ \(tName)答题发动 \(pending.skill.title)", systemImage: "bolt.circle.fill")
+                                        Label(pending.skill.title, systemImage: "bolt.circle.fill")
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: true))
 
-                                    Button("跳过") {
+                                    Button {
                                         autoChess.skipPendingMapSkill()
+                                    } label: {
+                                        Image(systemName: "forward.end.fill")
                                     }
                                     .buttonStyle(GlassIconButtonStyle())
                                 }
                             } else {
-                                // Per-team AP-backed Dice Roll buttons + quick +1 AP boost
+                                // Per-team AP-backed Dice Roll buttons + compact +1 AP pill
                                 HStack(spacing: 5) {
                                     ForEach(eng.activeTeamIndices, id: \.self) { tIdx in
                                         let ap = board?.teamProgress[tIdx]?.actionPoints ?? 0
                                         let isTeam = state.config.mode.isTeamMode
                                         let tTint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : Color.teal
-                                        let label = isTeam
-                                            ? "🎲 \(AutoChessTeamTheme.name(for: tIdx))掷骰 (\(ap)点)"
-                                            : "🎲 掷骰探险 (\(ap)点)"
-                                        HStack(spacing: 3) {
+                                        HStack(spacing: 2.5) {
                                             Button {
                                                 autoChess.rollExpeditionDice(forTeam: tIdx)
                                             } label: {
-                                                Text(label)
-                                                    .font(.caption.bold())
+                                                HStack(spacing: 4) {
+                                                    if isTeam {
+                                                        Circle().fill(.white.opacity(0.9)).frame(width: 7, height: 7)
+                                                    }
+                                                    Image(systemName: "die.face.5.fill")
+                                                    Text("🦶\(ap)")
+                                                        .monospacedDigit()
+                                                }
+                                                .font(.caption.bold())
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tTint, prominent: ap > 0 && !battleReady))
                                             .disabled(ap <= 0 || autoChess.isMapWalking || battleReady)
-                                            .help("消耗 1 点行动点掷骰探索随机地图（满 \(rollsGoal) 骰全体开战）")
 
                                             Button {
                                                 autoChess.grantTeamActionPoints(teamIndex: tIdx, amount: 1)
                                             } label: {
-                                                Text("+1点")
+                                                Text("+1")
                                                     .font(.caption2.bold())
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tTint))
                                             .disabled(ap >= AutoChessTeamMapProgress.maxActionPoints)
-                                            .help("给\(isTeam ? AutoChessTeamTheme.name(for: tIdx) : "全班")直接补充 +1 行动点（上限 \(AutoChessTeamMapProgress.maxActionPoints) 点）")
                                         }
                                     }
 
                                     Button {
                                         autoChess.enterBattle(stage: nextStage)
                                     } label: {
-                                        Label(
-                                            battleReady
-                                                ? "⚔️ 全体开战（\(rollsNow)/\(rollsGoal)骰）"
-                                                : "⚔️ 立即开战（\(rollsNow)/\(rollsGoal)骰）",
-                                            systemImage: "flame.fill"
-                                        )
+                                        Label("\(rollsNow)/\(rollsGoal)", systemImage: "flame.fill")
+                                            .monospacedDigit()
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: battleReady))
 
                                     Button {
                                         autoChess.rerollExpeditionMap()
                                     } label: {
-                                        Label("换图", systemImage: "map.fill")
+                                        Image(systemName: "arrow.triangle.2.circlepath")
                                     }
                                     .buttonStyle(GlassIconButtonStyle())
                                     .disabled(autoChess.isMapWalking)
-                                    .help("随机生成一张全新的原版随机大地图（保留行动点与掷骰进度）")
                                 }
                             }
                         } else if !waitingLanes.isEmpty {
-                            Label("⚡ Boss 护盾锁定 · 计时已暂停", systemImage: "bolt.shield.fill")
-                                .font(.subheadline.bold())
+                            Image(systemName: "bolt.shield.fill")
                                 .foregroundStyle(.purple)
                         } else {
                             HStack(spacing: 6) {
-                                Label("演武激战中", systemImage: "sparkles")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(GameTheme.primary)
-                                Picker("倍速", selection: $autoChess.battleSpeed) {
+                                Picker("", selection: $autoChess.battleSpeed) {
                                     Text("1×").tag(1.0)
                                     Text("1.5×").tag(1.5)
                                     Text("2×").tag(2.0)
                                 }
                                 .pickerStyle(.segmented)
-                                .frame(width: 130)
+                                .frame(width: 120)
 
                                 if activeBattle?.kind == .standardWave && (activeBattle?.lanes.count ?? 0) >= 2 {
                                     Menu {
-                                        Button("💥 拍飞一只怪砸向对面") {
+                                        Button("💥 拍飞怪") {
                                             autoChess.triggerManualFlingMob()
                                         }
-                                        Button("🎁 立刻刷新界碑盲盒") {
+                                        Button("🎁 盲盒") {
                                             autoChess.triggerManualBorderCrate()
                                         }
                                         Divider()
@@ -2820,7 +2793,7 @@ struct AutoChessTeacherBattleBar: View {
                                             }
                                         }
                                     } label: {
-                                        Label("奇趣互动", systemImage: "gift.fill")
+                                        Image(systemName: "gift.fill")
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .orange))
                                 }
@@ -2836,44 +2809,41 @@ struct AutoChessTeacherBattleBar: View {
                                 }
                             }
                         } label: {
-                            Label("🎮 小游戏", systemImage: "gamecontroller.fill")
+                            Label("小游戏", systemImage: "gamecontroller.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle())
 
                         Button {
                             autoChess.openWheel()
                         } label: {
-                            Label("🎡 课间转盘", systemImage: "chart.pie.fill")
+                            Label("转盘", systemImage: "chart.pie.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .orange))
 
                         Button {
                             autoChess.showSettlement.toggle()
                         } label: {
-                            Label(autoChess.showSettlement ? "关闭壁报" : "🏆 荣誉榜", systemImage: "trophy.fill")
+                            Image(systemName: "trophy.fill")
                         }
-                        .buttonStyle(GlassIconButtonStyle())
+                        .buttonStyle(GlassIconButtonStyle(tint: autoChess.showSettlement ? .orange : GameTheme.primary, prominent: autoChess.showSettlement))
 
                         Spacer(minLength: 0)
 
                         Button(role: .destructive) {
                             autoChess.exitMode()
                         } label: {
-                            Label("退出测试版", systemImage: "rectangle.portrait.and.arrow.right")
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .red))
                     }
 
                     if !waitingLanes.isEmpty {
-                        HStack(spacing: 8) {
-                            Label("Boss 护盾已锁 · 请主动选题：", systemImage: "bolt.shield.fill")
-                                .font(.caption.bold())
-                                .foregroundStyle(.purple)
+                        HStack(spacing: 6) {
                             ForEach(waitingLanes) { lane in
                                 let teamIdx = lane.teamIndices.first ?? lane.laneIndex
                                 let label = state.config.mode.isTeamMode
-                                    ? "\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx)) · 选题破盾"
-                                    : "⚡ 打开破盾选题 (⇧Q)"
+                                    ? "\(AutoChessTeamTheme.badge(for: teamIdx)) 破盾"
+                                    : "破盾 ⇧Q"
                                 let isOpenHere: Bool = {
                                     if case .bossShield(let activeIdx) = autoChess.quizContext, activeIdx == lane.laneIndex {
                                         return game.dockContent != nil
@@ -2883,7 +2853,7 @@ struct AutoChessTeacherBattleBar: View {
                                 Button {
                                     game.openAutoChessQuizDock(context: .bossShield(laneIndex: lane.laneIndex), autoDraw: false)
                                 } label: {
-                                    Label(isOpenHere ? "\(label)（已展开）" : label, systemImage: "list.bullet.rectangle")
+                                    Label(label, systemImage: "bolt.shield.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: !isOpenHere))
                             }
@@ -2891,13 +2861,13 @@ struct AutoChessTeacherBattleBar: View {
                                 Button {
                                     game.openAutoChessQuizDock(context: .bossShield(laneIndex: firstLane.laneIndex), autoDraw: true)
                                 } label: {
-                                    Label("随机抽一题", systemImage: "shuffle")
+                                    Image(systemName: "shuffle")
                                 }
                                 .buttonStyle(GlassIconButtonStyle())
                                 Button {
                                     game.openAutoChessQuizDock(context: .bossShield(laneIndex: firstLane.laneIndex), oralMode: true)
                                 } label: {
-                                    Label("口头判题", systemImage: "mic.fill")
+                                    Image(systemName: "mic.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle())
                             }

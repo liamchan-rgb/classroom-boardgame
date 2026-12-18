@@ -1028,8 +1028,8 @@ struct AutoChessWorldMapView: View {
                         if autoChess.marchActive {
                             HStack(spacing: 8) {
                                 Text("⚔️")
-                                Text("全体集结 · 进入第 \(state.currentStage) 关演武！")
-                                    .font(.system(size: 20, weight: .black, design: .rounded))
+                                Text("第 \(state.currentStage) 关")
+                                    .font(.system(size: 22, weight: .black, design: .rounded))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20).padding(.vertical, 7)
@@ -1043,38 +1043,34 @@ struct AutoChessWorldMapView: View {
                 }
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 6) {
-                        // Animated Dice Face & Wonder Summary Card floating cleanly ABOVE the Hero Roster Strip
+                        // Compact single-line Dice Result Pill floating cleanly ABOVE the Hero Roster Strip
                         if !autoChess.marchActive,
                            let face = autoChess.mapDiceDisplayFace,
                            let rolledAt = autoChess.mapDiceRollAt,
-                           now.timeIntervalSince(rolledAt) < 3.8 {
+                           now.timeIntervalSince(rolledAt) < 3.4 {
                             let age = now.timeIntervalSince(rolledAt)
-                            let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: autoChess.mapDiceTeamIndex) : "全班"
                             let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: autoChess.mapDiceTeamIndex) : GameTheme.primary
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
+                                Circle().fill(tColor).frame(width: 9, height: 9)
                                 Text(face.badge)
-                                    .font(.system(size: 16, weight: .black, design: .rounded))
+                                    .font(.system(size: 14, weight: .black, design: .rounded))
                                     .foregroundStyle(.white)
-                                    .padding(.horizontal, 11).padding(.vertical, 4.5)
+                                    .padding(.horizontal, 9).padding(.vertical, 3.5)
                                     .background(tColor, in: Capsule())
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("\(tName) · \(face.subtitle)")
-                                        .font(.system(size: 12.5, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(Color(red: 0.10, green: 0.24, blue: 0.30))
-                                    if let sum = state.mapBoard?.lastRollSummary {
-                                        Text(sum)
-                                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(Color(red: 0.26, green: 0.38, blue: 0.44))
-                                            .lineLimit(1)
-                                    }
+                                if let sum = state.mapBoard?.lastRollSummary {
+                                    Text(sum)
+                                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                                        .foregroundStyle(Color(red: 0.12, green: 0.24, blue: 0.30))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: 440, alignment: .leading)
                                 }
                             }
-                            .padding(.horizontal, 15).padding(.vertical, 7)
-                            .background(Color(red: 0.96, green: 0.98, blue: 0.98).opacity(0.96), in: Capsule())
-                            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.68, blue: 0.22), lineWidth: 2))
-                            .shadow(color: .black.opacity(0.36), radius: 10, y: 4)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color(red: 0.96, green: 0.98, blue: 0.98).opacity(0.95), in: Capsule())
+                            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.68, blue: 0.22), lineWidth: 1.8))
+                            .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
                             .scaleEffect(age < 0.25 ? (0.86 + CGFloat(age / 0.25) * 0.14) : 1.0)
-                            .opacity(age > 3.2 ? max(0, 1.0 - (age - 3.2) / 0.6) : 1.0)
+                            .opacity(age > 2.8 ? max(0, 1.0 - (age - 2.8) / 0.6) : 1.0)
                         }
 
                         // Persistent Live Hero Roster Strip: Star-Up XP bar, Egg-Hatch bar, Real 3-Slot Gear & Real 3-Slot Minions!
@@ -1105,7 +1101,7 @@ struct AutoChessWorldMapView: View {
     }
 }
 
-/// Renders compact wonder landmark pills & pulsing junction choice rings (`① ② ③`) projected onto the original random map.
+/// Renders crisp icon-only landmark markers & pulsing `① ② ③` junction badges projected onto the random map.
 private struct AutoChessExpeditionNodeBadges: View {
     let board: AutoChessMapBoard
     let topology: AutoChessWorldTopology
@@ -1127,57 +1123,48 @@ private struct AutoChessExpeditionNodeBadges: View {
                     let tint = choiceTints[forkIdx % choiceTints.count]
                     let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
                     Circle()
-                        .stroke(Color.yellow.opacity(0.68 + 0.32 * pulse), lineWidth: 4)
-                        .frame(width: 68 + CGFloat(pulse * 8), height: 68 + CGFloat(pulse * 8))
+                        .stroke(Color.yellow.opacity(0.70 + 0.30 * pulse), lineWidth: 4)
+                        .frame(width: 66 + CGFloat(pulse * 8), height: 66 + CGFloat(pulse * 8))
                         .position(x: pt.x, y: pt.y - 14)
-                    VStack(spacing: 1) {
-                        Text("\(num) \(node.kind.icon)\(node.kind.shortTitle)")
-                            .font(.system(size: 11.5, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text(node.kind.rewardHint)
-                            .font(.system(size: 9.2, weight: .bold, design: .rounded))
-                            .foregroundStyle(Color(red: 1.0, green: 0.94, blue: 0.72))
+                    HStack(spacing: 4) {
+                        Text(num)
+                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .foregroundStyle(.yellow)
+                        Text(node.kind.icon)
+                            .font(.system(size: 13))
                     }
                     .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(tint.opacity(0.92), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.yellow, lineWidth: 1.6))
+                    .background(tint.opacity(0.94), in: Capsule())
+                    .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.6))
                     .shadow(color: .black.opacity(0.38), radius: 5, y: 2)
-                    .position(x: min(1160, max(120, pt.x)), y: max(112, pt.y - 52))
+                    .position(x: min(1210, max(70, pt.x)), y: max(108, pt.y - 48))
                 } else if node.kind != .camp {
                     let isSanctum = node.kind == .showdownGate || node.kind == .finalBoss
                     let isOutpost = node.kind == .battleGate
-                    HStack(spacing: 3) {
-                        Text(visited ? "✓" : node.kind.icon)
-                            .font(.system(size: 9.5, weight: .black))
-                        Text(node.kind.shortTitle)
-                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                    }
-                    .foregroundStyle(
-                        visited
-                            ? Color.white.opacity(0.66)
-                            : ((isSanctum || isOutpost) ? Color.white : Color(red: 0.16, green: 0.24, blue: 0.28))
-                    )
-                    .padding(.horizontal, 6.5).padding(.vertical, 2)
-                    .background(
-                        visited
-                            ? Color.black.opacity(0.44)
-                            : (isSanctum
-                                ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
-                                : (isOutpost
-                                    ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
-                                    : Color(red: 0.97, green: 0.95, blue: 0.88).opacity(0.90))),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().stroke(
+                    Text(visited ? "✓" : node.kind.icon)
+                        .font(.system(size: visited ? 11 : 12.5, weight: .black))
+                        .foregroundStyle(visited ? Color.white.opacity(0.72) : .white)
+                        .frame(width: 24, height: 24)
+                        .background(
                             visited
-                                ? Color.white.opacity(0.24)
-                                : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.76, green: 0.60, blue: 0.30).opacity(0.85)),
-                            lineWidth: 1
+                                ? Color.black.opacity(0.48)
+                                : (isSanctum
+                                    ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
+                                    : (isOutpost
+                                        ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
+                                        : Color(red: 0.14, green: 0.22, blue: 0.26).opacity(0.84))),
+                            in: Circle()
                         )
-                    )
-                    .shadow(color: .black.opacity(0.26), radius: 3, y: 1)
-                    .position(x: min(1210, max(70, pt.x)), y: max(108, pt.y - 44))
+                        .overlay(
+                            Circle().stroke(
+                                visited
+                                    ? Color.white.opacity(0.26)
+                                    : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.96, green: 0.84, blue: 0.48).opacity(0.85)),
+                                lineWidth: 1.2
+                            )
+                        )
+                        .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
+                        .position(x: min(1240, max(40, pt.x)), y: max(104, pt.y - 44))
                 }
             }
         }
@@ -1186,8 +1173,7 @@ private struct AutoChessExpeditionNodeBadges: View {
     }
 }
 
-/// Top strip showing the shared Combined Roll Battle Counter (`rollsInCurrentCycle / rollsToTriggerBattle`),
-/// plus each team's live Action Points (`🦶 N点`), cumulative distance milestones, and opening battle buffs.
+/// Compact icon-first top strip: shared battle roll counter (`🎲 X/Y` + dots) & per-team AP (`🦶N`) + milestone (`🏅X/Y`).
 private struct AutoChessExpeditionMilestoneStrip: View {
     let engine: AutoChessEngine
     let board: AutoChessMapBoard
@@ -1200,7 +1186,7 @@ private struct AutoChessExpeditionMilestoneStrip: View {
         HStack(spacing: 8) {
             // Shared Combined Roll Counter -> Triggers All-Team Battle!
             HStack(spacing: 6) {
-                Text(battleReady ? "⚔️ 掷骰已满 · 全体开战!" : "⚔️ 开战蓄力 \(rollsNow)/\(rollsGoal) 骰")
+                Text(battleReady ? "⚔️ \(rollsNow)/\(rollsGoal)" : "🎲 \(rollsNow)/\(rollsGoal)")
                     .font(.system(size: 11.5, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(battleReady ? .black : Color(red: 1.0, green: 0.88, blue: 0.44))
@@ -1214,27 +1200,23 @@ private struct AutoChessExpeditionMilestoneStrip: View {
                     }
                 }
             }
-            .padding(.horizontal, 11).padding(.vertical, 5)
+            .padding(.horizontal, 10).padding(.vertical, 4.5)
             .background(
                 (battleReady ? Color(red: 1.0, green: 0.82, blue: 0.24) : Color(red: 0.16, green: 0.08, blue: 0.10).opacity(0.78)),
                 in: Capsule()
             )
             .overlay(Capsule().stroke(battleReady ? Color.white : Color(red: 1.0, green: 0.56, blue: 0.26).opacity(0.85), lineWidth: 1.4))
 
-            // Per-Team Action Points + Distance Milestone Pills
+            // Per-Team Action Points + Distance Milestone Pills (icon-first!)
             ForEach(engine.activeTeamIndices, id: \.self) { tIdx in
                 if let prog = board.teamProgress[tIdx] {
                     let isTeam = engine.state.config.mode.isTeamMode
                     let tint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : GameTheme.primary
-                    let label = isTeam ? AutoChessTeamTheme.name(for: tIdx) : "全班"
                     let stepsIntoMilestone = prog.totalSteps % 4
-                    HStack(spacing: 5.5) {
-                        Circle().fill(tint).frame(width: 8.5, height: 8.5)
-                        Text(label)
-                            .font(.system(size: 11, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text("🦶\(prog.actionPoints)点")
-                            .font(.system(size: 11, weight: .black, design: .rounded))
+                    HStack(spacing: 6) {
+                        Circle().fill(tint).frame(width: 9, height: 9)
+                        Text("🦶\(prog.actionPoints)")
+                            .font(.system(size: 11.5, weight: .black, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(prog.actionPoints > 0 ? Color(red: 0.46, green: 0.96, blue: 0.72) : Color.white.opacity(0.45))
                         Text("🏅\(prog.totalSteps)/\(prog.nextMilestoneSteps)")
@@ -1249,16 +1231,16 @@ private struct AutoChessExpeditionMilestoneStrip: View {
                             }
                         }
                         if prog.pendingOpeningMorale {
-                            Text("🔥狂暴").font(.system(size: 9.2, weight: .black)).foregroundStyle(.orange)
+                            Text("🔥").font(.system(size: 10.5))
                         }
                         if prog.pendingOpeningFreeze {
-                            Text("🧊冰冻").font(.system(size: 9.2, weight: .black)).foregroundStyle(.cyan)
+                            Text("🧊").font(.system(size: 10.5))
                         }
                         if prog.pendingOpeningBonusMob {
-                            Text("🌀伏击").font(.system(size: 9.2, weight: .black)).foregroundStyle(.pink)
+                            Text("🌀").font(.system(size: 10.5))
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .padding(.horizontal, 10).padding(.vertical, 4.5)
                     .background(Color.black.opacity(0.70), in: Capsule())
                     .overlay(Capsule().stroke(tint.opacity(prog.actionPoints > 0 ? 0.90 : 0.38), lineWidth: 1.3))
                 }
@@ -1447,12 +1429,12 @@ private struct AutoChessHeroRosterStrip: View {
                 let hi = max(lo + 1, thresholds[min(4, hero.star)])
                 let cur = max(0, hero.xp - lo)
                 let span = max(1, hi - lo)
-                return ("\(hero.star)★→\(hero.star + 1)★ \(cur)/\(span)", CGFloat(min(1, Double(cur) / Double(span))), false)
+                return ("\(hero.star)★  \(cur)/\(span)", CGFloat(min(1, Double(cur) / Double(span))), false)
             } else {
                 let step = max(1, engine.resonanceStep)
                 let overflow = max(0, hero.xp - thresholds[4])
                 let cur = overflow % step
-                return ("5★+\(hero.resonance) \(cur)/\(step)", CGFloat(min(1, Double(cur) / Double(step))), true)
+                return ("5★+\(hero.resonance)  \(cur)/\(step)", CGFloat(min(1, Double(cur) / Double(step))), true)
             }
         }()
         let eggSpan = max(1, engine.eggInterval)
@@ -1575,7 +1557,7 @@ private struct AutoChessHeroRosterStrip: View {
                         }
                         .foregroundStyle(Color(red: 0.72, green: 0.96, blue: 0.80))
                         if let mergeTargetStar {
-                            Text("差1合\(mergeTargetStar)★")
+                            Text("✨→\(mergeTargetStar)★")
                                 .font(.system(size: 8.5, weight: .black, design: .rounded))
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 4.5).padding(.vertical, 0.5)

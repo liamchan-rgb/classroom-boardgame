@@ -58,16 +58,16 @@ struct AutoChessSetupSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Label("⚔️ 自走棋大闯关（测试版）", systemImage: "shield.lefthalf.filled")
+                Label("自走棋", systemImage: "shield.lefthalf.filled")
                     .font(.title2.bold())
                     .foregroundStyle(GameTheme.primary)
                 Spacer()
                 Picker("", selection: $tab) {
-                    Text("开始新局").tag(Tab.newMatch)
-                    Text("继续存档 (\(autoChess.savedSummaries.count))").tag(Tab.resumeSave)
+                    Text("新局").tag(Tab.newMatch)
+                    Text("存档 (\(autoChess.savedSummaries.count))").tag(Tab.resumeSave)
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 280)
+                .frame(width: 240)
                 Button { onClose() } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title2)
@@ -75,10 +75,6 @@ struct AutoChessSetupSheet: View {
                 }
                 .buttonStyle(.plain)
             }
-
-            Text("独立测试通道：单独存储于 auto-chess/，100% 不触碰现有青草林地/天空岛大地图存档与课堂进度。")
-                .font(.caption)
-                .foregroundStyle(GameTheme.muted)
 
             if tab == .resumeSave {
                 resumeView
@@ -108,9 +104,8 @@ struct AutoChessSetupSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             if autoChess.savedSummaries.isEmpty {
                 ContentUnavailableView(
-                    "暂无自走棋存档",
-                    systemImage: "tray",
-                    description: Text("切换回「开始新局」配置学生和目标分值即可启动测试。")
+                    "暂无存档",
+                    systemImage: "tray"
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -174,52 +169,44 @@ struct AutoChessSetupSheet: View {
             HStack(alignment: .top, spacing: 14) {
                 // Left column: Mode, Pacing & Difficulty
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("赛制与课长节奏")
-                        .font(.headline)
-
-                    Picker("战役地图主题", selection: $mapTheme) {
-                        Text("🌿 青草林地").tag(MeadowMapTheme.meadow)
+                    Picker("地图", selection: $mapTheme) {
+                        Text("🌿 林地").tag(MeadowMapTheme.meadow)
                         Text("☁️ 天空岛").tag(MeadowMapTheme.skyIsland)
                     }
                     .pickerStyle(.segmented)
 
                     Picker("赛制", selection: $teamModeCount) {
-                        Text("不分组 · 固定达标").tag(1)
-                        Text("2 组红蓝对抗").tag(2)
-                        Text("3 组红蓝黄").tag(3)
+                        Text("单人").tag(1)
+                        Text("2队").tag(2)
+                        Text("3队").tag(3)
                     }
                     .pickerStyle(.segmented)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("课堂时长预设（自动反推升星与掉蛋频率）")
-                            .font(.caption.bold())
-                            .foregroundStyle(GameTheme.muted)
-                        HStack(spacing: 8) {
-                            ForEach(AutoChessLessonPreset.allCases, id: \.self) { p in
-                                Button {
-                                    preset = p
-                                    targetScore = Double(p.defaultTargetScore)
-                                    perStudentGoal = Double(p.defaultPerStudentGoal)
-                                } label: {
-                                    VStack(spacing: 2) {
-                                        Text(p.title).font(.caption.bold())
-                                        Text("T=\(p.defaultTargetScore)").font(.caption2)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(preset == p ? GameTheme.primary : Color.white.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-                                    .foregroundStyle(preset == p ? .white : GameTheme.ink)
+                    HStack(spacing: 8) {
+                        ForEach(AutoChessLessonPreset.allCases, id: \.self) { p in
+                            Button {
+                                preset = p
+                                targetScore = Double(p.defaultTargetScore)
+                                perStudentGoal = Double(p.defaultPerStudentGoal)
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(p.title).font(.caption.bold())
+                                    Text("🎯\(p.defaultTargetScore)").font(.caption2)
                                 }
-                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(preset == p ? GameTheme.primary : Color.white.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(preset == p ? .white : GameTheme.ink)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("全班目标分值 T")
+                            Label("目标分", systemImage: "target")
                             Spacer()
-                            Text("\(Int(targetScore)) 分").bold().monospacedDigit()
+                            Text("\(Int(targetScore))").bold().monospacedDigit()
                         }
                         Slider(value: $targetScore, in: 60...450, step: 10)
                             .tint(GameTheme.primary)
@@ -228,9 +215,9 @@ struct AutoChessSetupSheet: View {
                     if teamModeCount == 1 {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("单人达标金冠线")
+                                Label("金冠线", systemImage: "crown.fill")
                                 Spacer()
-                                Text("\(Int(perStudentGoal)) 分").bold().monospacedDigit()
+                                Text("\(Int(perStudentGoal))").bold().monospacedDigit()
                             }
                             Slider(value: $perStudentGoal, in: 15...90, step: 5)
                                 .tint(.orange)
@@ -238,50 +225,27 @@ struct AutoChessSetupSheet: View {
                     }
 
                     HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("怪物难度").font(.caption.bold()).foregroundStyle(GameTheme.muted)
-                            Picker("难度", selection: $difficulty) {
-                                ForEach(GameDifficulty.allCases, id: \.self) { d in
-                                    Text(d.title).tag(d)
-                                }
+                        Picker("难度", selection: $difficulty) {
+                            ForEach(GameDifficulty.allCases, id: \.self) { d in
+                                Text(d.title).tag(d)
                             }
-                            .pickerStyle(.segmented)
                         }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("关卡波数").font(.caption.bold()).foregroundStyle(GameTheme.muted)
-                            Stepper("\(totalStages) 关", value: $totalStages, in: 4...10)
-                        }
-                    }
+                        .pickerStyle(.segmented)
 
-                    // Live Adaptive Rhythm Card
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("实时自适应节奏预览（\(students.count) 人）")
-                            .font(.caption.bold())
-                            .foregroundStyle(GameTheme.primary)
-                        Text("• 人均预期作答 B = \(previewBaseB) 次 · 每 \(previewEggInterval) 次作答空降 1 只跟班")
-                            .font(.caption2)
-                        Text("• 升星门槛：2★(\(previewThresholds[0])) → 3★(\(previewThresholds[1])) → 4★(\(previewThresholds[2])) → 5★(\(previewThresholds[3]))，之后无限神化共鸣")
-                            .font(.caption2)
-                        if teamModeCount >= 2 {
-                            Text("• 若分组人数不等（如 2+1），少人组自动按 M/k 倍率补正成长与团队分")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
+                        Stepper("⚔️ \(totalStages)", value: $totalStages, in: 4...10)
+                            .fixedSize()
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
 
                     Spacer(minLength: 0)
                 }
                 .padding(14)
-                .frame(width: 410)
+                .frame(width: 380)
                 .glassPanel(radius: 16, padding: 0)
 
                 // Right column: Students & Saved Class Import
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("参战学生（\(students.count)/6）")
+                        Label("\(students.count)/6", systemImage: "person.3.fill")
                             .font(.headline)
                         Spacer()
                         if !rosters.isEmpty {
@@ -292,14 +256,14 @@ struct AutoChessSetupSheet: View {
                                     }
                                 }
                             } label: {
-                                Label(className ?? "导入班级", systemImage: "person.2.badge.gearshape")
+                                Label(className ?? "班级", systemImage: "person.2.badge.gearshape")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
                         }
                         Button {
                             addStudent()
                         } label: {
-                            Label("加人", systemImage: "plus")
+                            Image(systemName: "plus")
                         }
                         .buttonStyle(GlassIconButtonStyle())
                         .disabled(students.count >= 6)
@@ -326,7 +290,7 @@ struct AutoChessSetupSheet: View {
                 Button {
                     launchMatch()
                 } label: {
-                    Label("⚔️ 启动自走棋大闯关", systemImage: "play.fill")
+                    Label("开始", systemImage: "play.fill")
                         .font(.headline)
                         .padding(.horizontal, 14)
                 }

@@ -134,24 +134,18 @@ struct TeacherBookGrantBar:View {
                 #endif
             // Drag the icon onto a player's card in the preview to give that player the amount in the box.
             if isAC {
-                // Core Resource 1: ⭐ 积分 (Ranking + Auto Star-Up + Auto Egg Hatching)
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
-                    Text("积分").font(.caption.bold()).foregroundStyle(Color(red:0.62,green:0.42,blue:0.06))
-                    ClassroomTextField(placeholder:"1",text:$draft.score,limit:3,keyboard:.numberPad).frame(width:38,height:36)
-                }.padding(.horizontal,9).background(GlassFill.field,in:Capsule()).zIndex(1)
-                    .help("⭐ 积分：同时涨排名 + 涨英雄升星进度 + 自动孵跟班蛋（拖动⭐到学生徽章可单发）")
-                Button{prepare();game.grantAutoChessScoreFromDraft()}label:{Label("发积分 G",systemImage:"star.fill")}
+                    ClassroomTextField(placeholder:"1",text:$draft.score,limit:3,keyboard:.numberPad).frame(width:36,height:36)
+                }.padding(.horizontal,8).background(GlassFill.field,in:Capsule()).zIndex(1)
+                Button{prepare();game.grantAutoChessScoreFromDraft()}label:{Label("G",systemImage:"star.fill")}
                     .buttonStyle(GlassIconButtonStyle(tint:Color(red:0.84,green:0.56,blue:0.10),prominent:true)).disabled(selected.isEmpty)
 
-                // Core Resource 2: ⚡ 破盾充能 (0–3 cap, +60% Boss Shield-Break Damage per charge)
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"bolt.fill",tint:.orange,amount:$draft.acEnergy){id in dropGrant(id,.acEnergy)}
-                    Text("充能").font(.caption.bold()).foregroundStyle(.orange)
-                    ClassroomTextField(placeholder:"1",text:$draft.acEnergy,limit:2,keyboard:.numberPad).frame(width:32,height:36)
-                }.padding(.horizontal,9).background(GlassFill.field,in:Capsule()).zIndex(1)
-                    .help("⚡ 破盾充能（上限 3 格）：Boss 锁盾答对时自动引爆，每格使破盾爆发伤害 +60%（拖动⚡可单发）")
-                Button{prepare();game.grantAutoChessEnergyFromDraft()}label:{Label("发充能 M",systemImage:"bolt.fill")}
+                    ClassroomTextField(placeholder:"1",text:$draft.acEnergy,limit:2,keyboard:.numberPad).frame(width:30,height:36)
+                }.padding(.horizontal,8).background(GlassFill.field,in:Capsule()).zIndex(1)
+                Button{prepare();game.grantAutoChessEnergyFromDraft()}label:{Label("M",systemImage:"bolt.fill")}
                     .buttonStyle(GlassIconButtonStyle(tint:.orange)).disabled(selected.isEmpty)
             } else {
                 HStack(spacing:4){

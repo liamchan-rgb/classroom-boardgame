@@ -212,8 +212,8 @@ struct AutoChessGMConsole: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("", selection: $tab) {
-                    Text("👤 学生资源与军团").tag(Tab.hero)
-                    Text("🚩 队伍祝福与战局").tag(Tab.teamAndMatch)
+                    Text("👤 学生").tag(Tab.hero)
+                    Text("🚩 队伍").tag(Tab.teamAndMatch)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
@@ -221,7 +221,6 @@ struct AutoChessGMConsole: View {
                 .padding(.bottom, 6)
 
                 Form {
-                    resourceGuideSection
                     if tab == .hero {
                         heroPickerAndProfileSection
                         heroCoreResourcesSection
@@ -234,7 +233,7 @@ struct AutoChessGMConsole: View {
                 }
                 .glassSheet()
             }
-            .navigationTitle("GM · 自走棋数值与军团")
+            .navigationTitle("GM")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { onClose() }
@@ -246,13 +245,13 @@ struct AutoChessGMConsole: View {
                         notice = autoChess.statusMessage
                         game.revision += 1
                     } label: {
-                        Label("撤销最近一次 GM / 发放", systemImage: "arrow.uturn.backward")
+                        Label("撤销", systemImage: "arrow.uturn.backward")
                     }
                     .disabled(!autoChess.canUndo)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if tab == .hero {
-                        Button("保存基础与资源") { saveHeroCoreEdits() }
+                        Button("保存") { saveHeroCoreEdits() }
                             .disabled(currentHero == nil)
                     }
                 }
@@ -269,72 +268,48 @@ struct AutoChessGMConsole: View {
         }
     }
 
-    // MARK: - 1. Clear Resource Taxonomy Legend
-
-    private var resourceGuideSection: some View {
-        Section("自走棋资源体系说明（无金币）") {
-            VStack(alignment: .leading, spacing: 5) {
-                Label("⭐ 积分（唯一主货币）：同时计入排名 + 涨英雄星级经验 + 每达间隔自动孵跟班蛋", systemImage: "star.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color(red: 0.65, green: 0.44, blue: 0.06))
-                Label("⚡ 破盾充能（0–3 格）：Boss 锁盾答对时引爆，每格使破盾爆发伤害 +60%（满格 +180%）", systemImage: "bolt.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
-                Label("🐾 跟班 / ⚔️ 装备锻造 / ✨ 羁绊祝福：以下均支持点按即时修改，并纳入 20 步撤销", systemImage: "sparkles")
-                    .font(.caption)
-                    .foregroundStyle(GameTheme.muted)
-                Text(notice)
-                    .font(.caption.bold())
-                    .foregroundStyle(GameTheme.primary)
-                    .padding(.top, 2)
-            }
-        }.glassRow()
-    }
-
-    // MARK: - 2. Hero Picker & Profile
+    // MARK: - 1. Hero Picker & Profile
 
     private var heroPickerAndProfileSection: some View {
-        Section("编辑学生 · 仅教师可见") {
-            Picker("选择学生", selection: $selectedHeroID) {
+        Section("学生") {
+            Picker("学生", selection: $selectedHeroID) {
                 ForEach(heroes) { h in
                     let seat = game.seatNumber(h.id)
-                    let teamTag = (eng?.state.config.mode.isTeamMode == true) ? " · \(AutoChessTeamTheme.name(for: h.teamIndex))" : ""
-                    Text("[\(seat)号] \(h.name)\(teamTag) · \(h.personalScore)分 · \(h.star)★").tag(h.id)
+                    let teamTag = (eng?.state.config.mode.isTeamMode == true) ? " \(AutoChessTeamTheme.badge(for: h.teamIndex))" : ""
+                    Text("#\(seat) \(h.name)\(teamTag) · ⭐\(h.personalScore) · \(h.star)★").tag(h.id)
                 }
             }
 
             if let eng, let hero = currentHero {
                 let stats = eng.heroCombatStats(for: hero, catalog: catalog)
                 let faction = AutoChessEngine.faction(forClass: hero.classID)
-                HStack(spacing: 12) {
-                    Text("\(faction.icon)\(faction.title) · \(stats.row.title)\(stats.isMelee ? "近战" : "远程")")
+                HStack(spacing: 10) {
+                    Text("\(faction.icon) \(faction.title)")
                         .font(.caption.bold())
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(GameTheme.primary.opacity(0.14), in: Capsule())
-                    Text("面板：HP \(stats.maxHP) · 攻 \(stats.attack) · 破盾 \(stats.shieldBreakPower) · 开局盾 \(stats.startShield)")
-                        .font(.caption)
+                    Text("❤️\(stats.maxHP)  ⚔\(stats.attack)  ⚡\(stats.shieldBreakPower)  🛡️\(stats.startShield)")
+                        .font(.caption.bold())
                         .foregroundStyle(GameTheme.muted)
                         .monospacedDigit()
                 }
 
                 HStack {
-                    Text("学生姓名")
+                    Text("姓名")
                     Spacer()
                     ClassroomTextField(placeholder: "姓名", text: $nameText, limit: 24, alignment: .right)
                         .frame(width: 200)
                 }
 
-                Picker("英雄职业", selection: $selectedClassID) {
+                Picker("职业", selection: $selectedClassID) {
                     ForEach(catalog.classes, id: \.id) { cls in
                         let f = AutoChessEngine.faction(forClass: cls.id)
-                        let row = AutoChessEngine.formationRow(forClass: cls.id)
-                        let melee = AutoChessEngine.isMelee(classID: cls.id) ? "近战" : "远程"
-                        Text("\(f.icon) \(cls.name)（\(f.title)·\(row.title)\(melee)）").tag(cls.id)
+                        Text("\(f.icon) \(cls.name)").tag(cls.id)
                     }
                 }
 
                 if eng.state.config.mode.isTeamMode {
-                    Picker("所属队伍", selection: $selectedTeamIndex) {
+                    Picker("队伍", selection: $selectedTeamIndex) {
                         ForEach(0..<eng.state.config.mode.teamCount, id: \.self) { tIdx in
                             Text("\(AutoChessTeamTheme.badge(for: tIdx)) \(AutoChessTeamTheme.name(for: tIdx))").tag(tIdx)
                         }
@@ -345,29 +320,28 @@ struct AutoChessGMConsole: View {
         }.glassRow()
     }
 
-    // MARK: - 3. Core Resources
+    // MARK: - 2. Core Resources
 
     private var heroCoreResourcesSection: some View {
-        Section("核心资源与成长（点右上角「保存基础与资源」生效，快捷按钮即时生效）") {
+        Section("资源") {
             if let eng, let hero = currentHero {
                 HStack(spacing: 8) {
-                    Label("⭐ 个人积分", systemImage: "star.fill")
+                    Label("积分", systemImage: "star.fill")
                         .foregroundStyle(Color(red: 0.72, green: 0.48, blue: 0.06))
                     Spacer()
                     ClassroomTextField(placeholder: "0", text: $scoreText, limit: 6, keyboard: .numberPad, alignment: .right)
-                        .frame(width: 90)
+                        .frame(width: 84)
                     ForEach([-5, -1, 1, 5], id: \.self) { delta in
                         Button(delta > 0 ? "+\(delta)" : "\(delta)") {
                             let base = Int(scoreText) ?? hero.personalScore
                             let next = max(0, base + delta)
                             scoreText = String(next)
-                            if let err = autoChess.applyGM("\(hero.name) 积分 → \(next)") { e in
+                            if let err = autoChess.applyGM("\(hero.name) ⭐\(next)") { e in
                                 e.gmSetHeroResources(studentID: hero.id, personalScore: next)
                             } {
                                 notice = err
                             } else {
                                 reloadSelectedHero()
-                                notice = "已设 \(hero.name) 积分为 \(next)（队伍分同步更新）"
                                 game.revision += 1
                             }
                         }
@@ -376,7 +350,7 @@ struct AutoChessGMConsole: View {
                 }
 
                 HStack {
-                    Label("✨ 英雄星级", systemImage: "sparkles")
+                    Label("星级", systemImage: "sparkles")
                     Spacer()
                     Picker("", selection: $starValue) {
                         ForEach(1...5, id: \.self) { s in
@@ -384,7 +358,7 @@ struct AutoChessGMConsole: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 260)
+                    .frame(width: 240)
                     .onChange(of: starValue) { _, nextStar in
                         let thresholds = eng.starThresholds
                         let floorXP = thresholds[min(4, max(0, nextStar - 1))]
@@ -396,62 +370,58 @@ struct AutoChessGMConsole: View {
                 }
 
                 HStack {
-                    Text("成长经验 XP（阈值：\(eng.starThresholds.dropFirst().enumerated().map { "\($0.offset + 2)★:\($0.element)" }.joined(separator: " / "))）")
-                        .font(.caption)
-                        .foregroundStyle(GameTheme.muted)
+                    Text("XP")
                     Spacer()
                     ClassroomTextField(placeholder: "0", text: $xpText, limit: 6, keyboard: .numberPad, alignment: .right)
-                        .frame(width: 90)
+                        .frame(width: 84)
                 }
 
                 if starValue >= 5 {
-                    Stepper("🌌 神化共鸣：+\(resonanceValue)（全属性 +\(resonanceValue * 8)%）", value: $resonanceValue, in: 0...99)
+                    Stepper("🌌 +\(resonanceValue)", value: $resonanceValue, in: 0...99)
                 }
 
                 HStack {
-                    Label("⚡ 破盾充能", systemImage: "bolt.fill")
+                    Label("充能", systemImage: "bolt.fill")
                         .foregroundStyle(.orange)
                     Spacer()
                     Picker("", selection: $batteriesValue) {
-                        Text("0格 (+0%)").tag(0)
-                        Text("1格 (+60%)").tag(1)
-                        Text("2格 (+120%)").tag(2)
-                        Text("3格 (+180%)").tag(3)
+                        Text("0").tag(0)
+                        Text("1").tag(1)
+                        Text("2").tag(2)
+                        Text("3").tag(3)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 340)
+                    .frame(width: 200)
                 }
 
                 HStack {
-                    Text("当前孵蛋进度：\(Int(hero.eggProgress.rounded(.down))) / \(eng.eggInterval) 次")
-                        .font(.caption)
+                    Text("🥚 \(Int(hero.eggProgress.rounded(.down)))/\(eng.eggInterval)")
+                        .monospacedDigit()
                         .foregroundStyle(GameTheme.muted)
                     Spacer()
-                    Button("🎲 立即按正常答对 +1（联动升星+孵蛋）") {
+                    Button("+1 ⭐") {
                         autoChess.praise(studentID: hero.id)
                         reloadSelectedHero()
-                        notice = autoChess.statusMessage
                         game.revision += 1
                     }
                     .buttonStyle(.bordered)
                 }
 
-                Toggle("🔥 蓄怒印记（下次破盾答对触发雪耻 ×200% 爆发）", isOn: $rageMarkValue)
+                Toggle("🔥 蓄怒", isOn: $rageMarkValue)
                 if !eng.state.config.mode.isTeamMode {
-                    Toggle("👑 个人达标金冠（全军攻速 +15%）", isOn: $personalGoalValue)
+                    Toggle("👑 金冠", isOn: $personalGoalValue)
                 }
             }
         }.glassRow()
     }
 
-    // MARK: - 4. Minion Army Manager
+    // MARK: - 3. Minion Army Manager
 
     private var heroMinionsSection: some View {
-        Section("🐾 跟班军团（最多 3 槽 · 点按即时生效）") {
+        Section("跟班 (\(currentHero?.minions.count ?? 0)/3)") {
             if let eng, let hero = currentHero {
                 if hero.minions.isEmpty {
-                    Text("该学生目前没有跟班，可在下方一键空降或指定添加。")
-                        .font(.callout)
+                    Text("—")
                         .foregroundStyle(GameTheme.muted)
                 } else {
                     ForEach(hero.minions) { m in
@@ -459,9 +429,9 @@ struct AutoChessGMConsole: View {
                         let mName = (try? catalog.monster(m.species).name) ?? m.species
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("\(m.faction.icon) \(mName) · \(m.star)★\(m.enhanceLevel > 0 ? " +\(m.enhanceLevel)阶" : "")")
+                                Text("\(m.faction.icon) \(mName) \(m.star)★\(m.enhanceLevel > 0 ? " +\(m.enhanceLevel)" : "")")
                                     .font(.body.weight(.semibold))
-                                Text("\(m.faction.title) · \(mStats.row.title)\(mStats.isMelee ? "近战" : "远程") · HP \(mStats.maxHP) · 攻 \(mStats.attack)")
+                                Text("❤️\(mStats.maxHP)  ⚔\(mStats.attack)")
                                     .font(.caption)
                                     .foregroundStyle(GameTheme.muted)
                                     .monospacedDigit()
@@ -471,7 +441,7 @@ struct AutoChessGMConsole: View {
                                 .buttonStyle(.bordered).disabled(m.star <= 1)
                             Button("+★") { adjustMinion(hero: hero, minion: m, star: min(3, m.star + 1)) }
                                 .buttonStyle(.bordered).disabled(m.star >= 3)
-                            Button("+阶") { adjustMinion(hero: hero, minion: m, enhance: m.enhanceLevel + 1) }
+                            Button("+1") { adjustMinion(hero: hero, minion: m, enhance: m.enhanceLevel + 1) }
                                 .buttonStyle(.bordered)
                             Button(role: .destructive) { adjustMinion(hero: hero, minion: m, remove: true) } label: {
                                 Image(systemName: "trash")
@@ -482,48 +452,49 @@ struct AutoChessGMConsole: View {
                 }
 
                 HStack(spacing: 8) {
-                    Picker("物种", selection: $addMinionSpecies) {
+                    Picker("", selection: $addMinionSpecies) {
                         ForEach(AutoChessFaction.allCases, id: \.self) { faction in
                             ForEach(faction.allMinionSpecies, id: \.self) { sp in
                                 let label = (try? catalog.monster(sp).name) ?? sp
-                                let tier = AutoChessEngine.minionTier(for: sp)
-                                Text("\(faction.icon) \(label)（T\(tier)·\(AutoChessEngine.formationRow(forMinion: sp).title)）").tag(sp)
+                                Text("\(faction.icon) \(label)").tag(sp)
                             }
                         }
                     }
-                    .frame(maxWidth: 280)
-                    Picker("星级", selection: $addMinionStar) {
+                    .frame(maxWidth: 220)
+                    Picker("", selection: $addMinionStar) {
                         Text("1★").tag(1)
                         Text("2★").tag(2)
                         Text("3★").tag(3)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 140)
-                    Button("添加跟班") {
+                    .frame(width: 130)
+                    Button {
                         let mName = (try? catalog.monster(addMinionSpecies).name) ?? addMinionSpecies
-                        if let err = autoChess.applyGM("给 \(hero.name) 添加 \(addMinionStar)★ \(mName)") { e in
+                        if let err = autoChess.applyGM("+\(addMinionStar)★ \(mName)") { e in
                             _ = e.gmAddMinion(studentID: hero.id, species: addMinionSpecies, star: addMinionStar)
                         } {
                             notice = err
                         } else {
                             reloadSelectedHero()
-                            notice = "已为 \(hero.name) 添加 \(addMinionStar)★ \(mName)（满足条件将自动三合一或替换）"
                             game.revision += 1
                         }
+                    } label: {
+                        Image(systemName: "plus")
                     }
                     .buttonStyle(.borderedProminent)
                     Spacer(minLength: 0)
-                    Button("🎲 智能引力空降") {
-                        if let err = autoChess.applyGM("给 \(hero.name) 智能引力空降 1 只跟班") { e in
+                    Button {
+                        if let err = autoChess.applyGM("随机跟班") { e in
                             let sp = e.draftMinionSpecies(for: hero.id)
                             _ = e.gmAddMinion(studentID: hero.id, species: sp, star: 1)
                         } {
                             notice = err
                         } else {
                             reloadSelectedHero()
-                            notice = "已按智能引力为 \(hero.name) 空降跟班"
                             game.revision += 1
                         }
+                    } label: {
+                        Image(systemName: "die.face.5")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -531,19 +502,18 @@ struct AutoChessGMConsole: View {
         }.glassRow()
     }
 
-    // MARK: - 5. Equipment & Forging
+    // MARK: - 4. Equipment & Forging
 
     private var heroEquipmentSection: some View {
-        Section("⚔️ 装备与锻造（武器 / 防具 / 饰品 · 点按即时生效）") {
+        Section("装备") {
             if let hero = currentHero {
                 let activeSets = AutoChessEngine.activeSets(for: hero, catalog: catalog)
                 if !activeSets.isEmpty {
-                    Text("已激活套装：" + activeSets.map { "「\($0.set.name)」(\($0.count)件)" }.joined(separator: " · "))
+                    Text(activeSets.map { "✨\($0.set.name) (\($0.count))" }.joined(separator: " · "))
                         .font(.caption.bold())
                         .foregroundStyle(.purple)
                 }
                 ForEach([ItemSlot.weapon, .armor, .accessory], id: \.self) { slot in
-                    let slotLabel = slot == .weapon ? "武器" : (slot == .armor ? "防具" : "饰品")
                     let itemID = hero.equipped[slot]
                     let itemDef = itemID.flatMap { try? catalog.item($0) }
                     let forge = hero.forgeLevels[slot, default: 0]
@@ -556,42 +526,42 @@ struct AutoChessGMConsole: View {
                         }
                     HStack(spacing: 10) {
                         if let itemID, let itemDef {
-                            Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: 32))
+                            Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: 30))
                                 .interpolation(.none)
                                 .resizable()
-                                .frame(width: 32, height: 32)
+                                .frame(width: 30, height: 30)
                         } else {
                             Image(systemName: slot == .weapon ? "flame.fill" : (slot == .armor ? "shield.fill" : "sparkles"))
-                                .frame(width: 32, height: 32)
+                                .frame(width: 30, height: 30)
                                 .foregroundStyle(GameTheme.muted)
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(slotLabel)：\(itemDef?.name ?? "未穿戴")")
-                                .font(.body.weight(.semibold))
-                            Text("锻造强化：+\(forge)（\(slot == .weapon ? "攻击 +\(forge * 2)" : (slot == .armor ? "生命 +\(forge * 4)" : "破盾 +\(forge)"))）")
-                                .font(.caption)
-                                .foregroundStyle(GameTheme.muted)
+                        Text(itemDef?.name ?? "—")
+                            .font(.body.weight(.semibold))
+                        if forge > 0 {
+                            Text("+\(forge)")
+                                .font(.caption.bold())
+                                .foregroundStyle(.orange)
                         }
                         Spacer()
                         Button("−") { setEquipment(hero: hero, slot: slot, itemID: itemID, forge: max(0, forge - 1)) }
                             .buttonStyle(.bordered).disabled(forge <= 0)
-                        Button("+锻造") { setEquipment(hero: hero, slot: slot, itemID: itemID, forge: forge + 1) }
+                        Button("+") { setEquipment(hero: hero, slot: slot, itemID: itemID, forge: forge + 1) }
                             .buttonStyle(.bordered)
-                        Menu("换装") {
-                            Button("卸下当前装备", role: .destructive) {
+                        Menu {
+                            Button("卸下", role: .destructive) {
                                 setEquipment(hero: hero, slot: slot, itemID: nil, forge: forge)
                             }
                             .disabled(itemID == nil)
                             Divider()
                             ForEach(candidates) { cand in
-                                let rank = AutoChessEngine.equipmentTierRank(cand.id, catalog: catalog)
-                                let tierTag = ["", "普通", "稀有", "史诗", "传说", "星穹"][min(5, max(0, rank))]
                                 Button {
                                     setEquipment(hero: hero, slot: slot, itemID: cand.id, forge: forge)
                                 } label: {
-                                    Label("[\(tierTag)] \(cand.name)", systemImage: cand.id == itemID ? "checkmark" : "shield")
+                                    Label(cand.name, systemImage: cand.id == itemID ? "checkmark" : "shield")
                                 }
                             }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
                         }
                         .buttonStyle(.bordered)
                     }
@@ -600,36 +570,33 @@ struct AutoChessGMConsole: View {
         }.glassRow()
     }
 
-    // MARK: - 6. Teams & Blessings
+    // MARK: - 5. Teams & Blessings
 
     private var teamsSection: some View {
         Group {
             if let eng {
                 ForEach(eng.activeTeamIndices, id: \.self) { tIdx in
-                    let tName = eng.state.config.mode.isTeamMode ? "\(AutoChessTeamTheme.badge(for: tIdx)) \(AutoChessTeamTheme.name(for: tIdx))" : "全班联军"
+                    let tName = eng.state.config.mode.isTeamMode ? "\(AutoChessTeamTheme.badge(for: tIdx)) \(AutoChessTeamTheme.name(for: tIdx))" : "全班"
                     let bonus = eng.state.teamBonusScores[tIdx, default: 0]
                     let charges = eng.state.teamSynergyCharges[tIdx, default: 0]
                     let activeSyn = eng.activeSynergies(forTeam: tIdx).filter { $0.tier > .none }
                     let currentBlessings = Set(eng.state.teamBlessings[tIdx, default: []])
 
-                    Section("\(tName) · 当前总分 \(eng.teamScore(for: tIdx))") {
-                        if activeSyn.isEmpty {
-                            Text("当前羁绊：暂未激活（同阵营满 2 人点亮铜阶）")
-                                .font(.caption)
-                                .foregroundStyle(GameTheme.muted)
-                        } else {
-                            Text("已激活羁绊：" + activeSyn.map { "\($0.faction.icon)\($0.faction.title)\($0.tier.title)(\($0.totalCount))" }.joined(separator: " · "))
+                    Section("\(tName)  ⭐\(eng.teamScore(for: tIdx))") {
+                        if !activeSyn.isEmpty {
+                            Text(activeSyn.map { "\($0.faction.icon)\($0.totalCount)" }.joined(separator: "  "))
                                 .font(.caption.bold())
                                 .foregroundStyle(GameTheme.primary)
                         }
 
                         if eng.state.config.mode.isTeamMode {
                             HStack {
-                                Text("团队附加分：\(bonus)")
+                                Label("⭐ \(bonus)", systemImage: "star.fill")
+                                    .monospacedDigit()
                                 Spacer()
                                 ForEach([-5, -1, 1, 5], id: \.self) { d in
                                     Button(d > 0 ? "+\(d)" : "\(d)") {
-                                        if let err = autoChess.applyGM("\(tName) 附加分 \(bonus + d)") { e in
+                                        if let err = autoChess.applyGM("\(tName) ⭐\(bonus + d)") { e in
                                             e.gmSetTeamState(teamIndex: tIdx, bonusScore: bonus + d)
                                         } { notice = err } else { game.revision += 1 }
                                     }.buttonStyle(.bordered)
@@ -639,16 +606,17 @@ struct AutoChessGMConsole: View {
 
                         let teamAP = eng.state.mapBoard?.teamProgress[tIdx]?.actionPoints ?? 0
                         HStack {
-                            Text("大地图行动点：\(teamAP) / \(AutoChessTeamMapProgress.maxActionPoints)（掷骰消耗 1 点）")
+                            Text("🦶 \(teamAP)/\(AutoChessTeamMapProgress.maxActionPoints)")
+                                .monospacedDigit()
                             Spacer()
                             Button("−1") {
-                                _ = autoChess.applyGM("\(tName) 行动点 \(max(0, teamAP - 1))") { e in
+                                _ = autoChess.applyGM("\(tName) 🦶\(max(0, teamAP - 1))") { e in
                                     e.gmSetTeamActionPoints(teamIndex: tIdx, value: max(0, teamAP - 1))
                                 }
                                 game.revision += 1
                             }.buttonStyle(.bordered).disabled(teamAP <= 0)
                             Button("+1") {
-                                _ = autoChess.applyGM("\(tName) 行动点 \(min(AutoChessTeamMapProgress.maxActionPoints, teamAP + 1))") { e in
+                                _ = autoChess.applyGM("\(tName) 🦶\(min(AutoChessTeamMapProgress.maxActionPoints, teamAP + 1))") { e in
                                     e.gmSetTeamActionPoints(teamIndex: tIdx, value: min(AutoChessTeamMapProgress.maxActionPoints, teamAP + 1))
                                 }
                                 game.revision += 1
@@ -656,16 +624,17 @@ struct AutoChessGMConsole: View {
                         }
 
                         HStack {
-                            Text("虚拟羁绊充能：\(charges)（折算领跑阵营 +\(charges / 3) 人）")
+                            Text("✨ \(charges)")
+                                .monospacedDigit()
                             Spacer()
                             Button("−3") {
-                                _ = autoChess.applyGM("\(tName) 羁绊充能 \(max(0, charges - 3))") { e in
+                                _ = autoChess.applyGM("\(tName) ✨\(max(0, charges - 3))") { e in
                                     e.gmSetTeamState(teamIndex: tIdx, synergyCharges: max(0, charges - 3))
                                 }
                                 game.revision += 1
                             }.buttonStyle(.bordered).disabled(charges == 0)
-                            Button("+3 (+1人)") {
-                                _ = autoChess.applyGM("\(tName) 羁绊充能 \(charges + 3)") { e in
+                            Button("+3") {
+                                _ = autoChess.applyGM("\(tName) ✨\(charges + 3)") { e in
                                     e.gmSetTeamState(teamIndex: tIdx, synergyCharges: charges + 3)
                                 }
                                 game.revision += 1
@@ -682,7 +651,7 @@ struct AutoChessGMConsole: View {
                                     } else {
                                         list.removeAll { $0 == blessing }
                                     }
-                                    _ = autoChess.applyGM("\(tName)\(on ? "开启" : "关闭")\(blessing.title)") { e in
+                                    _ = autoChess.applyGM("\(tName) \(blessing.title)") { e in
                                         e.gmSetTeamState(teamIndex: tIdx, blessings: list)
                                     }
                                     game.revision += 1
@@ -695,17 +664,17 @@ struct AutoChessGMConsole: View {
         }
     }
 
-    // MARK: - 7. Match Settings
+    // MARK: - 6. Match Settings
 
     private var matchConfigSection: some View {
-        Section("战局全局设置（即时生效）") {
+        Section("战局") {
             if let eng {
                 Stepper(
-                    "当前关卡：第 \(eng.state.currentStage) / \(eng.state.config.totalStages) 关",
+                    "⚔️ \(eng.state.currentStage)/\(eng.state.config.totalStages)",
                     value: Binding(
                         get: { eng.state.currentStage },
                         set: { next in
-                            _ = autoChess.applyGM("切换至第 \(next) 关") { e in
+                            _ = autoChess.applyGM("第 \(next) 关") { e in
                                 e.gmSetMatchSettings(currentStage: next)
                             }
                             game.revision += 1
@@ -715,11 +684,11 @@ struct AutoChessGMConsole: View {
                 )
 
                 Stepper(
-                    "目标总分 T：\(eng.state.config.targetScore)（当前人均基数 B=\(eng.perStudentBase)，孵蛋间隔 \(eng.eggInterval) 次）",
+                    "🎯 \(eng.state.config.targetScore)",
                     value: Binding(
                         get: { eng.state.config.targetScore },
                         set: { next in
-                            _ = autoChess.applyGM("目标总分 T → \(next)") { e in
+                            _ = autoChess.applyGM("目标 \(next)") { e in
                                 e.gmSetMatchSettings(targetScore: next)
                             }
                             game.revision += 1
@@ -729,31 +698,31 @@ struct AutoChessGMConsole: View {
                     step: 10
                 )
 
-                Picker("怪物难度", selection: Binding(
+                Picker("难度", selection: Binding(
                     get: { eng.state.config.difficulty },
                     set: { diff in
-                        _ = autoChess.applyGM("难度 → \(diff.title)") { e in
+                        _ = autoChess.applyGM(diff.title) { e in
                             e.gmSetMatchSettings(difficulty: diff)
                         }
                         game.revision += 1
                     }
                 )) {
                     ForEach(GameDifficulty.allCases, id: \.self) { d in
-                        Text("\(d.title)（血量 \(d.healthPercent)%）").tag(d)
+                        Text(d.title).tag(d)
                     }
                 }
                 .pickerStyle(.segmented)
 
-                Picker("地图主题", selection: Binding(
+                Picker("地图", selection: Binding(
                     get: { eng.state.config.resolvedMapTheme },
                     set: { theme in
-                        _ = autoChess.applyGM("主题 → \(theme == .skyIsland ? "天空岛" : "青草林地")") { e in
+                        _ = autoChess.applyGM(theme == .skyIsland ? "天空岛" : "林地") { e in
                             e.gmSetMatchSettings(mapTheme: theme)
                         }
                         game.revision += 1
                     }
                 )) {
-                    Text("🌿 青草林地").tag(MeadowMapTheme.meadow)
+                    Text("🌿 林地").tag(MeadowMapTheme.meadow)
                     Text("☁️ 天空岛").tag(MeadowMapTheme.skyIsland)
                 }
                 .pickerStyle(.segmented)

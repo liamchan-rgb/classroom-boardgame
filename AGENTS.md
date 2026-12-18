@@ -1,3 +1,10 @@
+## 课堂自走棋全界面精简与图标化（去说明文字，2026-12-18，基于 `411756d`，未改版本号、未存档）
+
+响应用户反馈（「精简文字描述，尽量用 icon 表示，不然界面太杂乱了不够简洁，后台的也是，去掉说明性文字」），纯视图层精简，零改动 `GameCore` 与 `MeadowCampaignSave`：
+- **大地图与战斗舞台图标化**（`AutoChessWorldMapView.swift`、`AutoChessStageView.swift`）：大地图地标去掉文字标签，改为 24pt 圆形纯图标徽章（`🎁 / ⚒️ / 🚐 / ⛩️ / 🔭 / 🗿 / ⚔️ / 👑 / ✓`），岔路高亮改为 `① 🎁` 简洁胶囊；顶栏精简为 `⚔️ 1/6`、`🎲 1/4`、`🔴 🦶5 🏅3/4`、增益仅留 `🔥/🧊/🌀` 纯图标；底边骰子结果压成单行胶囊，英雄底栏合星提示简为 `✨→2★`；战后个人战报移除长标题、底部操作提示句与评级副标题，行内统一用 `⚔️ / 🛡️ / 💠 / 💚 / ✓ / 🐾 / ⭐` 图标 + 数字。
+- **教师工具栏、发放条与后台全面去说明文字**（`AutoChessStageView.swift`、`TeacherBookGrantBar.swift`、`TeacherGMConsole.swift`、`AutoChessSetupSheet.swift`、`AutoChessBookAndWheelViews.swift`）：底部工具栏去掉重复 emoji+SF Symbol 叠加与长按钮文案（掷骰改为色点 + 骰子 + `🦶N` 与 `+1`，开战改为火焰 + `X/Y`，换图/荣誉榜/退出/随机抽题/口头判题改为简洁图标按钮）；自走棋发放条去掉 `积分 / 充能` 冗余字样，仅留拖拽图标 + 数字框 + `G` / `M`；`AutoChessGMConsole` 删除顶部整段 4 行「资源体系说明」与所有 Section 括号说明、属性公式解释及空态长句；`AutoChessSetupSheet` 删除顶部测试通道说明与 4 行「实时自适应节奏预览」说明卡；转盘页精简为学生名 + 图标数值 + 抽中结果。
+- **验证、离屏审图与测试副本**：`python3 native/tools/validate_xcode_project.py` 通过、`MAC_OPEN=0 scripts/local-build.sh mac`（61s）+ `codesign --verify --deep --strict` 通过（未修改 `GameCore`，未重跑 `swift test`）；经 `audit-v19` 离屏审图确认单人/双队林地与天空岛大地图纯图标徽标、顶栏蓄力/行动点条、底栏和战后个人战报简洁清晰无遮挡；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`，同步更新 `/Users/liam/Desktop/课堂自走棋玩法完整说明手册.docx`。**未实测边界**：未在可见桌面窗口或真机 iPad 点击展开 `AutoChessGMConsole`、`AutoChessSetupSheet`、`TeacherBookGrantBar` 与底部工具栏逐项核对按钮宽度与交互体验，待用户在独立测试副本实机验收。
+
 ## 课堂自走棋沿用原版随机地图、红蓝行动点掷骰、合计数触发全体开战与去「听牌」化（2026-12-18，基于 `da84abe`，未改版本号、未存档）
 
 响应用户实机反馈（「听牌的描述太抽象了」「整个地图看起来不太好，沿用之前的随机地图」「红蓝依旧靠行动点作为支撑来选择掷骰」「双方掷骰数量合计达到一定程度就全体进入战斗阶段」），零修改 `MeadowCampaignSave` 且旧档 JSON 100% 兼容：
