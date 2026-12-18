@@ -644,7 +644,8 @@ final class GameScene: SKScene {
         destinationRing.isHidden = true
         walks = [WalkCycle(), WalkCycle(), WalkCycle()]
         p1Locomotion.reset()
-        cameraCenter = CGPoint(x: 640, y: (world.definition.mapHeight ?? 720)/2)
+        let mapH = world.definition.mapHeight ?? 720
+        cameraCenter = CGPoint(x: 640, y: mapH / 2 + (autoChessSandboxMode && mapH > 720 ? 28 : 0))
         zoom = 1
         layoutWorld()
         updateActors(before: nil)

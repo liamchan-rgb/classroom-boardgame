@@ -218,6 +218,7 @@ final class AutoChessCoordinator: ObservableObject {
     private var choreographerTimer: Timer?
     private var prepWorkItems: [DispatchWorkItem] = []
     private var marchWork: DispatchWorkItem?
+    private var autoBattleWork: DispatchWorkItem?
     private var pendingBattleStage: Int?
     private var pendingBattleKind: AutoChessBattleKind?
     private var lastStepTime = ProcessInfo.processInfo.systemUptime
@@ -597,7 +598,7 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Branching Expedition Map Dice, Fork Choice & Quiz-Gated Map Skills
+    // MARK: - Random Expedition Map Dice, Team Action Points, Fork Choice & Combined Roll Auto-Battle
 
     var isMapWalking: Bool {
         let hops = max(0, mapWalkNodePath.count - 1)
@@ -606,8 +607,42 @@ final class AutoChessCoordinator: ObservableObject {
         return Date().timeIntervalSince(mapWalkStartedAt) < duration
     }
 
+    func grantTeamActionPoints(teamIndex: Int, amount: Int = 1) {
+        guard var eng = engine else { return }
+        pushUndoSnapshot()
+        let updated = eng.grantActionPoints(toTeam: teamIndex, amount: amount)
+        engine = eng
+        let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIndex) : "全班"
+        let msg = "🦶 \(tName) +\(amount) 行动点（当前 \(updated)/\(AutoChessTeamMapProgress.maxActionPoints) 点）"
+        statusMessage = msg
+        showToast(msg, tint: eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: teamIndex) : .teal)
+        saveNow()
+    }
+
+    func rerollExpeditionMap() {
+        guard !isMapWalking, !marchActive, var eng = engine else { return }
+        pushUndoSnapshot()
+        eng.rerollRandomMap()
+        engine = eng
+        mapWalkNodePath = []
+        mapWalkTeamIndex = nil
+        mapDiceDisplayFace = nil
+        let msg = "🗺️ 已重新生成一张全新随机大地图（各队行动点与本轮掷骰计数已保留）！"
+        statusMessage = msg
+        showToast(msg, tint: .teal)
+        saveNow()
+    }
+
     func rollExpeditionDice(forTeam teamIndex: Int? = nil) {
-        guard !isMapWalking, var eng = engine else { return }
+        guard !isMapWalking, !marchActive, var eng = engine else { return }
+        let targetTeam = teamIndex ?? (eng.state.mapBoard?.activeTurnTeamIndex ?? 0)
+        if (eng.state.mapBoard?.teamProgress[targetTeam]?.actionPoints ?? 0) <= 0 {
+            let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: targetTeam) : "全班"
+            let msg = "🦶 \(tName)行动点不足（0点），请先发积分或点「+1点」再掷骰！"
+            statusMessage = msg
+            showToast(msg, tint: .orange)
+            return
+        }
         pushUndoSnapshot()
         let result = eng.rollMapDice(forTeam: teamIndex, catalog: catalog)
         engine = eng
@@ -631,11 +666,18 @@ final class AutoChessCoordinator: ObservableObject {
         pushUndoSnapshot()
         eng.dismissPendingMapSkill()
         engine = eng
-        statusMessage = "已跳过本次地图特技，可继续掷骰或集结开战。"
+        statusMessage = "已跳过本次地图特技，可继续掷骰或开战。"
         saveNow()
+        checkAutoBattleTriggerAfterMapAction()
     }
 
     private func applyMapRollPresentation(result: AutoChessDiceRollResult, in eng: AutoChessEngine) {
+        if result.insufficientActionPoints {
+            let msg = result.wonderHighlights.first ?? "🦶 行动点不足，请先补充行动点！"
+            statusMessage = msg
+            showToast(msg, tint: .orange)
+            return
+        }
         mapDiceDisplayFace = result.face
         mapDiceTeamIndex = result.teamIndex
         mapDiceRollAt = Date()
@@ -647,7 +689,7 @@ final class AutoChessCoordinator: ObservableObject {
         let bannerText: String
         if !result.awaitingBranchChoices.isEmpty {
             let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
-            bannerText = "🔀 \(tName)掷出 \(result.face.badge)，请在下方选择上路或下路支线！"
+            bannerText = "🔀 \(tName)掷出 \(result.face.badge)，请在地图或下方选择前进路线！"
         } else if let first = result.wonderHighlights.first {
             bannerText = first
         } else {
@@ -655,10 +697,42 @@ final class AutoChessCoordinator: ObservableObject {
         }
         statusMessage = bannerText
 
-        // If a special dice face or Waystone triggered a quiz-gated skill, pop the teacher picker right away!
+        // If a special dice face / Waystone / Sanctum triggered a quiz-gated skill, pop the teacher picker right away!
         if let pending = result.triggeredSkill {
             onOpenMapSkillQuizDock?(pending.teamIndex, pending.skill)
+            return
         }
+
+        if result.battleTriggered {
+            let walkHops = max(0, result.pathNodeIDs.count - 1)
+            let delay = Double(walkHops) * 0.78 + 0.95
+            scheduleAutoEnterBattle(after: delay, rolls: result.rollsInCycle, target: result.rollsToTriggerBattle)
+        }
+    }
+
+    private func checkAutoBattleTriggerAfterMapAction() {
+        guard active, !marchActive, let eng = engine, eng.state.activeBattle == nil,
+              let board = eng.state.mapBoard, board.readyForBattle, board.pendingSkill == nil else {
+            return
+        }
+        let hasFork = board.teamProgress.values.contains { $0.pendingBranchChoices.count >= 2 }
+        guard !hasFork else { return }
+        scheduleAutoEnterBattle(after: 0.9, rolls: board.rollsInCurrentCycle, target: board.rollsToTriggerBattle)
+    }
+
+    private func scheduleAutoEnterBattle(after delay: TimeInterval, rolls: Int, target: Int) {
+        autoBattleWork?.cancel()
+        let stage = engine?.state.currentStage ?? 1
+        let msg = "⚔️ 双方掷骰合计达标（\(rolls)/\(target)）！全体即将进入第 \(stage) 关战斗！"
+        statusMessage = msg
+        showToast(msg, tint: .red)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.active, !self.marchActive, self.engine?.state.activeBattle == nil else { return }
+            self.autoBattleWork = nil
+            self.enterBattle(stage: self.engine?.state.currentStage)
+        }
+        autoBattleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.35, delay), execute: work)
     }
 
     // MARK: - V2 World March -> Ground 4s Prep Show -> Live HD-2D Combat
@@ -686,7 +760,7 @@ final class AutoChessCoordinator: ObservableObject {
             return
         }
 
-        // Fresh stage: play 1.85s real-map march first, then enter combat ground + 4s prep show!
+        // Fresh stage: play crisp 1.25s battle-rally zoom on the random map (zero cross-river flying!), then enter 2.5D combat!
         let targetStage = min(eng.state.config.totalStages, max(1, stage ?? eng.state.currentStage))
         pendingBattleStage = targetStage
         pendingBattleKind = kind
@@ -694,13 +768,13 @@ final class AutoChessCoordinator: ObservableObject {
         marchToStage = targetStage
         marchStartedAt = Date()
         marchActive = true
-        statusMessage = "全军沿着大地图向第 \(targetStage) 关进军…"
+        statusMessage = "⚔️ 全体集结！即将进入第 \(targetStage) 关演武战场…"
 
         let work = DispatchWorkItem { [weak self] in
             self?.finishMarchAndBeginBattle(queuedPrep: queued)
         }
         marchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.40, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
     }
 
     func skipMarch() {
@@ -1368,6 +1442,7 @@ final class AutoChessCoordinator: ObservableObject {
                     self.saveNow()
                 }
                 self.clearQuizFields(closeHostDock: true)
+                self.checkAutoBattleTriggerAfterMapAction()
             }
         }
 
@@ -1767,6 +1842,8 @@ final class AutoChessCoordinator: ObservableObject {
         choreographerTimer = nil
         marchWork?.cancel()
         marchWork = nil
+        autoBattleWork?.cancel()
+        autoBattleWork = nil
         marchActive = false
         cancelPrepItems()
         prepWaterfallActive = false

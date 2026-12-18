@@ -637,6 +637,24 @@ struct AutoChessGMConsole: View {
                             }
                         }
 
+                        let teamAP = eng.state.mapBoard?.teamProgress[tIdx]?.actionPoints ?? 0
+                        HStack {
+                            Text("大地图行动点：\(teamAP) / \(AutoChessTeamMapProgress.maxActionPoints)（掷骰消耗 1 点）")
+                            Spacer()
+                            Button("−1") {
+                                _ = autoChess.applyGM("\(tName) 行动点 \(max(0, teamAP - 1))") { e in
+                                    e.gmSetTeamActionPoints(teamIndex: tIdx, value: max(0, teamAP - 1))
+                                }
+                                game.revision += 1
+                            }.buttonStyle(.bordered).disabled(teamAP <= 0)
+                            Button("+1") {
+                                _ = autoChess.applyGM("\(tName) 行动点 \(min(AutoChessTeamMapProgress.maxActionPoints, teamAP + 1))") { e in
+                                    e.gmSetTeamActionPoints(teamIndex: tIdx, value: min(AutoChessTeamMapProgress.maxActionPoints, teamAP + 1))
+                                }
+                                game.revision += 1
+                            }.buttonStyle(.bordered).disabled(teamAP >= AutoChessTeamMapProgress.maxActionPoints)
+                        }
+
                         HStack {
                             Text("虚拟羁绊充能：\(charges)（折算领跑阵营 +\(charges / 3) 人）")
                             Spacer()

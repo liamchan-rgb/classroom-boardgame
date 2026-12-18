@@ -854,9 +854,10 @@ public struct AutoChessEngine: Codable, Equatable {
         // 5. Check solo personal goal crown.
         events.append(contentsOf: checkPersonalGoal(studentID: studentID))
 
-        // 6. Check synergy tier increase.
+        // 6. Check synergy tier increase & credit team Action Points (+1 AP per 2 points earned, cap 6).
         let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
         events.append(contentsOf: checkAndRecordSynergyUpgrades(teamIndex: effectiveTeam))
+        creditTeamActionPointProgress(teamIndex: effectiveTeam, points: rawScore)
         state.updatedAt = now
         return events
     }
@@ -2697,8 +2698,8 @@ public struct AutoChessEngine: Codable, Equatable {
         if state.currentStage < state.config.totalStages {
             state.currentStage = battle.stage + 1
         }
-        // Generate the next stage's fresh branching expedition map while preserving cumulative steps & milestones.
-        ensureMapBoard(forceRebuild: true)
+        // Keep the persistent original random map, reset the combined roll counter, and replenish +2 AP per team!
+        prepareMapAfterBattle()
     }
 
     // MARK: - Intermission 4-Tier Prize Wheel
@@ -2713,7 +2714,7 @@ public struct AutoChessEngine: Codable, Equatable {
             let species = draftMinionSpecies(for: studentID)
             return [
                 AutoChessWheelPoolEntry(title: "个人积分 +4", weight: 30, kind: .score(4)),
-                AutoChessWheelPoolEntry(title: "空降 1★ 听牌跟班", weight: 30, kind: .minion(species: species, star: 1)),
+                AutoChessWheelPoolEntry(title: "空降 1★ 可合星跟班", weight: 30, kind: .minion(species: species, star: 1)),
                 AutoChessWheelPoolEntry(title: "武器自动锻造 +2", weight: 22, kind: .weaponForge(2)),
                 AutoChessWheelPoolEntry(title: "大招电池 +2⚡", weight: 18, kind: .batteries(2))
             ]
@@ -3096,152 +3097,230 @@ public struct AutoChessEngine: Codable, Equatable {
         if let difficulty {
             state.config.difficulty = difficulty
         }
+        let themeChanged = mapTheme != nil && mapTheme != state.config.mapTheme
         if let mapTheme {
             state.config.mapTheme = mapTheme
         }
-        ensureMapBoard(forceRebuild: currentStage != nil)
+        ensureMapBoard(forceRebuild: themeChanged)
         state.updatedAt = now
     }
 
-    // MARK: - Branching World Expedition Map, Dice & Quiz-Gated Map Skills
+    // MARK: - Original Random Meadow World Map, Team Action Points & Combined Roll Battle Trigger
 
-    /// Ensures `state.mapBoard` matches `state.currentStage` (preserving cumulative distance & milestones across stages).
-    public mutating func ensureMapBoard(forceRebuild: Bool = false, now: Date = Date()) {
+    /// Default combined dice rolls across all teams needed to trigger the all-team battle stage.
+    public var defaultRollsToTriggerBattle: Int {
+        guard state.config.mode.isTeamMode else { return 3 }
+        return max(4, activeTeamIndices.count * 2)
+    }
+
+    /// Credits a team's Action Point gauge (`+1` AP per 2 classroom points earned, capped at `maxActionPoints`).
+    @discardableResult
+    public mutating func creditTeamActionPointProgress(teamIndex: Int, points: Int) -> Int {
+        guard points > 0, var board = state.mapBoard else { return 0 }
+        let key = state.config.mode.isTeamMode ? teamIndex : 0
+        guard var prog = board.teamProgress[key] else { return 0 }
+        prog.actionPointProgress += points
+        var gained = 0
+        while prog.actionPointProgress >= 2 {
+            prog.actionPointProgress -= 2
+            if prog.actionPoints < AutoChessTeamMapProgress.maxActionPoints {
+                prog.actionPoints += 1
+                gained += 1
+            }
+        }
+        board.teamProgress[key] = prog
+        state.mapBoard = board
+        return gained
+    }
+
+    /// Directly grants (or deducts) Action Points for a team on the random world map (used by teacher bar & GM console).
+    @discardableResult
+    public mutating func grantActionPoints(toTeam teamIndex: Int, amount: Int = 1, now: Date = Date()) -> Int {
+        ensureMapBoard(now: now)
+        guard var board = state.mapBoard else { return 0 }
+        let key = state.config.mode.isTeamMode ? teamIndex : 0
+        guard var prog = board.teamProgress[key] else { return 0 }
+        prog.actionPoints = min(AutoChessTeamMapProgress.maxActionPoints, max(0, prog.actionPoints + amount))
+        board.teamProgress[key] = prog
+        state.mapBoard = board
+        state.updatedAt = now
+        return prog.actionPoints
+    }
+
+    /// Sets a team's exact Action Points (used by GM console).
+    public mutating func gmSetTeamActionPoints(teamIndex: Int, value: Int, now: Date = Date()) {
+        ensureMapBoard(now: now)
+        guard var board = state.mapBoard else { return }
+        let key = state.config.mode.isTeamMode ? teamIndex : 0
+        guard var prog = board.teamProgress[key] else { return }
+        prog.actionPoints = min(AutoChessTeamMapProgress.maxActionPoints, max(0, value))
+        board.teamProgress[key] = prog
+        state.mapBoard = board
+        state.updatedAt = now
+    }
+
+    /// Generates a brand-new original random map seed while preserving each team's Action Points, milestones & roll count.
+    public mutating func rerollRandomMap(now: Date = Date()) {
+        let nextSeed = nextRandom() | 1
+        ensureMapBoard(forceRebuild: true, customSeed: nextSeed, preserveCycleRolls: true, now: now)
+    }
+
+    /// Resets the combined roll counter after a battle finishes, replenishes `+2` AP per team, and keeps the persistent random map
+    /// (auto-refreshing to a fresh random map only if nearly every landmark has already been explored).
+    public mutating func prepareMapAfterBattle(now: Date = Date()) {
+        ensureMapBoard(now: now)
+        guard var board = state.mapBoard else { return }
+        board.stage = state.currentStage
+        board.rollsInCurrentCycle = 0
+        board.rollsToTriggerBattle = defaultRollsToTriggerBattle
+        board.teamRollCounts = [:]
+        board.readyForBattle = false
+        board.pendingSkill = nil
+
+        for t in activeTeamIndices {
+            if var prog = board.teamProgress[t] {
+                prog.actionPoints = min(AutoChessTeamMapProgress.maxActionPoints, prog.actionPoints + 2)
+                prog.waitingAtGateStage = nil
+                prog.pendingBranchChoices = []
+                prog.remainingStepsAfterFork = 0
+                board.teamProgress[t] = prog
+            }
+        }
+
+        let explorable = board.nodes.filter { $0.kind != .camp }
+        let allVisited = Set(board.teamProgress.values.flatMap(\.visitedNodeIDs))
+        let visitedCount = explorable.filter { allVisited.contains($0.id) }.count
+        state.mapBoard = board
+        state.updatedAt = now
+
+        if !explorable.isEmpty && Double(visitedCount) / Double(explorable.count) >= 0.85 {
+            let freshSeed = nextRandom() | 1
+            ensureMapBoard(forceRebuild: true, customSeed: freshSeed, preserveCycleRolls: false, now: now)
+        }
+    }
+
+    /// Ensures `state.mapBoard` holds a genuine original `GeneratedMeadowMap` (`RandomMap.swift`) with organic roads & 100+ props.
+    public mutating func ensureMapBoard(
+        forceRebuild: Bool = false,
+        customSeed: UInt64? = nil,
+        preserveCycleRolls: Bool = false,
+        now: Date = Date()
+    ) {
         let stage = state.currentStage
-        if !forceRebuild, let existing = state.mapBoard, existing.stage == stage, !existing.nodes.isEmpty {
+        if !forceRebuild,
+           let existing = state.mapBoard,
+           existing.generatedMap != nil,
+           !existing.nodes.isEmpty {
+            if existing.stage != stage {
+                state.mapBoard?.stage = stage
+            }
             return
         }
 
         let teams = activeTeamIndices
         let teamCount = state.config.mode.isTeamMode ? teams.count : 1
-        let isFinal = stage >= state.config.totalStages
-        let isShowdown = state.config.mode.isTeamMode && !isFinal && stage == max(2, state.config.totalStages / 2)
-        let gateKind: AutoChessMapNodeKind = isFinal ? .finalBoss : (isShowdown ? .showdownGate : .battleGate)
-        let gateTitle: String = isFinal ? "第\(stage)关 · 终极圣殿" : (isShowdown ? "第\(stage)关 · 竞技祭坛" : "第\(stage)关 · 集结战门")
+        let theme = state.config.resolvedMapTheme
+        let baseSeed = customSeed ?? ((state.config.seed ^ 0xA17C_4E55_1234_5678) | 1)
 
-        // Local deterministic PRNG so generating a map never disturbs combat/draft RNG streams.
-        var layoutRNG = (state.config.seed ^ (UInt64(stage) &* 0x9E37_79B9_7F4A_7C15)) | 1
-        func pickLayoutInt(_ upper: Int) -> Int {
-            guard upper > 1 else { return 0 }
-            layoutRNG &+= 0x9E37_79B9_7F4A_7C15
-            var z = layoutRNG
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return Int((z ^ (z >> 31)) % UInt64(upper))
-        }
+        // Build a genuine original Meadow / Sky Island random map via `MeadowMapGenerator.generate`!
+        let totalNodes: Int = teamCount == 1 ? 9 : (teamCount == 2 ? 10 : 12)
+        var mapCfg = MeadowMapConfiguration()
+        mapCfg.seed = baseSeed
+        mapCfg.total = totalNodes
+        mapCfg.combat = teamCount >= 3 ? 3 : 2
+        mapCfg.boss = 1
+        mapCfg.reward = 3
+        mapCfg.empty = max(0, totalNodes - 1 - mapCfg.combat - mapCfg.boss - mapCfg.reward)
+        mapCfg.extraRoads = 2
+        mapCfg.minimumBossHops = 2
+        mapCfg.decorationCount = 100
+        mapCfg.starts = teamCount
+        mapCfg.theme = theme
 
-        let wonderPool: [AutoChessMapNodeKind] = [.treasure, .forge, .caravan, .shrine, .pavilion, .waystone]
-        func pickDistinctWonders(count: Int) -> [AutoChessMapNodeKind] {
-            var pool = wonderPool
-            var picked: [AutoChessMapNodeKind] = []
-            for _ in 0..<count {
-                if pool.isEmpty { pool = wonderPool }
-                let idx = pickLayoutInt(pool.count)
-                picked.append(pool.remove(at: idx))
+        var generated: GeneratedMeadowMap?
+        for offset in 0..<12 {
+            mapCfg.seed = baseSeed &+ UInt64(offset) &* 7919
+            if let g = try? MeadowMapGenerator.generate(mapCfg) {
+                generated = g
+                break
             }
-            return picked
         }
+        guard let gMap = generated else { return }
+
+        // Build undirected adjacency list directly from `gMap.roads`.
+        var adjacency: [Int: [Int]] = [:]
+        var edges: [AutoChessMapEdge] = []
+        for road in gMap.roads {
+            adjacency[road.from, default: []].append(road.to)
+            adjacency[road.to, default: []].append(road.from)
+            edges.append(AutoChessMapEdge(fromID: road.from, toID: road.to, lane: 0))
+        }
+
+        let rewardCycle: [AutoChessMapNodeKind] = [.treasure, .forge, .caravan]
+        let emptyCycle: [AutoChessMapNodeKind] = [.shrine, .pavilion, .waystone]
+        var rewardCursor = 0
+        var emptyCursor = 0
+        var startNodes: [Int] = []
 
         var nodes: [AutoChessMapNode] = []
-        var edges: [AutoChessMapEdge] = []
-        var startNodeByTeam: [Int: Int] = [:]
-
-        if teamCount == 1 {
-            // 7 spacious branching landmarks cleanly above the bottom Hero Roster Strip (y = 212...490):
-            let w = pickDistinctWonders(count: 5)
-            let n1 = AutoChessMapNode(id: 1, lane: 0, stage: stage, depth: 0, branch: 0, kind: .camp, title: stage == 1 ? "林间大营" : "第\(stage - 1)关营地", x: 142, y: 356, nextIDs: [2])
-            let n2 = AutoChessMapNode(id: 2, lane: 0, stage: stage, depth: 1, branch: 0, kind: w[0], title: w[0].shortTitle, x: 356, y: 356, nextIDs: [3, 4])
-            let n3 = AutoChessMapNode(id: 3, lane: 0, stage: stage, depth: 2, branch: 0, kind: w[1], title: "上路·\(w[1].shortTitle)", x: 618, y: 224, nextIDs: [5])
-            let n4 = AutoChessMapNode(id: 4, lane: 0, stage: stage, depth: 2, branch: 1, kind: w[2], title: "下路·\(w[2].shortTitle)", x: 618, y: 486, nextIDs: [6])
-            let n5 = AutoChessMapNode(id: 5, lane: 0, stage: stage, depth: 3, branch: 0, kind: w[3], title: "上路·\(w[3].shortTitle)", x: 874, y: 238, nextIDs: [7])
-            let n6 = AutoChessMapNode(id: 6, lane: 0, stage: stage, depth: 3, branch: 1, kind: w[4], title: "下路·\(w[4].shortTitle)", x: 874, y: 472, nextIDs: [7])
-            let n7 = AutoChessMapNode(id: 7, lane: 0, stage: stage, depth: 4, branch: 0, kind: gateKind, title: gateTitle, x: 1126, y: 356, nextIDs: [])
-            nodes = [n1, n2, n3, n4, n5, n6, n7]
-            edges = [
-                AutoChessMapEdge(fromID: 1, toID: 2, lane: 0),
-                AutoChessMapEdge(fromID: 2, toID: 3, lane: 0),
-                AutoChessMapEdge(fromID: 2, toID: 4, lane: 0),
-                AutoChessMapEdge(fromID: 3, toID: 5, lane: 0),
-                AutoChessMapEdge(fromID: 4, toID: 6, lane: 0),
-                AutoChessMapEdge(fromID: 5, toID: 7, lane: 0),
-                AutoChessMapEdge(fromID: 6, toID: 7, lane: 0)
-            ]
-            startNodeByTeam[0] = 1
-        } else if teamCount == 2 {
-            // 2-Team Diamond Branching Expedition above bottom Hero Roster Strip (Red y=184..296, Blue y=402..514)
-            let sharedGate = isFinal || isShowdown
-            let sharedGateID = 900
-            let centersY: [Double] = [240, 458]
-            for (laneIdx, teamID) in teams.enumerated() {
-                let base = (laneIdx + 1) * 100
-                let cy = centersY[min(laneIdx, centersY.count - 1)]
-                let w = pickDistinctWonders(count: 4)
-                let gateID = sharedGate ? sharedGateID : (base + 5)
-                let camp = AutoChessMapNode(id: base, lane: laneIdx, stage: stage, depth: 0, branch: 0, kind: .camp, title: "\(Self.teamLabel(teamID))大营", x: 138, y: cy, nextIDs: [base + 1, base + 2])
-                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 432, y: cy - 56, nextIDs: [base + 3])
-                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 432, y: cy + 56, nextIDs: [base + 4])
-                let u2 = AutoChessMapNode(id: base + 3, lane: laneIdx, stage: stage, depth: 2, branch: 0, kind: w[2], title: "上·\(w[2].shortTitle)", x: 758, y: cy - 50, nextIDs: [gateID])
-                let l2 = AutoChessMapNode(id: base + 4, lane: laneIdx, stage: stage, depth: 2, branch: 1, kind: w[3], title: "下·\(w[3].shortTitle)", x: 758, y: cy + 50, nextIDs: [gateID])
-                nodes.append(contentsOf: [camp, u1, l1, u2, l2])
-                if !sharedGate {
-                    let g = AutoChessMapNode(id: gateID, lane: laneIdx, stage: stage, depth: 3, branch: 0, kind: gateKind, title: "\(Self.teamLabel(teamID))·\(gateKind.shortTitle)", x: 1110, y: cy, nextIDs: [])
-                    nodes.append(g)
-                }
-                edges.append(contentsOf: [
-                    AutoChessMapEdge(fromID: base, toID: base + 1, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base, toID: base + 2, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 1, toID: base + 3, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 2, toID: base + 4, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 3, toID: gateID, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 4, toID: gateID, lane: laneIdx)
-                ])
-                startNodeByTeam[teamID] = base
+        for raw in gMap.map.nodes.sorted(by: { $0.id < $1.id }) {
+            let kind: AutoChessMapNodeKind
+            let title: String
+            var lane = 0
+            switch raw.kind {
+            case .start:
+                let idx = startNodes.count
+                startNodes.append(raw.id)
+                lane = idx
+                kind = .camp
+                title = state.config.mode.isTeamMode
+                    ? "\(Self.teamLabel(teams[min(idx, max(0, teams.count - 1))]))大营"
+                    : "出发大营"
+            case .reward:
+                kind = rewardCycle[rewardCursor % rewardCycle.count]
+                rewardCursor += 1
+                title = kind.shortTitle
+            case .empty:
+                kind = emptyCycle[emptyCursor % emptyCycle.count]
+                emptyCursor += 1
+                title = kind.shortTitle
+            case .combat:
+                kind = .battleGate
+                title = kind.shortTitle
+            case .boss:
+                kind = .showdownGate
+                title = kind.shortTitle
             }
-            if sharedGate {
-                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 350, nextIDs: []))
-            }
-        } else {
-            // 3-Team Compact Branching Lanes above bottom Hero Roster Strip (Red y=194, Blue y=354, Yellow y=506)
-            let sharedGate = isFinal || isShowdown
-            let sharedGateID = 900
-            let centersY: [Double] = [194, 354, 506]
-            for (laneIdx, teamID) in teams.enumerated() {
-                let base = (laneIdx + 1) * 100
-                let cy = centersY[min(laneIdx, centersY.count - 1)]
-                let w = pickDistinctWonders(count: 3)
-                let gateID = sharedGate ? sharedGateID : (base + 4)
-                let camp = AutoChessMapNode(id: base, lane: laneIdx, stage: stage, depth: 0, branch: 0, kind: .camp, title: "\(Self.teamLabel(teamID))大营", x: 136, y: cy, nextIDs: [base + 1, base + 2])
-                let u1 = AutoChessMapNode(id: base + 1, lane: laneIdx, stage: stage, depth: 1, branch: 0, kind: w[0], title: "上·\(w[0].shortTitle)", x: 468, y: cy - 36, nextIDs: [base + 3])
-                let l1 = AutoChessMapNode(id: base + 2, lane: laneIdx, stage: stage, depth: 1, branch: 1, kind: w[1], title: "下·\(w[1].shortTitle)", x: 468, y: cy + 36, nextIDs: [base + 3])
-                let mid = AutoChessMapNode(id: base + 3, lane: laneIdx, stage: stage, depth: 2, branch: 0, kind: w[2], title: w[2].shortTitle, x: 804, y: cy, nextIDs: [gateID])
-                nodes.append(contentsOf: [camp, u1, l1, mid])
-                if !sharedGate {
-                    let g = AutoChessMapNode(id: gateID, lane: laneIdx, stage: stage, depth: 3, branch: 0, kind: gateKind, title: "\(Self.teamLabel(teamID))·\(gateKind.shortTitle)", x: 1110, y: cy, nextIDs: [])
-                    nodes.append(g)
-                }
-                edges.append(contentsOf: [
-                    AutoChessMapEdge(fromID: base, toID: base + 1, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base, toID: base + 2, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 1, toID: base + 3, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 2, toID: base + 3, lane: laneIdx),
-                    AutoChessMapEdge(fromID: base + 3, toID: gateID, lane: laneIdx)
-                ])
-                startNodeByTeam[teamID] = base
-            }
-            if sharedGate {
-                nodes.append(AutoChessMapNode(id: sharedGateID, lane: 0, stage: stage, depth: 3, branch: 0, kind: gateKind, title: gateTitle, x: 1116, y: 354, nextIDs: []))
-            }
+            let wx = raw.x * 1280.0
+            let wy = raw.y * gMap.coordinateHeight
+            let neighbors = adjacency[raw.id, default: []].sorted()
+            nodes.append(AutoChessMapNode(
+                id: raw.id,
+                lane: lane,
+                stage: stage,
+                depth: 0,
+                branch: 0,
+                kind: kind,
+                title: title,
+                x: wx,
+                y: wy,
+                nextIDs: neighbors
+            ))
         }
 
-        let prevProgress = state.mapBoard?.teamProgress ?? [:]
+        let prevBoard = state.mapBoard
+        let prevProgress = prevBoard?.teamProgress ?? [:]
         var nextProgress: [Int: AutoChessTeamMapProgress] = [:]
-        for teamID in teams {
-            let startID = startNodeByTeam[teamID] ?? (nodes.first?.id ?? 1)
+        for (idx, teamID) in teams.enumerated() {
+            let startID = idx < startNodes.count ? startNodes[idx] : (nodes.first?.id ?? 0)
             let old = prevProgress[teamID]
             nextProgress[teamID] = AutoChessTeamMapProgress(
                 teamIndex: teamID,
                 currentNodeID: startID,
+                previousNodeID: nil,
                 visitedNodeIDs: [startID],
+                actionPoints: old?.actionPoints ?? 2,
+                actionPointProgress: old?.actionPointProgress ?? 0,
                 totalSteps: old?.totalSteps ?? 0,
                 nextMilestoneSteps: old?.nextMilestoneSteps ?? 4,
                 milestonesClaimed: old?.milestonesClaimed ?? 0,
@@ -3258,19 +3337,28 @@ public struct AutoChessEngine: Codable, Equatable {
             )
         }
 
+        let targetRolls = defaultRollsToTriggerBattle
+        let keptRolls = preserveCycleRolls ? (prevBoard?.rollsInCurrentCycle ?? 0) : 0
+        let keptTeamRolls = preserveCycleRolls ? (prevBoard?.teamRollCounts ?? [:]) : [:]
+
         state.mapBoard = AutoChessMapBoard(
             stage: stage,
-            seed: layoutRNG,
+            seed: gMap.configuration.seed,
             nodes: nodes,
             edges: edges,
             teamProgress: nextProgress,
             activeTurnTeamIndex: teams.first ?? 0,
-            firstArrivalGateAwardedStage: 0
+            firstArrivalGateAwardedStage: 0,
+            generatedMap: gMap,
+            rollsInCurrentCycle: keptRolls,
+            rollsToTriggerBattle: targetRolls,
+            teamRollCounts: keptTeamRolls,
+            readyForBattle: keptRolls >= targetRolls
         )
         state.updatedAt = now
     }
 
-    /// Rolls the 6-face expedition die for the active (or specified) team and advances along the branching map.
+    /// Rolls the 6-face expedition die for the chosen team (consuming 1 team Action Point) and advances along the random map.
     @discardableResult
     public mutating func rollMapDice(
         forTeam requestedTeam: Int? = nil,
@@ -3284,11 +3372,43 @@ public struct AutoChessEngine: Codable, Equatable {
         let teamID: Int = {
             if let requestedTeam, teams.contains(requestedTeam) { return requestedTeam }
             if teams.contains(board.activeTurnTeamIndex),
-               board.teamProgress[board.activeTurnTeamIndex]?.waitingAtGateStage == nil {
+               (board.teamProgress[board.activeTurnTeamIndex]?.actionPoints ?? 0) > 0 {
                 return board.activeTurnTeamIndex
             }
-            return teams.first(where: { board.teamProgress[$0]?.waitingAtGateStage == nil }) ?? (teams.first ?? 0)
+            return teams.first(where: { (board.teamProgress[$0]?.actionPoints ?? 0) > 0 }) ?? (teams.first ?? 0)
         }()
+
+        var prog = board.teamProgress[teamID] ?? AutoChessTeamMapProgress(teamIndex: teamID, currentNodeID: board.nodes.first?.id ?? 0)
+        let landedCurrent = board.nodes.first(where: { $0.id == prog.currentNodeID }) ?? board.nodes[0]
+
+        // Require at least 1 Action Point to roll!
+        guard prog.actionPoints > 0 else {
+            let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
+            let msg = "🦶 \(tName)行动点不足（0点）！发积分或点「+1行动点」即可继续掷骰。"
+            board.lastRollSummary = msg
+            state.mapBoard = board
+            return AutoChessDiceRollResult(
+                teamIndex: teamID,
+                face: forcedFace ?? .steady2,
+                effectiveSteps: 0,
+                pathNodeIDs: [prog.currentNodeID],
+                landedNode: landedCurrent,
+                wonderHighlights: [msg],
+                rollsInCycle: board.rollsInCurrentCycle,
+                rollsToTriggerBattle: board.rollsToTriggerBattle,
+                battleTriggered: false,
+                remainingActionPoints: 0,
+                insufficientActionPoints: true
+            )
+        }
+
+        // Spend 1 Action Point & increment the shared expedition roll counter!
+        prog.actionPoints -= 1
+        board.rollsInCurrentCycle += 1
+        board.teamRollCounts[teamID, default: 0] += 1
+        if board.rollsInCurrentCycle >= board.rollsToTriggerBattle {
+            board.readyForBattle = true
+        }
 
         let rawFace: AutoChessDiceFace
         if let forcedFace {
@@ -3300,7 +3420,6 @@ public struct AutoChessEngine: Codable, Equatable {
             rawFace = faces[nextInt(faces.count)]
         }
 
-        var prog = board.teamProgress[teamID] ?? AutoChessTeamMapProgress(teamIndex: teamID, currentNodeID: board.nodes.first?.id ?? 1)
         var effectiveSteps = rawFace.baseSteps
         var slowTriggered = false
         if prog.pendingDiceSlow {
@@ -3340,7 +3459,7 @@ public struct AutoChessEngine: Codable, Equatable {
         return result
     }
 
-    /// Resolves a paused branch fork by selecting either the upper or lower next node ID and walking remaining steps.
+    /// Resolves a paused road junction on the random map by walking toward the selected neighbor node ID.
     @discardableResult
     public mutating func chooseMapBranch(
         teamIndex: Int,
@@ -3351,7 +3470,7 @@ public struct AutoChessEngine: Codable, Equatable {
         ensureMapBoard(now: now)
         var board = state.mapBoard!
         let face = board.lastDiceFace ?? .steady2
-        var prog = board.teamProgress[teamIndex] ?? AutoChessTeamMapProgress(teamIndex: teamIndex, currentNodeID: board.nodes.first?.id ?? 1)
+        var prog = board.teamProgress[teamIndex] ?? AutoChessTeamMapProgress(teamIndex: teamIndex, currentNodeID: board.nodes.first?.id ?? 0)
         let validTarget = prog.pendingBranchChoices.contains(targetNodeID)
             ? targetNodeID
             : (prog.pendingBranchChoices.first ?? targetNodeID)
@@ -3381,7 +3500,7 @@ public struct AutoChessEngine: Codable, Equatable {
     ) -> AutoChessDiceRollResult {
         var board = state.mapBoard!
         let nodeByID = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
-        var prog = board.teamProgress[teamID] ?? AutoChessTeamMapProgress(teamIndex: teamID, currentNodeID: board.nodes.first?.id ?? 1)
+        var prog = board.teamProgress[teamID] ?? AutoChessTeamMapProgress(teamIndex: teamID, currentNodeID: board.nodes.first?.id ?? 0)
         var path: [Int] = [prog.currentNodeID]
         var remaining = max(0, steps)
         var forced = firstForcedHop
@@ -3393,36 +3512,54 @@ public struct AutoChessEngine: Codable, Equatable {
             if let f = forced, cur.nextIDs.contains(f) {
                 nextID = f
                 forced = nil
-            } else if cur.nextIDs.count >= 2 {
-                // Pause right at the fork so the class shouts "上路 / 下路" in 2 seconds!
-                prog.pendingBranchChoices = cur.nextIDs
-                prog.remainingStepsAfterFork = remaining
-                board.teamProgress[teamID] = prog
-                let choices = cur.nextIDs.compactMap { nodeByID[$0] }
-                let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
-                board.lastRollSummary = "\(tName) 掷出 \(face.badge)，抵达岔路口！请选择前进支线（剩余 \(remaining) 步）"
-                state.mapBoard = board
-                state.updatedAt = now
-                return AutoChessDiceRollResult(
-                    teamIndex: teamID,
-                    face: face,
-                    effectiveSteps: steps,
-                    pathNodeIDs: path,
-                    landedNode: cur,
-                    awaitingBranchChoices: choices,
-                    allTeamsAtGate: false
-                )
             } else {
-                nextID = cur.nextIDs[0]
+                // Prefer forward neighbors (not immediately bouncing back to previousNodeID) on the undirected random map.
+                let forward = cur.nextIDs.filter { $0 != prog.previousNodeID }
+                let pool = forward.isEmpty ? cur.nextIDs : forward
+                // Sort unvisited first, then top-to-bottom by y so numbered choices ① ② ③ read cleanly!
+                let ordered = pool.sorted { lhs, rhs in
+                    let lu = !prog.visitedNodeIDs.contains(lhs)
+                    let ru = !prog.visitedNodeIDs.contains(rhs)
+                    if lu != ru { return lu }
+                    let ly = nodeByID[lhs]?.y ?? 0
+                    let ry = nodeByID[rhs]?.y ?? 0
+                    return ly == ry ? lhs < rhs : ly < ry
+                }
+                let choicesIDs = Array(ordered.prefix(3))
+                if choicesIDs.count >= 2 {
+                    // Pause right at the junction so the team picks a road in 2 seconds!
+                    let sortedForDisplay = choicesIDs.sorted { (nodeByID[$0]?.y ?? 0) < (nodeByID[$1]?.y ?? 0) }
+                    prog.pendingBranchChoices = sortedForDisplay
+                    prog.remainingStepsAfterFork = remaining
+                    board.teamProgress[teamID] = prog
+                    let choices = sortedForDisplay.compactMap { nodeByID[$0] }
+                    let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
+                    board.lastRollSummary = "\(tName) 掷出 \(face.badge)，抵达岔路口！请选择前进方向（剩余 \(remaining) 步）"
+                    state.mapBoard = board
+                    state.updatedAt = now
+                    return AutoChessDiceRollResult(
+                        teamIndex: teamID,
+                        face: face,
+                        effectiveSteps: steps,
+                        pathNodeIDs: path,
+                        landedNode: cur,
+                        awaitingBranchChoices: choices,
+                        allTeamsAtGate: false,
+                        rollsInCycle: board.rollsInCurrentCycle,
+                        rollsToTriggerBattle: board.rollsToTriggerBattle,
+                        battleTriggered: false,
+                        remainingActionPoints: prog.actionPoints
+                    )
+                } else {
+                    nextID = choicesIDs[0]
+                }
             }
 
+            prog.previousNodeID = prog.currentNodeID
             prog.currentNodeID = nextID
             path.append(nextID)
             remaining -= 1
             actualStepsMoved += 1
-            if nodeByID[nextID]?.kind.isBattleGate == true {
-                break
-            }
         }
 
         // Credit distance steps using the die's milestone weight (so 3/4 rolls push milestones fast while keeping hops readable!).
@@ -3442,10 +3579,10 @@ public struct AutoChessEngine: Codable, Equatable {
         let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
         let teamHeroes = state.heroes.filter { !state.config.mode.isTeamMode || $0.teamIndex == teamID }
 
-        // 1. Resolve Wonder node reward on fresh landing (precision-1 rolls trigger 2× wonder loot!)
-        if isFreshVisit && landed.kind.isWonder {
-            let loops = precisionDouble ? 2 : 1
-            if precisionDouble {
+        // 1. Resolve Wonder / Outpost / Sanctum node reward on fresh landing (precision-1 rolls trigger 2× wonder loot!)
+        if isFreshVisit && landed.kind != .camp {
+            let loops = (precisionDouble && landed.kind.isWonder) ? 2 : 1
+            if loops == 2 {
                 highlights.append("🔍 精搜双倍！\(tName)在「\(landed.title)」收获 2 份奇遇！")
             }
             for _ in 0..<loops {
@@ -3473,27 +3610,7 @@ public struct AutoChessEngine: Codable, Equatable {
             }
         }
 
-        // 3. Rally Battle Gate arrival & Pioneer Camp bonus!
-        var pioneerAwarded = false
-        if landed.kind.isBattleGate {
-            prog.waitingAtGateStage = board.stage
-            if board.firstArrivalGateAwardedStage != board.stage {
-                board.firstArrivalGateAwardedStage = board.stage
-                pioneerAwarded = true
-                prog.pendingOpeningMorale = true
-                for h in teamHeroes {
-                    _ = grantScore(to: h.id, amount: 2)
-                    if let idx = state.heroes.firstIndex(where: { $0.id == h.id }) {
-                        state.heroes[idx].batteries = min(3, state.heroes[idx].batteries + 1)
-                    }
-                }
-                highlights.append("🚩 先锋扎营奖！\(tName)率先抵达战门：全员 +2⭐积分、+1⚡充能、开战狂暴 5 秒！")
-            } else {
-                highlights.append("⚔️ \(tName)已集结至战门，随时同步开战！")
-            }
-        }
-
-        // 4. Queue Quiz-Gated Map Skill from Special Dice Face OR Waystone Wonder!
+        // 3. Queue Quiz-Gated Map Skill from Special Dice Face, Waystone, OR Sanctum Boss Landmark!
         var triggeredSkill: AutoChessPendingMapSkill? = nil
         if let skill = arrivalSkill {
             triggeredSkill = AutoChessPendingMapSkill(
@@ -3504,7 +3621,7 @@ public struct AutoChessEngine: Codable, Equatable {
             )
             board.pendingSkill = triggeredSkill
             highlights.append("⚡ 触发特技【\(skill.title)】：答对 1 题立即发动（\(skill.effectSummary)）！")
-        } else if isFreshVisit && landed.kind == .waystone {
+        } else if isFreshVisit && (landed.kind == .waystone || landed.kind == .showdownGate || landed.kind == .finalBoss) {
             let pool = state.config.mode.isTeamMode
                 ? (AutoChessDiceSkillKind.selfBuffs + AutoChessDiceSkillKind.disruptions)
                 : AutoChessDiceSkillKind.selfBuffs
@@ -3513,25 +3630,29 @@ public struct AutoChessEngine: Codable, Equatable {
                 id: nextDeterministicUUID(),
                 teamIndex: teamID,
                 skill: picked,
-                sourceTitle: "\(tName) 触动星界界石"
+                sourceTitle: "\(tName) 探索「\(landed.title)」"
             )
             board.pendingSkill = triggeredSkill
-            highlights.append("🗿 界石共鸣【\(picked.title)】：答对 1 题立即发动！")
+            highlights.append("🗿 地标共鸣【\(picked.title)】：答对 1 题立即发动！")
         }
 
         board.teamProgress[teamID] = prog
 
-        // Rotate active turn to next team that has not yet reached the Rally Gate.
+        // Suggest next team with remaining AP as the default highlight, while any team with AP can freely roll!
         let teams = activeTeamIndices
-        let allAtGate = teams.allSatisfy { board.teamProgress[$0]?.waitingAtGateStage == board.stage }
-        if !allAtGate, let curIdx = teams.firstIndex(of: teamID) {
+        if let curIdx = teams.firstIndex(of: teamID) {
             for offset in 1...teams.count {
                 let cand = teams[(curIdx + offset) % teams.count]
-                if board.teamProgress[cand]?.waitingAtGateStage == nil {
+                if (board.teamProgress[cand]?.actionPoints ?? 0) > 0 {
                     board.activeTurnTeamIndex = cand
                     break
                 }
             }
+        }
+
+        let battleTriggered = board.readyForBattle && board.pendingSkill == nil
+        if board.readyForBattle {
+            highlights.append("⚔️ 本轮合计已掷满 \(board.rollsInCurrentCycle)/\(board.rollsToTriggerBattle) 骰，全体即将进入第 \(state.currentStage) 关战斗！")
         }
 
         board.lastRollSummary = highlights.first ?? "\(tName) 掷出 \(face.badge)，抵达「\(landed.title)」"
@@ -3546,9 +3667,13 @@ public struct AutoChessEngine: Codable, Equatable {
             awaitingBranchChoices: [],
             wonderHighlights: highlights,
             milestoneClaimed: milestoneClaimed,
-            pioneerBonusAwarded: pioneerAwarded,
+            pioneerBonusAwarded: false,
             triggeredSkill: triggeredSkill,
-            allTeamsAtGate: allAtGate
+            allTeamsAtGate: board.readyForBattle,
+            rollsInCycle: board.rollsInCurrentCycle,
+            rollsToTriggerBattle: board.rollsToTriggerBattle,
+            battleTriggered: battleTriggered,
+            remainingActionPoints: prog.actionPoints
         )
     }
 
@@ -3615,6 +3740,27 @@ public struct AutoChessEngine: Codable, Equatable {
             }
             for h in teamHeroes { _ = grantScore(to: h.id, amount: 3) }
             return "🔭 观星奇亭：星辉普照，\(tName)全员 +3⭐积分！"
+
+        case .battleGate:
+            progress.pendingOpeningMorale = true
+            for h in teamHeroes {
+                _ = grantScore(to: h.id, amount: 1)
+                if let idx = state.heroes.firstIndex(where: { $0.id == h.id }) {
+                    state.heroes[idx].batteries = min(3, state.heroes[idx].batteries + 1)
+                }
+            }
+            return "⚔️ 战备前哨：\(tName)整军充能！全员 +1⭐、+1⚡，下战开局全军狂暴 5 秒！"
+
+        case .showdownGate, .finalBoss:
+            for h in teamHeroes {
+                _ = grantScore(to: h.id, amount: 2)
+            }
+            if let lucky = teamHeroes.isEmpty ? nil : teamHeroes[nextInt(teamHeroes.count)] {
+                let sp = draftMinionSpecies(for: lucky.id)
+                _ = grantMinion(to: lucky.id, species: sp, star: 2, replaceWeakerIfHigher: true)
+                return "👑 首领圣殿：\(tName)全员 +2⭐积分，\(lucky.name) 空降 2★ 精英跟班！"
+            }
+            return "👑 首领圣殿：\(tName)全员 +2⭐积分！"
 
         case .waystone:
             return nil // Handled via quiz-gated skill queue right after landing

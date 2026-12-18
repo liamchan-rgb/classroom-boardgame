@@ -46,13 +46,26 @@ struct AutoChessWorldTopology: Equatable {
     let teamCount: Int
     let boardStage: Int
     let boardSeed: UInt64
+    let generatedMap: GeneratedMeadowMap?
+    let coordinateHeight: CGFloat
 
     var signature: String {
-        "\(theme.rawValue):\(totalStages):\(teamCount):s\(boardStage):\(boardSeed)"
+        "\(theme.rawValue):\(totalStages):\(teamCount):s\(boardStage):\(boardSeed):h\(Int(coordinateHeight))"
     }
 
     var nodeStageMap: [Int: Int] {
         Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.stage) })
+    }
+
+    /// Exact screen-space (1280×720) projection matching `GameScene.layoutWorld()` when `autoChessSandboxMode == true`.
+    static func projectWorldPoint(_ pt: CGPoint, mapHeight: CGFloat) -> CGPoint {
+        let safeH = max(720, mapHeight)
+        let scale = min(1.0, 720.0 / safeH)
+        let camY = safeH * 0.5 + (safeH > 720 ? 28 : 0)
+        return CGPoint(
+            x: 640 + (pt.x - 640) * scale,
+            y: 360 + (pt.y - camY) * scale
+        )
     }
 
     static func build(config: AutoChessConfig, board: AutoChessMapBoard? = nil) -> AutoChessWorldTopology {
@@ -76,8 +89,67 @@ struct AutoChessWorldTopology: Equatable {
             }
         }
 
-        // Preferred path: build directly from the branching `AutoChessMapBoard` so ALL Meadow/Sky wonder landmarks
-        // and forked roads render through the real Metal + SpriteKit MeadowLoader!
+        // Primary path: genuine original `GeneratedMeadowMap` (`RandomMap.swift`) with 100+ procedural props,
+        // ponds, waterfalls, cliffs, autumn/blossom zones, and real obstacle-avoiding curved roads!
+        if let board, let gMap = board.generatedMap, !board.nodes.isEmpty {
+            let mapH = CGFloat(gMap.coordinateHeight)
+            let propByNodeID = Dictionary(uniqueKeysWithValues: gMap.props.compactMap { prop -> (Int, MeadowWorldProp)? in
+                guard let nid = prop.nodeID else { return nil }
+                return (nid, prop)
+            })
+            let worldNodes: [AutoChessWorldNode] = board.nodes.map { n in
+                let prop = propByNodeID[n.id]
+                let spec = n.kind.landmarkAsset(theme: theme, variant: n.id)
+                let role: AutoChessWorldNode.Role = {
+                    switch n.kind {
+                    case .camp: return .camp
+                    case .showdownGate: return .showdown
+                    case .finalBoss: return .finalBoss
+                    case .battleGate: return .elite
+                    default: return .wonder
+                    }
+                }()
+                let screenPt = Self.projectWorldPoint(CGPoint(x: n.x, y: n.y), mapHeight: mapH)
+                return AutoChessWorldNode(
+                    id: n.id,
+                    stage: n.kind.isBattleGate ? n.stage : max(0, n.stage - 1),
+                    lane: n.lane,
+                    role: role,
+                    title: n.title,
+                    asset: prop?.asset ?? spec.asset,
+                    position: screenPt,
+                    width: CGFloat(prop?.width ?? spec.width)
+                )
+            }
+            let byID = Dictionary(uniqueKeysWithValues: worldNodes.map { ($0.id, $0) })
+            let worldRoads: [AutoChessWorldRoad] = gMap.roads.map { r in
+                let fromNode = byID[r.from]
+                let toNode = byID[r.to]
+                let projectedPts = r.points.map { Self.projectWorldPoint(CGPoint(x: $0.x, y: $0.y), mapHeight: mapH) }
+                return AutoChessWorldRoad(
+                    id: "\(r.from)->\(r.to)",
+                    fromID: r.from,
+                    toID: r.to,
+                    fromStage: fromNode?.stage ?? 0,
+                    toStage: toNode?.stage ?? 0,
+                    lane: 0,
+                    points: projectedPts
+                )
+            }
+            return AutoChessWorldTopology(
+                theme: theme,
+                nodes: worldNodes,
+                roads: worldRoads,
+                totalStages: stages,
+                teamCount: teams,
+                boardStage: board.stage,
+                boardSeed: board.seed,
+                generatedMap: gMap,
+                coordinateHeight: mapH
+            )
+        }
+
+        // Legacy board fallback (old saves decoded without `generatedMap`).
         if let board, !board.nodes.isEmpty {
             let scaleMult: CGFloat = teams >= 3 ? 0.88 : 1.0
             let worldNodes: [AutoChessWorldNode] = board.nodes.map { n in
@@ -124,7 +196,9 @@ struct AutoChessWorldTopology: Equatable {
                 totalStages: stages,
                 teamCount: teams,
                 boardStage: board.stage,
-                boardSeed: board.seed
+                boardSeed: board.seed,
+                generatedMap: nil,
+                coordinateHeight: 720
             )
         }
 
@@ -276,7 +350,9 @@ struct AutoChessWorldTopology: Equatable {
             totalStages: stages,
             teamCount: teams,
             boardStage: 0,
-            boardSeed: 0
+            boardSeed: 0,
+            generatedMap: nil,
+            coordinateHeight: 720
         )
     }
 
@@ -353,6 +429,9 @@ struct AutoChessWorldTopology: Equatable {
     /// `MeadowRoadMask`, `LivingWorld`, and `MeadowShadowRenderer` (real Metal PCF shadows,
     /// river/lake or floating sky archipelago, bridges, waterfalls, dense forests, ambient wildlife).
     func makeSceneDefinition() -> SceneDefinition {
+        if let generatedMap {
+            return SceneDefinition.generated(generatedMap)
+        }
         let baseSeed: UInt64 = theme == .skyIsland ? 739141 : 482917
         let seed = baseSeed ^ (UInt64(totalStages) &* 2654435761) ^ (UInt64(teamCount) &* 40503) ^ boardSeed
 
@@ -877,17 +956,16 @@ struct AutoChessWorldMapView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
                 let now = ctx.date
                 let marchElapsed = autoChess.marchActive ? now.timeIntervalSince(autoChess.marchStartedAt) : 0
-                let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 2.40)) : 0
-                // Gentle zoom-in 1.0 -> 1.28 during the final 0.7s of the march into the target node
-                let zoomScale: CGFloat = autoChess.marchActive && marchProgress > 0.70
-                    ? 1.0 + 0.28 * CGFloat((marchProgress - 0.70) / 0.30)
-                    : 1.0
+                let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 1.25)) : 0
+                // Smooth 1.0 -> 1.22 battle-entry zoom straight into the active scene (zero cross-river flying!)
+                let easedZoom = marchProgress * marchProgress * (3 - 2 * marchProgress)
+                let zoomScale: CGFloat = autoChess.marchActive ? 1.0 + 0.22 * CGFloat(easedZoom) : 1.0
                 let focusPt = focusPoint(topology: topology, state: state, marchProgress: marchProgress)
                 let offsetX = (640 - focusPt.x) * (zoomScale - 1.0)
                 let offsetY = (360 - focusPt.y) * (zoomScale - 1.0)
 
                 ZStack {
-                    // 1. REAL Metal + SpriteKit Meadow / Sky Island HD-2D World (zero fake CoreGraphics!)
+                    // 1. REAL Metal + SpriteKit Original Random Meadow / Sky Island World (`SceneDefinition.generated`)
                     if let staticImg = staticBackdropOverride {
                         Image(uiImage: staticImg)
                             .resizable()
@@ -905,12 +983,12 @@ struct AutoChessWorldMapView: View {
                         .frame(width: 1280, height: 720)
                     }
 
-                    // 1b. Crisp Wonder Node Micro-Badges & Fork Choice Rings directly over the branching landmarks
+                    // 1b. Crisp Wonder Node Micro-Badges & Pulsing Junction Choice Rings projected onto the Random Map
                     if let board = state.mapBoard, !autoChess.marchActive {
-                        AutoChessExpeditionNodeBadges(board: board, time: now.timeIntervalSinceReferenceDate)
+                        AutoChessExpeditionNodeBadges(board: board, topology: topology, time: now.timeIntervalSinceReferenceDate)
                     }
 
-                    // 1c. Glowing road trail during dice-roll walking so every hop is easy to follow!
+                    // 1c. Glowing road trail during dice-roll walking so every hop along curved roads is crystal clear!
                     if !autoChess.marchActive, autoChess.mapWalkNodePath.count >= 2 {
                         let walkDur = Double(max(1, autoChess.mapWalkNodePath.count - 1)) * 0.78
                         let walkAge = now.timeIntervalSince(autoChess.mapWalkStartedAt)
@@ -926,7 +1004,7 @@ struct AutoChessWorldMapView: View {
                         }
                     }
 
-                    // 2. Cleanly Spaced Heroes Camped Around Current Node, Walking Dice Path, or Marching to Battle Gate
+                    // 2. Cleanly Spaced Heroes Camped Around Current Landmark or Walking Along Curved Random-Map Roads
                     AutoChessWorldSquadOverlay(
                         autoChess: autoChess,
                         topology: topology,
@@ -940,23 +1018,22 @@ struct AutoChessWorldMapView: View {
                 .offset(x: offsetX, y: offsetY)
                 .overlay(alignment: .top) {
                     VStack(spacing: 8) {
-                        // Top Distance Milestone & Pending Buff Strip (right under top HUD)
+                        // Top Combined Roll Counter + Team Action Points & Milestone Strip (right under top HUD)
                         if let board = state.mapBoard, !autoChess.marchActive {
                             AutoChessExpeditionMilestoneStrip(engine: eng, board: board)
                                 .padding(.top, 64)
                         }
 
-                        // 3. Screen-Fixed Node Arrival Banner During March (never collides with top HUD during zoom!)
-                        if autoChess.marchActive, marchProgress > 0.58,
-                           let destNode = topology.gateNode(forLane: 0) ?? topology.node(forStage: autoChess.marchToStage, lane: 0) {
+                        // 3. Screen-Fixed Battle-Entry Banner During Zoom
+                        if autoChess.marchActive {
                             HStack(spacing: 8) {
                                 Text("⚔️")
-                                Text(destNode.title)
+                                Text("全体集结 · 进入第 \(state.currentStage) 关演武！")
                                     .font(.system(size: 20, weight: .black, design: .rounded))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 20).padding(.vertical, 7)
-                            .background(.black.opacity(0.76), in: Capsule())
+                            .background(.black.opacity(0.78), in: Capsule())
                             .overlay(Capsule().stroke(MiniGamePalette.goldBright, lineWidth: 2))
                             .padding(.top, 78)
                             .transition(.scale.combined(with: .opacity))
@@ -1015,99 +1092,92 @@ struct AutoChessWorldMapView: View {
 
     private func focusPoint(topology: AutoChessWorldTopology, state: AutoChessState, marchProgress: Double) -> CGPoint {
         if autoChess.marchActive {
-            let rawK = CGFloat(min(1.0, marchProgress / 0.70))
-            let walkK = rawK * rawK * (3 - 2 * rawK)
-            if let gate = topology.gateNode(forLane: 0),
-               let startID = state.mapBoard?.teamProgress[0]?.currentNodeID {
-                let route = topology.shortestPathNodeIDs(from: startID, to: gate.id)
-                return topology.samplePathPoint(nodeIDs: route, progress: walkK)
+            // Zoom cleanly toward map center (or boss sanctum) when all teams rally into combat.
+            if let sanctum = topology.nodes.first(where: { $0.role == .showdown || $0.role == .finalBoss }) {
+                return sanctum.position
             }
-            return topology.sampleRoadPoint(
-                fromStage: autoChess.marchFromStage,
-                toStage: autoChess.marchToStage,
-                lane: 0,
-                progress: walkK
-            )
+            return CGPoint(x: 640, y: 340)
         }
         if let id = state.mapBoard?.teamProgress[0]?.currentNodeID, let pt = topology.position(nodeID: id) {
             return pt
         }
-        return topology.position(stage: state.clearedStages, lane: 0)
+        return CGPoint(x: 640, y: 340)
     }
 }
 
-/// Renders compact wonder landmark pills & pulsing branch fork selection highlights on the branching world map.
+/// Renders compact wonder landmark pills & pulsing junction choice rings (`① ② ③`) projected onto the original random map.
 private struct AutoChessExpeditionNodeBadges: View {
     let board: AutoChessMapBoard
+    let topology: AutoChessWorldTopology
     let time: Double
 
     var body: some View {
         let allVisited = Set(board.teamProgress.values.flatMap(\.visitedNodeIDs))
         let forkChoices = board.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 })?.pendingBranchChoices ?? []
         let pulse = 0.5 + 0.5 * sin(time * 5.2)
+        let choiceBadges = ["①", "②", "③"]
+        let choiceTints: [Color] = [.teal, .indigo, .orange]
 
         ZStack {
             ForEach(board.nodes) { node in
+                let pt = topology.position(nodeID: node.id) ?? CGPoint(x: node.x, y: node.y)
                 let visited = allVisited.contains(node.id)
                 let forkIdx = forkChoices.firstIndex(of: node.id)
                 if let forkIdx {
-                    // Pulsing fork choice ring + clear "上路 / 下路" callout so students shout their choice in 2 seconds!
-                    let tint = forkIdx == 0 ? Color.teal : Color.indigo
+                    let tint = choiceTints[forkIdx % choiceTints.count]
+                    let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
                     Circle()
-                        .stroke(Color.yellow.opacity(0.65 + 0.35 * pulse), lineWidth: 4)
-                        .frame(width: 78 + CGFloat(pulse * 8), height: 78 + CGFloat(pulse * 8))
-                        .position(x: node.x, y: node.y - 16)
+                        .stroke(Color.yellow.opacity(0.68 + 0.32 * pulse), lineWidth: 4)
+                        .frame(width: 68 + CGFloat(pulse * 8), height: 68 + CGFloat(pulse * 8))
+                        .position(x: pt.x, y: pt.y - 14)
                     VStack(spacing: 1) {
-                        Text(forkIdx == 0 ? "⬆️ 上支线 · \(node.kind.icon)\(node.kind.shortTitle)" : "⬇️ 下支线 · \(node.kind.icon)\(node.kind.shortTitle)")
+                        Text("\(num) \(node.kind.icon)\(node.kind.shortTitle)")
                             .font(.system(size: 11.5, weight: .black, design: .rounded))
                             .foregroundStyle(.white)
                         Text(node.kind.rewardHint)
-                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .font(.system(size: 9.2, weight: .bold, design: .rounded))
                             .foregroundStyle(Color(red: 1.0, green: 0.94, blue: 0.72))
                     }
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .background(tint.opacity(0.92), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.yellow, lineWidth: 1.6))
-                    .shadow(color: .black.opacity(0.35), radius: 5, y: 2)
-                    .position(x: node.x, y: max(124, node.y - 68))
-                } else if node.kind.isWonder {
+                    .shadow(color: .black.opacity(0.38), radius: 5, y: 2)
+                    .position(x: min(1160, max(120, pt.x)), y: max(112, pt.y - 52))
+                } else if node.kind != .camp {
+                    let isSanctum = node.kind == .showdownGate || node.kind == .finalBoss
+                    let isOutpost = node.kind == .battleGate
                     HStack(spacing: 3) {
                         Text(visited ? "✓" : node.kind.icon)
-                            .font(.system(size: 10, weight: .black))
+                            .font(.system(size: 9.5, weight: .black))
                         Text(node.kind.shortTitle)
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
                     }
-                    .foregroundStyle(visited ? Color.white.opacity(0.65) : Color(red: 0.16, green: 0.24, blue: 0.28))
-                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .foregroundStyle(
+                        visited
+                            ? Color.white.opacity(0.66)
+                            : ((isSanctum || isOutpost) ? Color.white : Color(red: 0.16, green: 0.24, blue: 0.28))
+                    )
+                    .padding(.horizontal, 6.5).padding(.vertical, 2)
                     .background(
-                        (visited ? Color.black.opacity(0.45) : Color(red: 0.97, green: 0.95, blue: 0.88).opacity(0.90)),
+                        visited
+                            ? Color.black.opacity(0.44)
+                            : (isSanctum
+                                ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
+                                : (isOutpost
+                                    ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
+                                    : Color(red: 0.97, green: 0.95, blue: 0.88).opacity(0.90))),
                         in: Capsule()
                     )
                     .overlay(
                         Capsule().stroke(
-                            visited ? Color.white.opacity(0.25) : Color(red: 0.76, green: 0.60, blue: 0.30).opacity(0.85),
+                            visited
+                                ? Color.white.opacity(0.24)
+                                : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.76, green: 0.60, blue: 0.30).opacity(0.85)),
                             lineWidth: 1
                         )
                     )
-                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-                    .position(x: node.x, y: max(122, node.y - 54))
-                } else if node.kind.isBattleGate {
-                    let arrivals = board.teamProgress.values.filter { $0.waitingAtGateStage == board.stage && $0.currentNodeID == node.id }
-                    HStack(spacing: 4) {
-                        Text(node.kind.icon)
-                            .font(.system(size: 11))
-                        Text(arrivals.isEmpty ? node.title : "🚩 已扎营待战")
-                            .font(.system(size: 10.5, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 9).padding(.vertical, 3)
-                    .background(
-                        (arrivals.isEmpty ? Color(red: 0.76, green: 0.20, blue: 0.18) : Color(red: 0.82, green: 0.52, blue: 0.10)).opacity(0.90),
-                        in: Capsule()
-                    )
-                    .overlay(Capsule().stroke(Color(red: 1.0, green: 0.88, blue: 0.45), lineWidth: 1.3))
-                    .shadow(color: .black.opacity(0.32), radius: 4, y: 2)
-                    .position(x: node.x, y: max(124, node.y - 68))
+                    .shadow(color: .black.opacity(0.26), radius: 3, y: 1)
+                    .position(x: min(1210, max(70, pt.x)), y: max(108, pt.y - 44))
                 }
             }
         }
@@ -1116,59 +1186,81 @@ private struct AutoChessExpeditionNodeBadges: View {
     }
 }
 
-/// Top strip showing each team's cumulative expedition steps toward the next Milestone Reward & pending opening battle buffs.
+/// Top strip showing the shared Combined Roll Battle Counter (`rollsInCurrentCycle / rollsToTriggerBattle`),
+/// plus each team's live Action Points (`🦶 N点`), cumulative distance milestones, and opening battle buffs.
 private struct AutoChessExpeditionMilestoneStrip: View {
     let engine: AutoChessEngine
     let board: AutoChessMapBoard
 
     var body: some View {
-        HStack(spacing: 10) {
+        let rollsNow = board.rollsInCurrentCycle
+        let rollsGoal = max(1, board.rollsToTriggerBattle)
+        let battleReady = board.readyForBattle
+
+        HStack(spacing: 8) {
+            // Shared Combined Roll Counter -> Triggers All-Team Battle!
+            HStack(spacing: 6) {
+                Text(battleReady ? "⚔️ 掷骰已满 · 全体开战!" : "⚔️ 开战蓄力 \(rollsNow)/\(rollsGoal) 骰")
+                    .font(.system(size: 11.5, weight: .black, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(battleReady ? .black : Color(red: 1.0, green: 0.88, blue: 0.44))
+                HStack(spacing: 3) {
+                    ForEach(0..<rollsGoal, id: \.self) { idx in
+                        Circle()
+                            .fill(idx < rollsNow
+                                  ? (battleReady ? Color.black : Color(red: 1.0, green: 0.44, blue: 0.24))
+                                  : Color.white.opacity(0.24))
+                            .frame(width: 6.5, height: 6.5)
+                    }
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 5)
+            .background(
+                (battleReady ? Color(red: 1.0, green: 0.82, blue: 0.24) : Color(red: 0.16, green: 0.08, blue: 0.10).opacity(0.78)),
+                in: Capsule()
+            )
+            .overlay(Capsule().stroke(battleReady ? Color.white : Color(red: 1.0, green: 0.56, blue: 0.26).opacity(0.85), lineWidth: 1.4))
+
+            // Per-Team Action Points + Distance Milestone Pills
             ForEach(engine.activeTeamIndices, id: \.self) { tIdx in
                 if let prog = board.teamProgress[tIdx] {
                     let isTeam = engine.state.config.mode.isTeamMode
                     let tint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : GameTheme.primary
-                    let label = isTeam ? AutoChessTeamTheme.name(for: tIdx) : "远征里程"
-                    let isTurn = isTeam && board.activeTurnTeamIndex == tIdx && prog.waitingAtGateStage == nil
+                    let label = isTeam ? AutoChessTeamTheme.name(for: tIdx) : "全班"
                     let stepsIntoMilestone = prog.totalSteps % 4
-                    HStack(spacing: 6) {
-                        Circle().fill(tint).frame(width: 9, height: 9)
+                    HStack(spacing: 5.5) {
+                        Circle().fill(tint).frame(width: 8.5, height: 8.5)
                         Text(label)
-                            .font(.system(size: 11.5, weight: .black, design: .rounded))
+                            .font(.system(size: 11, weight: .black, design: .rounded))
                             .foregroundStyle(.white)
-                        Text("🏅 \(prog.totalSteps)/\(prog.nextMilestoneSteps)步")
-                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        Text("🦶\(prog.actionPoints)点")
+                            .font(.system(size: 11, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(prog.actionPoints > 0 ? Color(red: 0.46, green: 0.96, blue: 0.72) : Color.white.opacity(0.45))
+                        Text("🏅\(prog.totalSteps)/\(prog.nextMilestoneSteps)")
+                            .font(.system(size: 10.5, weight: .heavy, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.44))
-                        // 4-dot mini progress toward next distance milestone!
-                        HStack(spacing: 2.5) {
+                        HStack(spacing: 2) {
                             ForEach(0..<4, id: \.self) { dot in
                                 Circle()
                                     .fill(dot < stepsIntoMilestone ? Color(red: 1.0, green: 0.84, blue: 0.30) : Color.white.opacity(0.24))
-                                    .frame(width: 5.5, height: 5.5)
+                                    .frame(width: 5, height: 5)
                             }
                         }
-                        if prog.waitingAtGateStage == board.stage {
-                            Text("🚩已达战门")
-                                .font(.system(size: 10, weight: .black, design: .rounded))
-                                .foregroundStyle(.yellow)
-                        } else if isTurn {
-                            Text("🎲当前")
-                                .font(.system(size: 10, weight: .black, design: .rounded))
-                                .foregroundStyle(.mint)
-                        }
                         if prog.pendingOpeningMorale {
-                            Text("🔥狂暴").font(.system(size: 9.5, weight: .black)).foregroundStyle(.orange)
+                            Text("🔥狂暴").font(.system(size: 9.2, weight: .black)).foregroundStyle(.orange)
                         }
                         if prog.pendingOpeningFreeze {
-                            Text("🧊冰冻").font(.system(size: 9.5, weight: .black)).foregroundStyle(.cyan)
+                            Text("🧊冰冻").font(.system(size: 9.2, weight: .black)).foregroundStyle(.cyan)
                         }
                         if prog.pendingOpeningBonusMob {
-                            Text("🌀伏击").font(.system(size: 9.5, weight: .black)).foregroundStyle(.pink)
+                            Text("🌀伏击").font(.system(size: 9.2, weight: .black)).foregroundStyle(.pink)
                         }
                     }
-                    .padding(.horizontal, 11).padding(.vertical, 5)
-                    .background(Color.black.opacity(0.68), in: Capsule())
-                    .overlay(Capsule().stroke(isTurn ? Color.yellow : tint.opacity(0.75), lineWidth: isTurn ? 1.8 : 1.0))
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.black.opacity(0.70), in: Capsule())
+                    .overlay(Capsule().stroke(tint.opacity(prog.actionPoints > 0 ? 0.90 : 0.38), lineWidth: 1.3))
                 }
             }
         }
@@ -1246,42 +1338,8 @@ struct AutoChessWorldSquadOverlay: View {
     }
 
     private func heroPosition(localIndex: Int, laneCount: Int, lane: Int, globalIndex: Int) -> CGPoint {
-        if autoChess.marchActive {
-            // Staggered marching caravan following the ACTUAL road graph via BFS (never flying across rivers!)
-            let rawLead = CGFloat(min(1.0, marchProgress / 0.70))
-            let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
-            let trailGap = CGFloat(localIndex) * 0.10
-            let progress = max(0, min(1, leadProgress - trailGap))
-            let roadPt: CGPoint
-            if let board = state.mapBoard,
-               let startID = board.teamProgress[lane]?.currentNodeID,
-               let gate = topology.gateNode(forLane: lane) {
-                let route = topology.shortestPathNodeIDs(from: startID, to: gate.id)
-                if route.count <= 1 {
-                    // Already camped at the gate — stand formation at gate instead of flying!
-                    let spread = (CGFloat(localIndex) - CGFloat(max(0, laneCount - 1)) * 0.5) * 38
-                    roadPt = CGPoint(x: gate.position.x + spread, y: gate.position.y + 12)
-                } else {
-                    roadPt = topology.samplePathPoint(nodeIDs: route, progress: progress)
-                }
-            } else {
-                roadPt = topology.sampleRoadPoint(
-                    fromStage: autoChess.marchFromStage,
-                    toStage: autoChess.marchToStage,
-                    lane: lane,
-                    progress: progress
-                )
-            }
-            let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 15 : 0)
-            let bob = abs(sin(time * 12 + Double(globalIndex))) * 4.5
-            return CGPoint(
-                x: min(1224, max(56, roadPt.x)),
-                y: min(650, max(108, roadPt.y + lateral - CGFloat(bob)))
-            )
-        }
-
-        // Smooth hop animation right after rolling the expedition die (0.78s per hop along the real road edges!)
-        if autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
+        // Smooth hop animation right after rolling the expedition die (0.78s per hop along the real curved roads!)
+        if !autoChess.marchActive, autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
             let hops = max(1, autoChess.mapWalkNodePath.count - 1)
             let walkDuration = Double(hops) * 0.78
             let walkElapsed = now.timeIntervalSince(autoChess.mapWalkStartedAt)
@@ -1290,16 +1348,16 @@ struct AutoChessWorldSquadOverlay: View {
                 let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
                 let progress = max(0, min(1, leadProgress - CGFloat(localIndex) * 0.08))
                 let roadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: progress)
-                let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 13 : 0)
-                let bob = abs(sin(time * 13 + Double(globalIndex))) * 5.5
+                let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 12 : 0)
+                let bob = abs(sin(time * 13 + Double(globalIndex))) * 5.0
                 return CGPoint(
                     x: min(1224, max(56, roadPt.x)),
-                    y: min(556, max(112, roadPt.y + lateral - CGFloat(bob)))
+                    y: min(566, max(108, roadPt.y + lateral - CGFloat(bob)))
                 )
             }
         }
 
-        // Camped tightly around this team's current branching node ID (kept cleanly above the bottom roster strip!)
+        // Camped cleanly around this team's current random-map landmark (during battle zoom, heroes rally in place with a battle bounce — ZERO cross-river flying!)
         let base: CGPoint = {
             if let id = state.mapBoard?.teamProgress[lane]?.currentNodeID,
                let pt = topology.position(nodeID: id) {
@@ -1311,14 +1369,15 @@ struct AutoChessWorldSquadOverlay: View {
         let row = localIndex / max(1, perRow)
         let col = localIndex % max(1, perRow)
         let colsInRow = min(perRow, laneCount - row * perRow)
-        let spacingX: CGFloat = laneCount <= 4 ? 56 : 50
-        let spacingY: CGFloat = 34
+        let spacingX: CGFloat = laneCount <= 4 ? 50 : 44
+        let spacingY: CGFloat = 30
         let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
         let offsetY: CGFloat = 6 + CGFloat(row) * spacingY
-        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.8
+        let rallyHop: CGFloat = autoChess.marchActive ? CGFloat(abs(sin(time * 14 + Double(globalIndex))) * 7.0) : 0
+        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.6
         return CGPoint(
             x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
-            y: min(554, max(125, base.y + offsetY))
+            y: min(566, max(112, base.y + offsetY - rallyHop))
         )
     }
 }
@@ -1399,7 +1458,7 @@ private struct AutoChessHeroRosterStrip: View {
         let eggSpan = max(1, engine.eggInterval)
         let eggCur = min(eggSpan, Int(floor(hero.eggProgress + 0.0001)))
         let eggFrac = CGFloat(min(1, max(0, hero.eggProgress / Double(eggSpan))))
-        let hasPairMergeHint = hasMergePair(minions: hero.minions)
+        let mergeTargetStar = nextMergeTargetStar(minions: hero.minions)
 
         VStack(alignment: .leading, spacing: 5) {
             // Row 1: Identity + Score + 3-Pip Energy Gauge
@@ -1515,11 +1574,11 @@ private struct AutoChessHeroRosterStrip: View {
                                 .monospacedDigit()
                         }
                         .foregroundStyle(Color(red: 0.72, green: 0.96, blue: 0.80))
-                        if hasPairMergeHint {
-                            Text("听牌!")
+                        if let mergeTargetStar {
+                            Text("差1合\(mergeTargetStar)★")
                                 .font(.system(size: 8.5, weight: .black, design: .rounded))
                                 .foregroundStyle(.black)
-                                .padding(.horizontal, 4).padding(.vertical, 0.5)
+                                .padding(.horizontal, 4.5).padding(.vertical, 0.5)
                                 .background(Color(red: 1.0, green: 0.86, blue: 0.28), in: Capsule())
                         }
                     }
@@ -1633,14 +1692,15 @@ private struct AutoChessHeroRosterStrip: View {
         )
     }
 
-    private func hasMergePair(minions: [AutoChessMinion]) -> Bool {
-        var counts: [String: Int] = [:]
+    private func nextMergeTargetStar(minions: [AutoChessMinion]) -> Int? {
+        var counts: [String: (star: Int, count: Int)] = [:]
         for m in minions where m.star < 3 {
             let key = "\(m.species)#\(m.star)"
-            counts[key, default: 0] += 1
-            if counts[key]! >= 2 { return true }
+            let next = (counts[key]?.count ?? 0) + 1
+            counts[key] = (m.star, next)
+            if next >= 2 { return m.star + 1 }
         }
-        return false
+        return nil
     }
 }
 

@@ -1308,8 +1308,8 @@ public enum AutoChessMapNodeKind: String, Codable, CaseIterable, Equatable {
         case .shrine: return "祈愿神龛"
         case .pavilion: return "观星奇亭"
         case .waystone: return "星界界石"
-        case .battleGate: return "集结战门"
-        case .showdownGate: return "竞技祭坛"
+        case .battleGate: return "战备前哨"
+        case .showdownGate: return "首领圣殿"
         case .finalBoss: return "终极圣殿"
         }
     }
@@ -1323,9 +1323,9 @@ public enum AutoChessMapNodeKind: String, Codable, CaseIterable, Equatable {
         case .shrine: return "全队 +1⚡ · 羁绊充能 +3"
         case .pavilion: return "随机祝福或 +3⭐积分"
         case .waystone: return "答题发动捷径/扰敌技"
-        case .battleGate: return "同步开战 · 率先到达奖+2分+1⚡"
-        case .showdownGate: return "中场团队混战"
-        case .finalBoss: return "终极古龙决战"
+        case .battleGate: return "全队 +1⚡ · 下战开局狂暴 5s"
+        case .showdownGate: return "全员 +2⭐ · 空降 2★ 跟班 + 特技"
+        case .finalBoss: return "全员 +2⭐ · 空降 2★ 跟班 + 特技"
         }
     }
 
@@ -1516,9 +1516,14 @@ public struct AutoChessPendingMapSkill: Codable, Equatable, Identifiable {
 }
 
 public struct AutoChessTeamMapProgress: Codable, Equatable {
+    public static let maxActionPoints = 6
+
     public var teamIndex: Int
     public var currentNodeID: Int
+    public var previousNodeID: Int?
     public var visitedNodeIDs: [Int]
+    public var actionPoints: Int
+    public var actionPointProgress: Int
     public var totalSteps: Int
     public var nextMilestoneSteps: Int
     public var milestonesClaimed: Int
@@ -1536,7 +1541,10 @@ public struct AutoChessTeamMapProgress: Codable, Equatable {
     public init(
         teamIndex: Int,
         currentNodeID: Int,
+        previousNodeID: Int? = nil,
         visitedNodeIDs: [Int] = [],
+        actionPoints: Int = 2,
+        actionPointProgress: Int = 0,
         totalSteps: Int = 0,
         nextMilestoneSteps: Int = 4,
         milestonesClaimed: Int = 0,
@@ -1553,7 +1561,10 @@ public struct AutoChessTeamMapProgress: Codable, Equatable {
     ) {
         self.teamIndex = teamIndex
         self.currentNodeID = currentNodeID
+        self.previousNodeID = previousNodeID
         self.visitedNodeIDs = visitedNodeIDs
+        self.actionPoints = min(Self.maxActionPoints, max(0, actionPoints))
+        self.actionPointProgress = max(0, actionPointProgress)
         self.totalSteps = totalSteps
         self.nextMilestoneSteps = nextMilestoneSteps
         self.milestonesClaimed = milestonesClaimed
@@ -1567,6 +1578,39 @@ public struct AutoChessTeamMapProgress: Codable, Equatable {
         self.pendingOpeningMorale = pendingOpeningMorale
         self.pendingOpeningBonusMob = pendingOpeningBonusMob
         self.pendingFreeGadget = pendingFreeGadget
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case teamIndex, currentNodeID, previousNodeID, visitedNodeIDs
+        case actionPoints, actionPointProgress
+        case totalSteps, nextMilestoneSteps, milestonesClaimed
+        case waitingAtGateStage, pendingBranchChoices, remainingStepsAfterFork
+        case pendingPrecisionDouble, pendingSkillOnArrival
+        case pendingDiceSlow, pendingOpeningFreeze, pendingOpeningMorale
+        case pendingOpeningBonusMob, pendingFreeGadget
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        teamIndex = try c.decode(Int.self, forKey: .teamIndex)
+        currentNodeID = try c.decode(Int.self, forKey: .currentNodeID)
+        previousNodeID = try c.decodeIfPresent(Int.self, forKey: .previousNodeID)
+        visitedNodeIDs = try c.decodeIfPresent([Int].self, forKey: .visitedNodeIDs) ?? []
+        actionPoints = min(Self.maxActionPoints, max(0, try c.decodeIfPresent(Int.self, forKey: .actionPoints) ?? 2))
+        actionPointProgress = max(0, try c.decodeIfPresent(Int.self, forKey: .actionPointProgress) ?? 0)
+        totalSteps = try c.decodeIfPresent(Int.self, forKey: .totalSteps) ?? 0
+        nextMilestoneSteps = try c.decodeIfPresent(Int.self, forKey: .nextMilestoneSteps) ?? 4
+        milestonesClaimed = try c.decodeIfPresent(Int.self, forKey: .milestonesClaimed) ?? 0
+        waitingAtGateStage = try c.decodeIfPresent(Int.self, forKey: .waitingAtGateStage)
+        pendingBranchChoices = try c.decodeIfPresent([Int].self, forKey: .pendingBranchChoices) ?? []
+        remainingStepsAfterFork = try c.decodeIfPresent(Int.self, forKey: .remainingStepsAfterFork) ?? 0
+        pendingPrecisionDouble = try c.decodeIfPresent(Bool.self, forKey: .pendingPrecisionDouble) ?? false
+        pendingSkillOnArrival = try c.decodeIfPresent(AutoChessDiceSkillKind.self, forKey: .pendingSkillOnArrival)
+        pendingDiceSlow = try c.decodeIfPresent(Bool.self, forKey: .pendingDiceSlow) ?? false
+        pendingOpeningFreeze = try c.decodeIfPresent(Bool.self, forKey: .pendingOpeningFreeze) ?? false
+        pendingOpeningMorale = try c.decodeIfPresent(Bool.self, forKey: .pendingOpeningMorale) ?? false
+        pendingOpeningBonusMob = try c.decodeIfPresent(Bool.self, forKey: .pendingOpeningBonusMob) ?? false
+        pendingFreeGadget = try c.decodeIfPresent(Bool.self, forKey: .pendingFreeGadget) ?? false
     }
 }
 
@@ -1582,6 +1626,13 @@ public struct AutoChessMapBoard: Codable, Equatable {
     public var lastRollTeamIndex: Int?
     public var lastRollSummary: String?
     public var pendingSkill: AutoChessPendingMapSkill?
+    /// Genuine original Meadow random map (`RandomMap.swift`) powering terrain, curved roads & 100+ procedural props.
+    public var generatedMap: GeneratedMeadowMap?
+    /// Combined dice rolls taken by all teams since the last battle (triggers all-team battle at `rollsToTriggerBattle`).
+    public var rollsInCurrentCycle: Int
+    public var rollsToTriggerBattle: Int
+    public var teamRollCounts: [Int: Int]
+    public var readyForBattle: Bool
 
     public init(
         stage: Int,
@@ -1594,7 +1645,12 @@ public struct AutoChessMapBoard: Codable, Equatable {
         lastDiceFace: AutoChessDiceFace? = nil,
         lastRollTeamIndex: Int? = nil,
         lastRollSummary: String? = nil,
-        pendingSkill: AutoChessPendingMapSkill? = nil
+        pendingSkill: AutoChessPendingMapSkill? = nil,
+        generatedMap: GeneratedMeadowMap? = nil,
+        rollsInCurrentCycle: Int = 0,
+        rollsToTriggerBattle: Int = 4,
+        teamRollCounts: [Int: Int] = [:],
+        readyForBattle: Bool = false
     ) {
         self.stage = stage
         self.seed = seed
@@ -1607,6 +1663,38 @@ public struct AutoChessMapBoard: Codable, Equatable {
         self.lastRollTeamIndex = lastRollTeamIndex
         self.lastRollSummary = lastRollSummary
         self.pendingSkill = pendingSkill
+        self.generatedMap = generatedMap
+        self.rollsInCurrentCycle = max(0, rollsInCurrentCycle)
+        self.rollsToTriggerBattle = max(1, rollsToTriggerBattle)
+        self.teamRollCounts = teamRollCounts
+        self.readyForBattle = readyForBattle
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case stage, seed, nodes, edges, teamProgress
+        case activeTurnTeamIndex, firstArrivalGateAwardedStage
+        case lastDiceFace, lastRollTeamIndex, lastRollSummary, pendingSkill
+        case generatedMap, rollsInCurrentCycle, rollsToTriggerBattle, teamRollCounts, readyForBattle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage = try c.decode(Int.self, forKey: .stage)
+        seed = try c.decode(UInt64.self, forKey: .seed)
+        nodes = try c.decode([AutoChessMapNode].self, forKey: .nodes)
+        edges = try c.decode([AutoChessMapEdge].self, forKey: .edges)
+        teamProgress = try c.decode([Int: AutoChessTeamMapProgress].self, forKey: .teamProgress)
+        activeTurnTeamIndex = try c.decodeIfPresent(Int.self, forKey: .activeTurnTeamIndex) ?? 0
+        firstArrivalGateAwardedStage = try c.decodeIfPresent(Int.self, forKey: .firstArrivalGateAwardedStage) ?? 0
+        lastDiceFace = try c.decodeIfPresent(AutoChessDiceFace.self, forKey: .lastDiceFace)
+        lastRollTeamIndex = try c.decodeIfPresent(Int.self, forKey: .lastRollTeamIndex)
+        lastRollSummary = try c.decodeIfPresent(String.self, forKey: .lastRollSummary)
+        pendingSkill = try c.decodeIfPresent(AutoChessPendingMapSkill.self, forKey: .pendingSkill)
+        generatedMap = try c.decodeIfPresent(GeneratedMeadowMap.self, forKey: .generatedMap)
+        rollsInCurrentCycle = max(0, try c.decodeIfPresent(Int.self, forKey: .rollsInCurrentCycle) ?? 0)
+        rollsToTriggerBattle = max(1, try c.decodeIfPresent(Int.self, forKey: .rollsToTriggerBattle) ?? 4)
+        teamRollCounts = try c.decodeIfPresent([Int: Int].self, forKey: .teamRollCounts) ?? [:]
+        readyForBattle = try c.decodeIfPresent(Bool.self, forKey: .readyForBattle) ?? false
     }
 }
 
@@ -1622,6 +1710,11 @@ public struct AutoChessDiceRollResult: Equatable {
     public var pioneerBonusAwarded: Bool
     public var triggeredSkill: AutoChessPendingMapSkill?
     public var allTeamsAtGate: Bool
+    public var rollsInCycle: Int
+    public var rollsToTriggerBattle: Int
+    public var battleTriggered: Bool
+    public var remainingActionPoints: Int
+    public var insufficientActionPoints: Bool
 
     public init(
         teamIndex: Int,
@@ -1634,7 +1727,12 @@ public struct AutoChessDiceRollResult: Equatable {
         milestoneClaimed: Bool = false,
         pioneerBonusAwarded: Bool = false,
         triggeredSkill: AutoChessPendingMapSkill? = nil,
-        allTeamsAtGate: Bool = false
+        allTeamsAtGate: Bool = false,
+        rollsInCycle: Int = 0,
+        rollsToTriggerBattle: Int = 4,
+        battleTriggered: Bool = false,
+        remainingActionPoints: Int = 0,
+        insufficientActionPoints: Bool = false
     ) {
         self.teamIndex = teamIndex
         self.face = face
@@ -1647,6 +1745,11 @@ public struct AutoChessDiceRollResult: Equatable {
         self.pioneerBonusAwarded = pioneerBonusAwarded
         self.triggeredSkill = triggeredSkill
         self.allTeamsAtGate = allTeamsAtGate
+        self.rollsInCycle = rollsInCycle
+        self.rollsToTriggerBattle = rollsToTriggerBattle
+        self.battleTriggered = battleTriggered
+        self.remainingActionPoints = remainingActionPoints
+        self.insufficientActionPoints = insufficientActionPoints
     }
 }
 

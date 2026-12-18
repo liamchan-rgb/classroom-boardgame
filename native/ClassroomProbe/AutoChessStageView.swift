@@ -2693,35 +2693,29 @@ struct AutoChessTeacherBattleBar: View {
                                 .sorted { $0.teamIndex < $1.teamIndex }
                                 .first { $0.pendingBranchChoices.count >= 2 }
                             let pendingSkill = board?.pendingSkill
-                            let allAtGate: Bool = {
-                                guard let board else { return false }
-                                return eng.activeTeamIndices.allSatisfy { board.teamProgress[$0]?.waitingAtGateStage == board.stage }
-                            }()
+                            let rollsNow = board?.rollsInCurrentCycle ?? 0
+                            let rollsGoal = board?.rollsToTriggerBattle ?? eng.defaultRollsToTriggerBattle
+                            let battleReady = board?.readyForBattle == true
 
                             if let fork = forkProgress, let board {
                                 let nodeMap = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
                                 let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: fork.teamIndex) : "全班"
-                                let upper = nodeMap[fork.pendingBranchChoices[0]]
-                                let lower = nodeMap[fork.pendingBranchChoices[1]]
+                                let badges = ["①", "②", "③"]
+                                let tints: [Color] = [.teal, .indigo, .orange]
                                 HStack(spacing: 6) {
                                     Text("🔀 \(tName)选路：")
                                         .font(.caption.bold())
                                         .foregroundStyle(.orange)
-                                    if let upper {
-                                        Button {
-                                            autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: upper.id)
-                                        } label: {
-                                            Label("上路·\(upper.kind.icon)\(upper.kind.shortTitle)", systemImage: "arrow.up.right.circle.fill")
+                                    ForEach(Array(fork.pendingBranchChoices.prefix(3).enumerated()), id: \.offset) { idx, nodeID in
+                                        if let target = nodeMap[nodeID] {
+                                            Button {
+                                                autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: target.id)
+                                            } label: {
+                                                Text("\(badges[idx]) \(target.kind.icon)\(target.kind.shortTitle)")
+                                                    .font(.caption.bold())
+                                            }
+                                            .buttonStyle(GlassIconButtonStyle(tint: tints[idx % tints.count], prominent: true))
                                         }
-                                        .buttonStyle(GlassIconButtonStyle(tint: .teal, prominent: true))
-                                    }
-                                    if let lower {
-                                        Button {
-                                            autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: lower.id)
-                                        } label: {
-                                            Label("下路·\(lower.kind.icon)\(lower.kind.shortTitle)", systemImage: "arrow.down.right.circle.fill")
-                                        }
-                                        .buttonStyle(GlassIconButtonStyle(tint: .indigo, prominent: true))
                                     }
                                 }
                             } else if let pending = pendingSkill {
@@ -2740,28 +2734,59 @@ struct AutoChessTeacherBattleBar: View {
                                     .buttonStyle(GlassIconButtonStyle())
                                 }
                             } else {
-                                if !allAtGate {
-                                    let activeTeam = board?.activeTurnTeamIndex ?? 0
-                                    let rollTitle: String = state.config.mode.isTeamMode
-                                        ? "🎲 \(AutoChessTeamTheme.name(for: activeTeam))掷骰探险"
-                                        : "🎲 掷骰探险"
-                                    Button {
-                                        autoChess.rollExpeditionDice()
-                                    } label: {
-                                        Label(rollTitle, systemImage: "die.face.5.fill")
+                                // Per-team AP-backed Dice Roll buttons + quick +1 AP boost
+                                HStack(spacing: 5) {
+                                    ForEach(eng.activeTeamIndices, id: \.self) { tIdx in
+                                        let ap = board?.teamProgress[tIdx]?.actionPoints ?? 0
+                                        let isTeam = state.config.mode.isTeamMode
+                                        let tTint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : Color.teal
+                                        let label = isTeam
+                                            ? "🎲 \(AutoChessTeamTheme.name(for: tIdx))掷骰 (\(ap)点)"
+                                            : "🎲 掷骰探险 (\(ap)点)"
+                                        HStack(spacing: 3) {
+                                            Button {
+                                                autoChess.rollExpeditionDice(forTeam: tIdx)
+                                            } label: {
+                                                Text(label)
+                                                    .font(.caption.bold())
+                                            }
+                                            .buttonStyle(GlassIconButtonStyle(tint: tTint, prominent: ap > 0 && !battleReady))
+                                            .disabled(ap <= 0 || autoChess.isMapWalking || battleReady)
+                                            .help("消耗 1 点行动点掷骰探索随机地图（满 \(rollsGoal) 骰全体开战）")
+
+                                            Button {
+                                                autoChess.grantTeamActionPoints(teamIndex: tIdx, amount: 1)
+                                            } label: {
+                                                Text("+1点")
+                                                    .font(.caption2.bold())
+                                            }
+                                            .buttonStyle(GlassIconButtonStyle(tint: tTint))
+                                            .disabled(ap >= AutoChessTeamMapProgress.maxActionPoints)
+                                            .help("给\(isTeam ? AutoChessTeamTheme.name(for: tIdx) : "全班")直接补充 +1 行动点（上限 \(AutoChessTeamMapProgress.maxActionPoints) 点）")
+                                        }
                                     }
-                                    .buttonStyle(GlassIconButtonStyle(tint: .teal, prominent: true))
-                                    .help("1点精搜双倍奇遇 · 3–4点猛冲里程碑大奖 · 特殊骰面答题发特技！")
+
+                                    Button {
+                                        autoChess.enterBattle(stage: nextStage)
+                                    } label: {
+                                        Label(
+                                            battleReady
+                                                ? "⚔️ 全体开战（\(rollsNow)/\(rollsGoal)骰）"
+                                                : "⚔️ 立即开战（\(rollsNow)/\(rollsGoal)骰）",
+                                            systemImage: "flame.fill"
+                                        )
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: battleReady))
+
+                                    Button {
+                                        autoChess.rerollExpeditionMap()
+                                    } label: {
+                                        Label("换图", systemImage: "map.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle())
+                                    .disabled(autoChess.isMapWalking)
+                                    .help("随机生成一张全新的原版随机大地图（保留行动点与掷骰进度）")
                                 }
-                                Button {
-                                    autoChess.enterBattle(stage: nextStage)
-                                } label: {
-                                    Label(
-                                        allAtGate ? "⚔️ 全员集结开战（第\(nextStage)关）" : "⚔️ 直接开战（第\(nextStage)关）",
-                                        systemImage: "flame.fill"
-                                    )
-                                }
-                                .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: allAtGate))
                             }
                         } else if !waitingLanes.isEmpty {
                             Label("⚡ Boss 护盾锁定 · 计时已暂停", systemImage: "bolt.shield.fill")

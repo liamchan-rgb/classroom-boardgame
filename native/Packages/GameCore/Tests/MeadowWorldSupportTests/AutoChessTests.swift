@@ -991,7 +991,7 @@ final class AutoChessTests: XCTestCase {
         XCTAssertTrue(engine.state.heroes.first(where: { $0.id == "s1" })?.minions.isEmpty == true)
     }
 
-    // 20. Branching Expedition Map, Fork Choice, Precision-1 Double Wonder, Milestones & Synced Battle Buffs
+    // 20. Original Random Map, Team Action Points, Combined Roll Counter -> Battle Trigger & Persistent Map
     func testBranchingExpeditionMapDiceForkMilestonesAndBattleSync() throws {
         let catalog = try GameCatalog.initial()
         let config = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 6, seed: 2026)
@@ -1003,32 +1003,62 @@ final class AutoChessTests: XCTestCase {
 
         let board = try XCTUnwrap(engine.state.mapBoard)
         XCTAssertEqual(board.stage, 1)
-        XCTAssertEqual(board.nodes.count, 12, "2-team regular stage has two 6-node branching diamonds.")
-        XCTAssertEqual(board.edges.count, 12)
+        XCTAssertNotNil(board.generatedMap, "Map must reuse genuine original MeadowMapGenerator random map.")
+        XCTAssertEqual(board.nodes.count, 10, "2-team original random map generates 10 organic landmarks.")
+        XCTAssertEqual(board.rollsToTriggerBattle, 4)
+        XCTAssertEqual(board.rollsInCurrentCycle, 0)
+        XCTAssertEqual(board.teamProgress[0]?.actionPoints, 2)
+        XCTAssertEqual(board.teamProgress[1]?.actionPoints, 2)
 
-        // Red rolls precision-1 from Camp (which is a fork!) -> pauses awaiting branch choice.
-        let r1 = engine.rollMapDice(forTeam: 0, forcedFace: .precision1, catalog: catalog)
-        XCTAssertEqual(r1.awaitingBranchChoices.count, 2, "Rolling from a fork must prompt upper/lower branch choice.")
-        let upperID = r1.awaitingBranchChoices[0].id
+        // Helper to resolve any fork choices deterministically.
+        func rollAndResolve(team: Int, face: AutoChessDiceFace) -> AutoChessDiceRollResult {
+            var res = engine.rollMapDice(forTeam: team, forcedFace: face, catalog: catalog)
+            while !res.awaitingBranchChoices.isEmpty {
+                res = engine.chooseMapBranch(teamIndex: team, targetNodeID: res.awaitingBranchChoices[0].id, catalog: catalog)
+            }
+            return res
+        }
 
-        // Picking upper branch walks 1 step onto the upper wonder with precision-1 double loot!
-        let r1Chosen = engine.chooseMapBranch(teamIndex: 0, targetNodeID: upperID, catalog: catalog)
-        XCTAssertTrue(r1Chosen.awaitingBranchChoices.isEmpty)
-        XCTAssertEqual(r1Chosen.landedNode.id, upperID)
-        XCTAssertTrue(r1Chosen.wonderHighlights.contains(where: { $0.contains("精搜双倍") }))
+        // Red rolls twice (spending both starting AP -> 0 AP remaining) and reaches Milestone #1 (1 + 4 >= 4)!
+        let r1 = rollAndResolve(team: 0, face: .precision1)
+        XCTAssertFalse(r1.insufficientActionPoints)
+        XCTAssertEqual(r1.remainingActionPoints, 1)
+        XCTAssertEqual(r1.rollsInCycle, 1)
+        XCTAssertFalse(r1.battleTriggered)
 
-        // Red rolls tailwind-4 -> reaches Rally Battle Gate first, earns Pioneer Camp bonus & Milestone #1 (totalSteps >= 4)!
-        let r2 = engine.rollMapDice(forTeam: 0, forcedFace: .tailwind4, catalog: catalog)
-        XCTAssertTrue(r2.landedNode.kind.isBattleGate)
-        XCTAssertTrue(r2.pioneerBonusAwarded, "First team at the gate wins the Pioneer Camp bonus.")
+        let r2 = rollAndResolve(team: 0, face: .tailwind4)
+        XCTAssertEqual(r2.remainingActionPoints, 0)
+        XCTAssertEqual(r2.rollsInCycle, 2)
         XCTAssertTrue(r2.milestoneClaimed, "Crossing 4 cumulative steps claims Distance Milestone #1.")
-        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.waitingAtGateStage, 1)
-        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.pendingOpeningMorale, true)
 
-        // Synchronized Battle Start consumes Red's opening morale boost right into Lane 0!
-        let battle = engine.beginBattle(catalog: catalog)
-        XCTAssertGreaterThan(battle.lanes[0].moraleBoostRemaining, 0)
-        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.pendingOpeningMorale, false)
+        // Rolling again with 0 AP must be blocked cleanly without incrementing roll counter!
+        let blocked = engine.rollMapDice(forTeam: 0, forcedFace: .steady2, catalog: catalog)
+        XCTAssertTrue(blocked.insufficientActionPoints)
+        XCTAssertEqual(engine.state.mapBoard?.rollsInCurrentCycle, 2)
+
+        // Classroom scoring automatically refills +1 AP per 2 points earned!
+        _ = engine.recordAnswer(studentID: "s1", kind: .bookHighlight, catalog: catalog)
+        XCTAssertEqual(engine.state.mapBoard?.teamProgress[0]?.actionPoints, 1)
+
+        // Blue rolls twice -> combined rolls hit 4/4 -> all-team battle triggers!
+        let b1 = rollAndResolve(team: 1, face: .steady2)
+        XCTAssertEqual(b1.rollsInCycle, 3)
+        XCTAssertFalse(b1.battleTriggered)
+
+        let b2 = rollAndResolve(team: 1, face: .stride3)
+        XCTAssertEqual(b2.rollsInCycle, 4)
+        XCTAssertTrue(engine.state.mapBoard?.readyForBattle == true)
+        if b2.triggeredSkill == nil {
+            XCTAssertTrue(b2.battleTriggered)
+        }
+
+        // After battle resets cycle counter, replenishes +2 AP per team, and preserves persistent random map seed!
+        let seedBefore = engine.state.mapBoard?.seed
+        engine.prepareMapAfterBattle()
+        XCTAssertEqual(engine.state.mapBoard?.rollsInCurrentCycle, 0)
+        XCTAssertFalse(engine.state.mapBoard?.readyForBattle == true)
+        XCTAssertEqual(engine.state.mapBoard?.seed, seedBefore)
+        XCTAssertGreaterThanOrEqual(engine.state.mapBoard?.teamProgress[1]?.actionPoints ?? 0, 2)
     }
 
     // 21. Quiz-Gated Dice Skills (Self Buff + Rival Disruption) & Legacy Save Without mapBoard
@@ -1041,10 +1071,12 @@ final class AutoChessTests: XCTestCase {
             catalog: catalog
         )
 
-        // Red rolls disruptSkill -> chooses branch -> queues a pending map disruption skill!
-        let forkRoll = engine.rollMapDice(forTeam: 0, forcedFace: .disruptSkill, catalog: catalog)
-        let afterFork = engine.chooseMapBranch(teamIndex: 0, targetNodeID: forkRoll.awaitingBranchChoices[0].id, catalog: catalog)
-        let pending = try XCTUnwrap(afterFork.triggeredSkill)
+        // Red rolls disruptSkill -> resolves any junction -> queues a pending map disruption skill!
+        var res = engine.rollMapDice(forTeam: 0, forcedFace: .disruptSkill, catalog: catalog)
+        while !res.awaitingBranchChoices.isEmpty {
+            res = engine.chooseMapBranch(teamIndex: 0, targetNodeID: res.awaitingBranchChoices[0].id, catalog: catalog)
+        }
+        let pending = try XCTUnwrap(res.triggeredSkill)
         XCTAssertTrue(pending.skill.isDisruption)
 
         // Resolve quiz as PASSED -> fires disruption against Blue and records quiz points for Red!
