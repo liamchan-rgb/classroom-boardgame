@@ -1168,6 +1168,13 @@ final class MeadowTeacherCoordinator:ObservableObject {
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1100,height:820)
         presenter.present(screen,animated:true)
     }
+    /// 3D 体素实验室（教师窗口）：纯 Metal 3D 体素渲染 + 移轴光影 + .vox 模型导入/导出 Demo。
+    func openVoxelLab(){
+        guard !busy,!modalOpen,let presenter=presentationHost else{return}
+        let screen=UIHostingController(rootView:VoxelLabView(onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+        screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1180,height:780)
+        presenter.present(screen,animated:true)
+    }
     func loadJourney(_ save:MeadowCampaignSave)throws {
         guard !busy else{throw GameError("请等待动作结束。")}
         try save.validate()

@@ -1096,6 +1096,56 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "7F15BAE5E8D1394B7AC021E5";
 		};
+		"89D5D4963E4B6A09B6670656" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Voxel/VoxelModel.swift";
+			"sourceTree" = "<group>";
+		};
+		"B7A9CDAFEA4B3ACBC774DBD0" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "89D5D4963E4B6A09B6670656";
+		};
+		"3FA2544F1CD826D80AECBE00" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Voxel/VoxelProceduralAssets.swift";
+			"sourceTree" = "<group>";
+		};
+		"86D1DDC2D2BE12765269C625" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "3FA2544F1CD826D80AECBE00";
+		};
+		"E20E75C5E0C9BC21E952AA8B" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.metal";
+			"path" = "Voxel/VoxelShaders.metal";
+			"sourceTree" = "<group>";
+		};
+		"86D330982FE4FB6D36A324C4" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "E20E75C5E0C9BC21E952AA8B";
+		};
+		"AE751FD4AA7FA33EAAC1D03B" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Voxel/VoxelLabRenderer.swift";
+			"sourceTree" = "<group>";
+		};
+		"59B6E42B8F2571DDC17550EF" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "AE751FD4AA7FA33EAAC1D03B";
+		};
+		"6717C8C2F465F7C87AB6002A" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Voxel/VoxelLabView.swift";
+			"sourceTree" = "<group>";
+		};
+		"AC99C0CB3713038BB60871C6" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "6717C8C2F465F7C87AB6002A";
+		};
 		"06271BAF49532C879AA3C58B" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "text.plist.xml";
@@ -1347,6 +1397,11 @@
 				"229E2AB1262C1A437061BCED",
 				"6DD4E146027F79C47AD9F73B",
 				"7F15BAE5E8D1394B7AC021E5",
+				"89D5D4963E4B6A09B6670656",
+				"3FA2544F1CD826D80AECBE00",
+				"E20E75C5E0C9BC21E952AA8B",
+				"AE751FD4AA7FA33EAAC1D03B",
+				"6717C8C2F465F7C87AB6002A",
 				"06271BAF49532C879AA3C58B",
 				"4542926132E7FA3756767F02",
 				"6BFC76380CC79F82566884C6",
@@ -1547,6 +1602,11 @@
 				"713B10068A60737284B0F1C2",
 				"3A7E0C23D4F572D16101B196",
 				"D051950269AE5CEBF31304CE",
+				"B7A9CDAFEA4B3ACBC774DBD0",
+				"86D1DDC2D2BE12765269C625",
+				"86D330982FE4FB6D36A324C4",
+				"59B6E42B8F2571DDC17550EF",
+				"AC99C0CB3713038BB60871C6",
 			);
 			"runOnlyForDeploymentPostprocessing" = "0";
 		};

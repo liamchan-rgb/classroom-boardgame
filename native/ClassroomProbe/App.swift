@@ -315,6 +315,9 @@ final class ClassroomAppDelegate: NSObject, UIApplicationDelegate {
         if let idx = args.firstIndex(of: "-autoChessVisualReview"), idx + 1 < args.count {
             AutoChessVisualAudit.runAndExit(outputDirectory: args[idx + 1])
         }
+        if let idx = args.firstIndex(of: "-voxelVisualReview"), idx + 1 < args.count {
+            VoxelLabVisualAudit.runAndExit(outputDirectory: args[idx + 1])
+        }
         return true
     }
 

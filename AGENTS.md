@@ -1,3 +1,11 @@
+## 纯 Metal 3D 体素实验室与 .vox 导入/导出 Demo（2026-12-19，基于 `897dbe6`，未改版本号、未存档）
+
+响应用户决策（经典模式与自走棋一起逐步转 3D 体素、保留移轴镜头感与光影氛围、采用纯 Metal、纯代码为主并提供可导入 `.vox` demo），完成第 1 步纯 Metal 3D 体素底座与可交互实验室 `VoxelLab`（零改动 `GameCore` 与旧档）：
+- **体素内核与 `.vox` 往返解析**（`native/ClassroomProbe/Voxel/VoxelModel.swift`）：新增 `VoxelMaterial`（`solid / foliage / water / emissive / translucent`）、`VoxelGrid`（右手系 Z-up + 盒/球/柱/圆锥程序化建模）、`VoxelMesher`（6 面剔除 + 4 邻角顶点 AO + 各向异性对角翻转）、`VoxImporter` 与 `VoxExporter`（兼容标准 MagicaVoxel RIFF `VOX ` v150 `MAIN/SIZE/XYZI/RGBA` 与 256 色默认调色板）。
+- **三套微缩场景与程序化体素角色**（`native/ClassroomProbe/Voxel/VoxelProceduralAssets.swift`）：内置 `林地秘境`（`15619` 体素：河道池塘、拱桥、营地篝火、瞭望塔飘旗、瀑布悬崖、界石水晶、四季树木、巡逻骑士/法师/史莱姆）、`天空浮岛`（`4514` 体素：浮空石灰岩底、大理石穹顶凉亭、天空桥、晶簇、浮云）与 `3D 演武场`（`7219` 体素：红蓝双阵营、符文隔墙、火盆、带半透明能量罩的 3D 体素 Boss），以及可导出示例宝箱 `buildSampleTreasureChestVox()`（`14×12×13`，`1307` 体素 / `1640` 三角面）。
+- **纯 Metal 着色器与 `MeadowPostProcess` 移轴光影复用**（`native/ClassroomProbe/Voxel/VoxelShaders.metal`、`VoxelLabRenderer.swift`、`VoxelLabView.swift`）：独立 `2048×2048` 9-tap PCF 柔和阴影贴图、冷暖半球环境光、微倒角高光、植被微风与次表面透光、水体波纹菲涅尔、自发光 Bloom 与半透明能量护盾，并直接复用 `MeadowPostProcess` 输出移轴景深、暖光光柱、S 曲线调色与暗角；支持拖拽环绕/捏合缩放、场景切换、参数实时开关及 `.vox` 文件导入（自动居中缩放至中央广场）/导出示例宝箱；入口位于欢迎页 `3D 体素` 与 `更多 → 设置 → 3D 体素实验室 (Metal)`，离屏审图入口为 `-voxelVisualReview <dir>`。
+- **验证与未实测边界**：`python3 native/tools/generate_xcode_project.py`、`scripts/local-build.sh test` 全绿（`ProbeCore` 11/11、`ClassroomGameCoreTests` 73/73）；`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 通过；在隔离 `HOME=/tmp/voxel-demo-audit-home` 完成 `-voxelVisualReview` Apple M1 离屏审图（含两轮光照/Bloom/护盾通透度与宝箱遮挡调优），确认 4 张 `1280×720` PNG 与 `sample_treasure_chest.vox` 往返导入均清晰无穿模；已复制独立运行副本 `artifacts/ClassroomProbe-VoxelDemo.app` 与 `artifacts/sample_treasure_chest.vox`。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上手拖拽/捏合体验帧率与文件选择器导入导出交互，也尚未替换主流程 `GameScene` 与 `AutoChessStageView`（待下一步迁移）。
+
 ## 绘本选词保留原形（不自动改原型）与题库已存在单词醒目标注（2026-12-19，基于 `1c4a1ca` 与 `cc0a5f8` 双版本，未改版本号、未存档）
 
 响应用户反馈（「给我两个版本的app选词功能做一个修正：点词选择的时候涉及到单词的变位直接照原样贴上去，不要自动改成原型进行考察」「同时题库里面存在的题在绘本注释里面以醒目的方式进行标注」），同步修补主线版（含自走棋 `claude/meadowjourney-visual-refactor-kh0zpr`）与出自走棋前版（`pre-autochess`，基于 `cc0a5f8`）：

@@ -82,6 +82,7 @@ struct MeadowTeacherDashboard:View {
                         Toggle(isOn:$game.liveMirrorPreferred){Label("教师画面用 GPU 实时显示",systemImage:"display.2")}
                         Toggle(isOn:$game.highFrameRate){Label("地图 60 帧（关：30 帧更省电）",systemImage:"speedometer")}
                         Button{game.openPixelCharacterLab()}label:{Label("像素人物实验室",systemImage:"square.grid.3x3.square")}.disabled(game.busy)
+                        Button{game.openVoxelLab()}label:{Label("3D 体素实验室 (Metal)",systemImage:"cube.transparent.fill")}.disabled(game.busy)
                     }label:{Label("设置",systemImage:"gearshape")}
                 }label:{Label("更多",systemImage:"ellipsis.circle")}
             }.buttonStyle(ToolbarIconStyle()).menuStyle(.button).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
@@ -142,6 +143,7 @@ struct MeadowTeacherDashboard:View {
                             Button{game.openCharacterStudio()}label:{Label("形象",systemImage:"person.crop.circle.badge.plus")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openHeirloomConsole()}label:{Label("传承",systemImage:"shield.lefthalf.filled")}.buttonStyle(GlassIconButtonStyle(tint:.white))
                             Button{game.openPixelCharacterLab()}label:{Label("像素人物",systemImage:"square.grid.3x3.square")}.buttonStyle(GlassIconButtonStyle(tint:.white))
+                            Button{game.openVoxelLab()}label:{Label("3D 体素",systemImage:"cube.transparent.fill")}.buttonStyle(GlassIconButtonStyle(tint:.cyan))
                         }.scaleEffect(1.22)
                     }
                 }else{Color.black}
