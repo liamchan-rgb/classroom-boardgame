@@ -1,3 +1,10 @@
+## 自走棋大地图正式接入纯 Metal 3D 体素引擎与全场景/角色 2× 精雕升级（2026-12-19，基于 `0dd6621`，未改版本号、未存档）
+
+响应用户反馈（「接到大地图，但是场景和其他人物也要按 boss 这种感觉进行精雕」），零改动 `GameCore` 与旧存档：
+- **2× 微体素精雕资产库**（`native/ClassroomProbe/Voxel/VoxelSculptedLibrary.swift`）：对标 Boss 的 `22×18×24` 精雕工艺，构建共享的 2× 精雕英雄（`18×14×22`，按骑士/法师/游侠/圣骑区分铠甲、披风、高光眼瞳、职业头饰与武器盾牌，联动 `appearance.hairColor` 与星级金冠光环）、精雕史莱姆（`14×14×12`）、全套林地与天空岛 2× 精雕地标（营地帐篷/天空港、哨塔/苍穹堡、黑曜圣殿/祭坛、秘境木屋/商队马车、蓝顶凉亭/界石水晶）、`16×16×22` 多层树冠四季树木、岩簇、灯柱、晶簇与浮云；并同步升级 `VoxelProceduralAssets.swift` 中 `VoxelLab` 的英雄与史莱姆。
+- **自走棋 3D 体素大地图渲染器**（`native/ClassroomProbe/Voxel/AutoChessVoxelWorldMap.swift`、`AutoChessWorldMapView.swift`、`generate_xcode_project.py`）：`AutoChessWorldMapController` 正式切换至纯 Metal `AutoChessVoxelMapRenderer`，采用 `1 world unit = 16 px`、`pitch = 0.88 rad` 正交移轴镜头实现与 1280×720 SwiftUI 地标徽章、`①②③` 岔路脉冲环、弯曲虚线轨迹和英雄名牌 **0 像素精确对齐**；基于 `176×132×10`（`0.50` 单位细格）地形实时生成起伏北侧山脊、弯流河道与池塘、沿 `topology.roads` 铺设石板路与跨河木桥（天空岛主题为浮空石灰岩群岛 + 金边大理石天桥 + 漂浮体素云），并复用 `MeadowPostProcess` 移轴景深/Bloom/光柱/调色；`AutoChessWorldSquadOverlay` 移除重复 2D 人物精灵，仅保留脚下简洁名牌，`AutoChessVisualAudit` 同步改为导出 3D 英雄实景大地图。
+- **验证与测试副本**：`generate_xcode_project.py`、`validate_xcode_project.py`（113 Swift 源码）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通 `-autoChessVisualReview` 与 `-voxelVisualReview`，目视确认单人/双队林地与天空岛 3D 体素大地图、自然起伏山脊、柔和天空岛大理石路面、0 像素对齐的虚线轨迹与地标徽章以及营地 4 人站位（含 `VoxelLab` 精雕人物对照）全部清晰精致；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上交互体验连续掷骰沿路行走、双屏镜像性能与内存峰值，也尚未把实时战斗舞台（`AutoChessStageView`）迁移为纯 Metal 3D 体素场景。
+
 ## 自走棋测试版接入 3D 体素入口与 Boss 双层微体素球形护盾精修（2026-12-19，基于 `2a0fa09`，未改版本号、未存档）
 
 响应用户反馈（「做到 autochess test 里面」「这个护盾够通透但形状不够圆，这个还能弄的更精致一点吗」）：

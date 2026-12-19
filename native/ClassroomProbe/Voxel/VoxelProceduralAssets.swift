@@ -389,80 +389,24 @@ enum VoxelProceduralAssets {
         scale: Float,
         animation: VoxelAnimationKind
     ) -> [VoxelPartMesh] {
-        var g = VoxelGrid(sizeX: 10, sizeY: 8, sizeZ: 13)
-        let tunic = VoxelCell(hex: bodyColor)
-        let tunicShade = tunic.shaded(factor: 0.80)
-        let cape = VoxelCell(hex: capeColor)
-        let hair = VoxelCell(hex: hairColor)
-        let skin = VoxelCell(hex: skinColor)
-        let boot = VoxelCell(hex: 0x5C3B24)
-        let belt = VoxelCell(hex: 0x7A4F2B)
-        let buckle = VoxelPalette.goldBright
-        let eye = VoxelCell(hex: 0x262933)
-
-        // Boots / legs (z 0...2)
-        g.fillBox(xRange: 3...4, yRange: 3...4, zRange: 0...0, boot)
-        g.fillBox(xRange: 5...6, yRange: 3...4, zRange: 0...0, boot)
-        g.fillBox(xRange: 3...4, yRange: 3...4, zRange: 1...2, tunicShade)
-        g.fillBox(xRange: 5...6, yRange: 3...4, zRange: 1...2, tunicShade)
-
-        // Torso + belt + cape (z 3...6)
-        g.fillBox(xRange: 3...6, yRange: 3...4, zRange: 3...6, tunic)
-        g.fillBox(xRange: 3...6, yRange: 2...2, zRange: 3...3, belt)
-        g.set(4, 2, 3, buckle)
-        g.set(5, 2, 3, buckle)
-        // Cape drifting gently on +Y back
-        g.fillBox(xRange: 3...6, yRange: 5...5, zRange: 2...6, cape)
-        g.fillBox(xRange: 2...7, yRange: 5...5, zRange: 1...2, cape.shaded(factor: 0.86))
-
-        // Arms (z 3...6)
-        g.fillBox(xRange: 2...2, yRange: 3...4, zRange: 3...5, skin)
-        g.set(2, 3, 6, tunic)
-        g.set(2, 4, 6, tunic)
-        g.fillBox(xRange: 7...7, yRange: 3...4, zRange: 3...5, skin)
-        g.set(7, 3, 6, tunic)
-        g.set(7, 4, 6, tunic)
-
-        // Chibi Hero Head (z 7...11, larger proportion for crisp classroom readability!)
-        g.fillBox(xRange: 3...6, yRange: 2...5, zRange: 7...10, skin)
-        // Eyes on front face (-Y)
-        g.set(3, 2, 8, eye)
-        g.set(6, 2, 8, eye)
-        // Hair cap & side bangs
-        g.fillBox(xRange: 2...7, yRange: 2...6, zRange: 10...11, hair)
-        g.fillBox(xRange: 2...7, yRange: 5...6, zRange: 7...10, hair)
-        g.fillBox(xRange: 2...2, yRange: 3...5, zRange: 8...10, hair)
-        g.fillBox(xRange: 7...7, yRange: 3...5, zRange: 8...10, hair)
-        g.set(4, 2, 10, hair.shaded(factor: 1.15))
-
-        // Weapon / Staff on right hand
-        if isMage {
-            g.fillBox(xRange: 8...8, yRange: 2...2, zRange: 1...9, VoxelPalette.woodMid)
-            g.set(8, 2, 10, VoxelCell(hex: weaponColor, material: .emissive))
-            g.set(8, 1, 10, VoxelCell(hex: weaponColor, material: .emissive))
-            g.set(8, 3, 10, VoxelCell(hex: weaponColor, material: .emissive))
-            // Pointed wizard hat brim & tip
-            g.fillBox(xRange: 1...8, yRange: 1...6, zRange: 11...11, cape)
-            g.fillBox(xRange: 3...6, yRange: 3...5, zRange: 12...12, cape.shaded(factor: 1.12))
-        } else {
-            // Sword held forward
-            g.set(8, 2, 4, VoxelPalette.goldBright)
-            g.fillBox(xRange: 8...8, yRange: 1...1, zRange: 4...4, VoxelPalette.goldBright)
-            g.fillBox(xRange: 8...8, yRange: 2...2, zRange: 5...9, VoxelCell(hex: weaponColor))
-            if let sHex = shieldColor {
-                let sCol = VoxelCell(hex: sHex)
-                g.fillBox(xRange: 1...1, yRange: 2...3, zRange: 3...5, sCol)
-                g.set(1, 2, 4, VoxelPalette.goldBright)
-            }
-        }
-
-        let mesh = VoxelMesher.mesh(g, originOffset: SIMD3(-5, -4, 0), voxelScale: 1.0)
+        let style = VoxelHeroStyle(
+            archetype: isMage ? .mage : .knight,
+            bodyHex: bodyColor,
+            capeHex: capeColor,
+            hairHex: hairColor,
+            skinHex: skinColor,
+            accentHex: 0xF5C542,
+            weaponHex: weaponColor,
+            shieldHex: shieldColor,
+            star: 3
+        )
+        let mesh = VoxelSculptedLibrary.buildSculptedHero(style: style)
         return [
             VoxelPartMesh(
                 name: name,
                 mesh: mesh,
                 basePosition: basePosition,
-                scale: scale,
+                scale: scale * 0.58,
                 animation: animation,
                 isHeroBody: true
             )
@@ -470,23 +414,8 @@ enum VoxelProceduralAssets {
     }
 
     private static func buildSlimePart(name: String, hex: UInt32, basePosition: SIMD3<Float>, scale: Float, phase: Float) -> VoxelPartMesh {
-        var g = VoxelGrid(sizeX: 6, sizeY: 6, sizeZ: 5)
-        let body = VoxelCell(hex: hex)
-        let shine = body.shaded(factor: 1.25)
-        let dark = body.shaded(factor: 0.78)
-        let eye = VoxelCell(hex: 0x1E2530)
-
-        g.fillBox(xRange: 1...4, yRange: 1...4, zRange: 0...0, dark)
-        g.fillBox(xRange: 0...5, yRange: 1...4, zRange: 1...2, body)
-        g.fillBox(xRange: 1...4, yRange: 0...5, zRange: 1...2, body)
-        g.fillBox(xRange: 1...4, yRange: 1...4, zRange: 3...3, body)
-        g.fillBox(xRange: 2...3, yRange: 2...3, zRange: 4...4, shine)
-        g.set(1, 3, 3, shine)
-        // Cute eyes facing front (-Y)
-        g.set(1, 0, 2, eye)
-        g.set(4, 0, 2, eye)
-        let mesh = VoxelMesher.mesh(g, originOffset: SIMD3(-3, -3, 0), voxelScale: 1.0)
-        return VoxelPartMesh(name: name, mesh: mesh, basePosition: basePosition, scale: scale, animation: .idleBounce(amplitude: 0.55, speed: 3.1, phase: phase))
+        let mesh = VoxelSculptedLibrary.buildSculptedSlime(hex: hex)
+        return VoxelPartMesh(name: name, mesh: mesh, basePosition: basePosition, scale: scale * 0.44, animation: .idleBounce(amplitude: 0.45, speed: 3.1, phase: phase))
     }
 
     private static func buildBannerPart(position: SIMD3<Float>, colorHex: UInt32, scale: Float = 0.65) -> VoxelPartMesh {

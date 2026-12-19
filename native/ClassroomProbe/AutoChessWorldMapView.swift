@@ -561,19 +561,15 @@ struct AutoChessWorldTopology: Equatable {
 @MainActor
 final class AutoChessWorldMapController: UIViewController {
     private var groundView: MTKView?
-    private var renderer: MeadowShadowRenderer?
-    private var scene: GameScene?
+    private var voxelRenderer: AutoChessVoxelMapRenderer?
     private var loadedSignature = ""
-    private var loadingSignature = ""
-    private var loadGeneration = 0
-    private var pendingProgress: (cleared: Int, current: Int, nodeStages: [Int: Int]) = (0, 1, [:])
     private var isMapPaused = false
 
     private let loadingBackdrop = UIView()
     private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private let loadingLabel = UILabel()
 
-    var isReady: Bool { renderer != nil && scene != nil && loadingBackdrop.isHidden }
+    var isReady: Bool { voxelRenderer != nil && loadingBackdrop.isHidden }
 
     override func loadView() {
         let root = UIView(frame: CGRect(origin: .zero, size: CGSize(width: 1280, height: 720)))
@@ -589,14 +585,31 @@ final class AutoChessWorldMapController: UIViewController {
             let mtk = MTKView(frame: view.bounds, device: device)
             mtk.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             mtk.colorPixelFormat = .bgra8Unorm
-            mtk.framebufferOnly = false
+            mtk.depthStencilPixelFormat = .invalid // Managed by AutoChessVoxelMapRenderer
+            mtk.framebufferOnly = true
             mtk.enableSetNeedsDisplay = false
             mtk.isPaused = true
+            mtk.preferredFramesPerSecond = 60
             mtk.contentScaleFactor = 1
             mtk.drawableSize = CGSize(width: 1280, height: 720)
             mtk.isUserInteractionEnabled = false
             view.addSubview(mtk)
             groundView = mtk
+
+            if let vr = try? AutoChessVoxelMapRenderer(device: device) {
+                vr.onReady = { [weak self] in
+                    guard let self else { return }
+                    self.loadingIndicator.stopAnimating()
+                    UIView.animate(withDuration: 0.22) {
+                        self.loadingBackdrop.alpha = 0
+                    } completion: { _ in
+                        self.loadingBackdrop.isHidden = true
+                    }
+                    self.groundView?.isPaused = self.isMapPaused
+                }
+                mtk.delegate = vr
+                self.voxelRenderer = vr
+            }
         }
 
         loadingBackdrop.frame = view.bounds
@@ -608,7 +621,7 @@ final class AutoChessWorldMapController: UIViewController {
         loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
         loadingLabel.font = .systemFont(ofSize: 16, weight: .bold)
         loadingLabel.textColor = UIColor(white: 0.96, alpha: 0.92)
-        loadingLabel.text = "正在生成 HD-2D 战役大地图…"
+        loadingLabel.text = "正在雕琢 3D 体素大地图…"
         loadingLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = UIStackView(arrangedSubviews: [loadingIndicator, loadingLabel])
@@ -632,190 +645,62 @@ final class AutoChessWorldMapController: UIViewController {
             mtk.contentScaleFactor = 1
             if mtk.drawableSize != canvas { mtk.drawableSize = canvas }
         }
-        if let scene, scene.size != canvas {
-            scene.resizeMapViewport(to: canvas, referenceSize: canvas)
-        }
     }
 
     func configure(topology: AutoChessWorldTopology, clearedStages: Int, currentStage: Int) {
         loadViewIfNeeded()
-        pendingProgress = (clearedStages, currentStage, topology.nodeStageMap)
-
         let bgColor = topology.theme == .skyIsland
             ? UIColor(red: 0.44, green: 0.74, blue: 0.96, alpha: 1)
             : UIColor(red: 0.16, green: 0.25, blue: 0.14, alpha: 1)
         view.backgroundColor = bgColor
         loadingBackdrop.backgroundColor = bgColor
 
-        let sig = topology.signature
-        if loadedSignature == sig, let scene {
-            scene.syncAutoChessProgress(clearedStages: clearedStages, currentStage: currentStage, nodeStages: topology.nodeStageMap)
-            return
-        }
-        guard loadingSignature != sig else { return }
+        let sig = "\(topology.signature):c\(clearedStages)"
+        if loadedSignature == sig { return }
+        loadedSignature = sig
 
-        loadingSignature = sig
-        loadGeneration += 1
-        let gen = loadGeneration
-        let definition = topology.makeSceneDefinition()
-
-        groundView?.isPaused = true
         loadingBackdrop.isHidden = false
         loadingBackdrop.alpha = 1
         loadingIndicator.startAnimating()
-        loadingLabel.text = topology.theme == .skyIsland ? "正在生成天空岛战役群岛…" : "正在生成林地战役大地图…"
+        loadingLabel.text = topology.theme == .skyIsland ? "正在雕琢天空浮岛 3D 体素群岛…" : "正在雕琢林地秘境 3D 体素大地图…"
+        voxelRenderer?.configure(topology: topology, clearedStages: clearedStages, async: true)
+    }
 
-        MeadowLoader.load(
-            device: groundView?.device,
-            definition: definition,
-            diagnosticSize: nil,
-            progress: { [weak self] _, text in
-                guard let self, self.loadGeneration == gen else { return }
-                self.loadingLabel.text = text
-            }
-        ) { [weak self] result in
-            guard let self, self.loadGeneration == gen else { return }
-            switch result {
-            case .success(let prepared):
-                let newScene = GameScene(size: CGSize(width: 1280, height: 720))
-                newScene.autoChessSandboxMode = true
-                newScene.prepare(prepared, progress: { _ in }) { [weak self] in
-                    guard let self, self.loadGeneration == gen else { return }
-                    guard let mtk = self.groundView, let preparedRenderer = prepared.renderer else { return }
-                    newScene.activateForMetalRenderer()
-                    newScene.syncAutoChessProgress(
-                        clearedStages: self.pendingProgress.cleared,
-                        currentStage: self.pendingProgress.current,
-                        nodeStages: self.pendingProgress.nodeStages
-                    )
-                    preparedRenderer.onFirstFrameCompleted = { [weak self] in
-                        guard let self, self.loadGeneration == gen else { return }
-                        self.loadingIndicator.stopAnimating()
-                        UIView.animate(withDuration: 0.22) {
-                            self.loadingBackdrop.alpha = 0
-                        } completion: { _ in
-                            self.loadingBackdrop.isHidden = true
-                        }
-                    }
-                    self.scene = newScene
-                    self.renderer = preparedRenderer
-                    self.loadedSignature = sig
-                    preparedRenderer.start(in: mtk, scene: newScene)
-                    mtk.isPaused = self.isMapPaused
-                }
-            case .failure(let error):
-                self.loadingLabel.text = "地图加载失败：\(error.localizedDescription)"
-            }
-        }
+    func updateHeroes(_ actors: [VoxelMapHeroActor]) {
+        voxelRenderer?.updateHeroes(actors)
     }
 
     func setPaused(_ paused: Bool) {
         isMapPaused = paused
-        guard loadedSignature != "" else { return }
+        voxelRenderer?.setPaused(paused)
         groundView?.isPaused = paused
     }
 
     func reset() {
-        loadGeneration += 1
         groundView?.isPaused = true
-        groundView?.delegate = nil
-        renderer = nil
-        scene = nil
+        voxelRenderer?.setPaused(true)
         loadedSignature = ""
-        loadingSignature = ""
         loadingBackdrop.isHidden = false
         loadingBackdrop.alpha = 1
     }
 
-    /// Renders a single real GPU Metal + SpriteKit frame offscreen (1280×720) for silent visual verification.
+    /// Renders a single real GPU pure-Metal 3D Voxel frame offscreen (1280×720) for silent visual verification.
     static func renderOffscreenSnapshot(
         topology: AutoChessWorldTopology,
         clearedStages: Int = 0,
         currentStage: Int = 1,
+        heroes: [VoxelMapHeroActor] = [],
         completion: @escaping (UIImage?) -> Void
     ) {
         guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue() else {
+              let vr = try? AutoChessVoxelMapRenderer(device: device) else {
             completion(nil)
             return
         }
-        let definition = topology.makeSceneDefinition()
-        MeadowLoader.load(
-            device: device,
-            definition: definition,
-            diagnosticSize: nil,
-            progress: { _, _ in }
-        ) { result in
-            guard case .success(let prepared) = result, let renderer = prepared.renderer else {
-                completion(nil)
-                return
-            }
-            let size = CGSize(width: 1280, height: 720)
-            let scene = GameScene(size: size)
-            scene.autoChessSandboxMode = true
-            scene.prepare(prepared, progress: { _ in }) {
-                scene.activateForMetalRenderer()
-                scene.syncAutoChessProgress(
-                    clearedStages: clearedStages,
-                    currentStage: currentStage,
-                    nodeStages: topology.nodeStageMap
-                )
-                let foreground = SKRenderer(device: device)
-                foreground.scene = scene
-                foreground.update(atTime: CACurrentMediaTime())
-                // Advance one beat so ambient water/lighting & initial SpriteKit layout settle
-                foreground.update(atTime: CACurrentMediaTime() + 0.05)
-
-                guard let frame = scene.metalFrame(viewSize: size) else {
-                    completion(nil)
-                    return
-                }
-                let width = 1280, height = 720
-                let texDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-                texDesc.storageMode = .shared
-                texDesc.usage = [.renderTarget, .shaderRead]
-                guard let targetTex = device.makeTexture(descriptor: texDesc),
-                      let cmd = queue.makeCommandBuffer() else {
-                    completion(nil)
-                    return
-                }
-                let pass = MTLRenderPassDescriptor()
-                pass.colorAttachments[0].texture = targetTex
-                pass.colorAttachments[0].loadAction = .clear
-                pass.colorAttachments[0].storeAction = .store
-
-                do {
-                    try renderer.encodeComposite(command: cmd, target: pass, frame: frame, foreground: foreground, forceBackground: true)
-                    cmd.commit()
-                    cmd.waitUntilCompleted()
-
-                    let bytesPerRow = width * 4
-                    var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-                    targetTex.getBytes(&bytes, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-                    let data = Data(bytes)
-                    guard let provider = CGDataProvider(data: data as CFData),
-                          let cg = CGImage(
-                              width: width,
-                              height: height,
-                              bitsPerComponent: 8,
-                              bitsPerPixel: 32,
-                              bytesPerRow: bytesPerRow,
-                              space: CGColorSpaceCreateDeviceRGB(),
-                              bitmapInfo: CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)),
-                              provider: provider,
-                              decode: nil,
-                              shouldInterpolate: true,
-                              intent: .defaultIntent
-                          ) else {
-                        completion(nil)
-                        return
-                    }
-                    completion(UIImage(cgImage: cg))
-                } catch {
-                    completion(nil)
-                }
-            }
-        }
+        vr.configure(topology: topology, clearedStages: clearedStages, async: false)
+        vr.updateHeroes(heroes)
+        let img = try? vr.renderOffscreenSnapshot(width: 1280, height: 720, time: 1.6)
+        completion(img)
     }
 }
 
@@ -826,6 +711,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
     let topology: AutoChessWorldTopology
     let clearedStages: Int
     let currentStage: Int
+    let heroes: [VoxelMapHeroActor]
 
     func makeUIViewController(context: Context) -> AutoChessMetalMapContainer {
         AutoChessMetalMapContainer()
@@ -833,6 +719,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
 
     func updateUIViewController(_ container: AutoChessMetalMapContainer, context: Context) {
         controller.configure(topology: topology, clearedStages: clearedStages, currentStage: currentStage)
+        controller.updateHeroes(heroes)
         controller.setPaused(false)
         container.install(controller)
     }
@@ -965,7 +852,13 @@ struct AutoChessWorldMapView: View {
                 let offsetY = (360 - focusPt.y) * (zoomScale - 1.0)
 
                 ZStack {
-                    // 1. REAL Metal + SpriteKit Original Random Meadow / Sky Island World (`SceneDefinition.generated`)
+                    // 1. REAL Pure-Metal 3D Voxel World Map (`AutoChessVoxelMapRenderer`) with 2× sculpted landmarks, trees & heroes!
+                    let liveActors = AutoChessWorldSquadOverlay.computeHeroActors(
+                        autoChess: autoChess,
+                        topology: topology,
+                        state: state,
+                        now: now
+                    )
                     if let staticImg = staticBackdropOverride {
                         Image(uiImage: staticImg)
                             .resizable()
@@ -978,7 +871,8 @@ struct AutoChessWorldMapView: View {
                             controller: autoChess.worldMapController,
                             topology: topology,
                             clearedStages: state.clearedStages,
-                            currentStage: state.currentStage
+                            currentStage: state.currentStage,
+                            heroes: liveActors
                         )
                         .frame(width: 1280, height: 720)
                     }
@@ -1260,6 +1154,51 @@ struct AutoChessWorldSquadOverlay: View {
 
     private var time: Double { now.timeIntervalSinceReferenceDate }
 
+    static func computeHeroActors(
+        autoChess: AutoChessCoordinator,
+        topology: AutoChessWorldTopology,
+        state: AutoChessState,
+        now: Date
+    ) -> [VoxelMapHeroActor] {
+        let time = now.timeIntervalSinceReferenceDate
+        let isTeam = state.config.mode.isTeamMode
+        var grouped: [Int: [(globalIndex: Int, hero: AutoChessHero)]] = [:]
+        for (idx, h) in state.heroes.enumerated() {
+            let lane = isTeam ? h.teamIndex : 0
+            grouped[lane, default: []].append((idx, h))
+        }
+        var actors: [VoxelMapHeroActor] = []
+        actors.reserveCapacity(state.heroes.count)
+        for lane in grouped.keys.sorted() {
+            let laneHeroes = grouped[lane] ?? []
+            for (localIdx, entry) in laneHeroes.enumerated() {
+                let (pt, facing, bob) = heroTransform(
+                    autoChess: autoChess,
+                    topology: topology,
+                    state: state,
+                    localIndex: localIdx,
+                    laneCount: laneHeroes.count,
+                    lane: lane,
+                    globalIndex: entry.globalIndex,
+                    now: now,
+                    time: time
+                )
+                let style = VoxelHeroStyle.from(hero: entry.hero, index: entry.globalIndex, isTeamMode: isTeam)
+                let scale: Float = laneHeroes.count >= 5 ? 0.145 : 0.165
+                actors.append(VoxelMapHeroActor(
+                    id: entry.hero.id,
+                    style: style,
+                    screenPosition: pt,
+                    facingAngle: facing,
+                    bobOffset: bob,
+                    scale: scale,
+                    teamColorHex: style.bodyHex
+                ))
+            }
+        }
+        return actors
+    }
+
     var body: some View {
         let grouped = groupedByLane()
         ZStack {
@@ -1272,37 +1211,22 @@ struct AutoChessWorldSquadOverlay: View {
                         lane: lane,
                         globalIndex: entry.globalIndex
                     )
-                    let student = autoChess.heroStudent(for: entry.hero, index: entry.globalIndex)
                     let teamColor = state.config.mode.isTeamMode
                         ? AutoChessTeamTheme.color(for: lane)
                         : MiniGamePalette.side(entry.globalIndex)
-                    let heroH: CGFloat = laneHeroes.count >= 5 ? 48 : 54
 
-                    ZStack(alignment: .bottom) {
-                        // Crisp elliptical ground contact shadow
-                        Ellipse()
-                            .fill(Color.black.opacity(0.36))
-                            .frame(width: heroH * 0.62, height: heroH * 0.18)
-                            .offset(y: -14)
-
-                        VStack(spacing: 1) {
-                            HD2DBattleHero(
-                                student: student,
-                                height: heroH,
-                                action: autoChess.marchActive ? .attack : .ready,
-                                ringColor: entry.hero.star >= 5 ? .yellow : teamColor
-                            )
-                            Text(entry.hero.name)
-                                .font(.system(size: 10, weight: .heavy, design: .rounded))
-                                .lineLimit(1)
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                                .background(Color.black.opacity(0.76), in: Capsule())
-                                .overlay(Capsule().stroke(teamColor.opacity(0.85), lineWidth: 1))
-                        }
-                    }
-                    .position(x: pos.x, y: pos.y - heroH * 0.35)
-                    .zIndex(Double(pos.y))
+                    // 3D micro-voxel sculpted hero renders directly inside AutoChessVoxelMapRenderer;
+                    // keep only the crisp name pill cleanly below the hero's feet!
+                    Text(entry.hero.star >= 4 ? "★\(entry.hero.name)" : entry.hero.name)
+                        .font(.system(size: 10, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(Color.black.opacity(0.76), in: Capsule())
+                        .overlay(Capsule().stroke(entry.hero.star >= 5 ? Color.yellow : teamColor.opacity(0.90), lineWidth: 1.1))
+                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                        .position(x: pos.x, y: pos.y + 10)
+                        .zIndex(Double(pos.y))
                 }
             }
         }
@@ -1320,6 +1244,30 @@ struct AutoChessWorldSquadOverlay: View {
     }
 
     private func heroPosition(localIndex: Int, laneCount: Int, lane: Int, globalIndex: Int) -> CGPoint {
+        Self.heroTransform(
+            autoChess: autoChess,
+            topology: topology,
+            state: state,
+            localIndex: localIndex,
+            laneCount: laneCount,
+            lane: lane,
+            globalIndex: globalIndex,
+            now: now,
+            time: time
+        ).point
+    }
+
+    private static func heroTransform(
+        autoChess: AutoChessCoordinator,
+        topology: AutoChessWorldTopology,
+        state: AutoChessState,
+        localIndex: Int,
+        laneCount: Int,
+        lane: Int,
+        globalIndex: Int,
+        now: Date,
+        time: Double
+    ) -> (point: CGPoint, facing: Float, bob: Float) {
         // Smooth hop animation right after rolling the expedition die (0.78s per hop along the real curved roads!)
         if !autoChess.marchActive, autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
             let hops = max(1, autoChess.mapWalkNodePath.count - 1)
@@ -1330,16 +1278,24 @@ struct AutoChessWorldSquadOverlay: View {
                 let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
                 let progress = max(0, min(1, leadProgress - CGFloat(localIndex) * 0.08))
                 let roadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: progress)
+                let aheadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: min(1, progress + 0.03))
                 let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 12 : 0)
-                let bob = abs(sin(time * 13 + Double(globalIndex))) * 5.0
-                return CGPoint(
-                    x: min(1224, max(56, roadPt.x)),
-                    y: min(566, max(108, roadPt.y + lateral - CGFloat(bob)))
+                let bob = Float(abs(sin(time * 13 + Double(globalIndex))) * 0.32)
+                let dx = Float(aheadPt.x - roadPt.x)
+                let dy = Float(-(aheadPt.y - roadPt.y))
+                let facing: Float = hypot(dx, dy) > 0.01 ? (atan2(dy, dx) + Float.pi * 0.5) : 0
+                return (
+                    CGPoint(
+                        x: min(1224, max(56, roadPt.x)),
+                        y: min(566, max(108, roadPt.y + lateral))
+                    ),
+                    facing,
+                    bob
                 )
             }
         }
 
-        // Camped cleanly around this team's current random-map landmark (during battle zoom, heroes rally in place with a battle bounce — ZERO cross-river flying!)
+        // Camped cleanly around this team's current random-map landmark (during battle zoom, heroes rally in place with a battle bounce!)
         let base: CGPoint = {
             if let id = state.mapBoard?.teamProgress[lane]?.currentNodeID,
                let pt = topology.position(nodeID: id) {
@@ -1351,15 +1307,19 @@ struct AutoChessWorldSquadOverlay: View {
         let row = localIndex / max(1, perRow)
         let col = localIndex % max(1, perRow)
         let colsInRow = min(perRow, laneCount - row * perRow)
-        let spacingX: CGFloat = laneCount <= 4 ? 50 : 44
-        let spacingY: CGFloat = 30
+        let spacingX: CGFloat = laneCount <= 4 ? 56 : 48
+        let spacingY: CGFloat = 40
         let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
-        let offsetY: CGFloat = 6 + CGFloat(row) * spacingY
-        let rallyHop: CGFloat = autoChess.marchActive ? CGFloat(abs(sin(time * 14 + Double(globalIndex))) * 7.0) : 0
-        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.6
-        return CGPoint(
-            x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
-            y: min(566, max(112, base.y + offsetY - rallyHop))
+        let offsetY: CGFloat = 12 + CGFloat(row) * spacingY
+        let rallyHop: Float = autoChess.marchActive ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42) : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
+        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.4
+        return (
+            CGPoint(
+                x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
+                y: min(566, max(112, base.y + offsetY))
+            ),
+            Float(sin(time * 0.7 + Double(globalIndex)) * 0.14),
+            rallyHop
         )
     }
 }
@@ -1735,7 +1695,15 @@ enum AutoChessVisualAudit {
         func waitMetalSnapshot(topology: AutoChessWorldTopology, cleared: Int, current: Int) -> UIImage? {
             var done = false
             var result: UIImage?
-            AutoChessWorldMapController.renderOffscreenSnapshot(topology: topology, clearedStages: cleared, currentStage: current) { img in
+            let heroes = coord.engine.map {
+                AutoChessWorldSquadOverlay.computeHeroActors(
+                    autoChess: coord,
+                    topology: topology,
+                    state: $0.state,
+                    now: Date()
+                )
+            } ?? []
+            AutoChessWorldMapController.renderOffscreenSnapshot(topology: topology, clearedStages: cleared, currentStage: current, heroes: heroes) { img in
                 result = img
                 done = true
             }
