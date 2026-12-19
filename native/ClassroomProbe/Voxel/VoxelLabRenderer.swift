@@ -422,6 +422,16 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
         ))
     }
 
+    private static func rotationX(_ a: Float) -> simd_float4x4 {
+        let c = cos(a), s = sin(a)
+        return simd_float4x4(columns: (
+            SIMD4(1, 0, 0, 0),
+            SIMD4(0, c, s, 0),
+            SIMD4(0, -s, c, 0),
+            SIMD4(0, 0, 0, 1)
+        ))
+    }
+
     private static func rotationY(_ a: Float) -> simd_float4x4 {
         let c = cos(a), s = sin(a)
         return simd_float4x4(columns: (
@@ -434,6 +444,7 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
 
     private static func dynamicTransform(for part: VoxelPartMesh, time: Float) -> (simd_float4x4, SIMD4<Float>) {
         var pos = part.basePosition
+        var rotX: Float = 0
         var rotZ: Float = 0
         var rotY: Float = 0
         var scaleVec = SIMD3<Float>(repeating: part.scale)
@@ -459,6 +470,11 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
         case let .rotateZ(speed, bobAmp, bobSpeed):
             rotZ = time * speed
             pos.z += sin(time * bobSpeed) * bobAmp
+        case let .orbitRing(tiltX, tiltY, speed, phase, bobAmp, bobSpeed):
+            rotX = tiltX
+            rotY = tiltY
+            rotZ = time * speed + phase
+            pos.z += sin(time * bobSpeed) * bobAmp
         case let .floatCloud(amp, speed, phase):
             pos.x += sin(time * speed + phase) * amp
             pos.z += cos(time * speed * 0.7 + phase) * (amp * 0.25)
@@ -475,7 +491,7 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
             rotY = sin(time * 3.0) * 0.12
         }
 
-        let model = Self.translation(pos) * Self.rotationZ(rotZ) * Self.rotationY(rotY) * Self.scale(scaleVec)
+        let model = Self.translation(pos) * Self.rotationX(rotX) * Self.rotationY(rotY) * Self.rotationZ(rotZ) * Self.scale(scaleVec)
         return (model, tint)
     }
 
@@ -666,10 +682,11 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: imp.opaqueCount)
         }
 
-        // 2c. Translucent Voxel Geometry (Water, Energy Shields)
+        // 2c. Translucent Voxel Geometry (Water, Spherical Energy Shield — back-face culled to prevent interior double-stacking)
         enc.setRenderPipelineState(translucentPipeline)
         enc.setDepthStencilState(depthStateReadOnly)
-        enc.setCullMode(.none)
+        enc.setCullMode(.back)
+        enc.setFrontFacing(.counterClockwise)
 
         if let s = sGPU, let buf = s.translucentBuffer, s.translucentCount > 0 {
             var drawU = VoxelDrawUniforms(model: identity, normalMatrix: identity, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0, 1, 0, 0))
@@ -786,6 +803,13 @@ enum VoxelLabVisualAudit {
             renderer.yaw = 0.25
             renderer.pitch = 0.62
             try capture("04_vox_import_roundtrip.png", preset: .meadow, time: 0.6)
+
+            renderer.clearImportedVox()
+            renderer.preset = .battleArena
+            renderer.zoom = 1.95
+            renderer.yaw = 0.08
+            renderer.pitch = 0.52
+            try capture("05_boss_shield_closeup.png", preset: .battleArena, time: 2.1)
 
             let summary: [String: Any] = [
                 "device": device.name,

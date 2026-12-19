@@ -2827,6 +2827,14 @@ struct AutoChessTeacherBattleBar: View {
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: autoChess.showSettlement ? .orange : GameTheme.primary, prominent: autoChess.showSettlement))
 
+                        Button {
+                            let preset: VoxelDemoPreset = activeBattle != nil ? .battleArena : (state.config.resolvedMapTheme == .skyIsland ? .skyIsland : .meadow)
+                            game.openVoxelLab(initialPreset: preset)
+                        } label: {
+                            Image(systemName: "cube.transparent.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle(tint: .cyan))
+
                         Spacer(minLength: 0)
 
                         Button(role: .destructive) {

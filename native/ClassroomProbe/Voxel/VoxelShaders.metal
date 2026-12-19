@@ -37,6 +37,7 @@ struct VoxelRaster {
     float4 position [[position]];
     float3 worldPos;
     float3 worldNormal;
+    float3 localPos;
     float4 color;
     float2 uv;
     float ao;
@@ -121,6 +122,7 @@ vertex VoxelRaster voxelMainVertex(
     out.position = frame.viewProj * worldPos;
     out.worldPos = worldPos.xyz;
     out.worldNormal = n;
+    out.localPos = localPos;
     out.color = v.color;
     out.uv = v.uvExtra.xy;
     out.ao = v.position.w;
@@ -188,14 +190,22 @@ fragment float4 voxelMainFragment(
         return float4(saturate(glow), alpha);
     }
 
-    // Special Material: Translucent Energy Shield / Crystal
+    // Special Material: Translucent Spherical Energy Shield / Crystal
     if (in.matID > 3.5) {
-        float fresnel = pow(1.0 - abs(dot(n, viewDir)), 2.0);
-        float scan = 0.5 + 0.5 * sin(in.worldPos.z * 3.8 - t * 4.5);
-        float gridLine = step(0.84, max(abs(in.uv.x - 0.5) * 2.0, abs(in.uv.y - 0.5) * 2.0));
-        float3 shieldCol = mix(albedo, float3(0.85, 0.98, 1.0), fresnel * 0.55 + gridLine * 0.35 + scan * 0.16);
-        float shieldAlpha = clamp(alpha * (0.18 + fresnel * 0.38 + gridLine * 0.20), 0.0, 0.68);
-        return float4(shieldCol, shieldAlpha);
+        float3 localDir = length(in.localPos) > 1e-4 ? normalize(in.localPos) : float3(0.0, 0.0, 1.0);
+        float3 sphereN = normalize((draw.normalMatrix * float4(localDir, 0.0)).xyz);
+        // Blend voxel face normal with radial spherical normal for a crisp circular glowing orb with delicate micro-facets
+        float3 smoothN = normalize(mix(n, sphereN, 0.72));
+        float ndv = abs(dot(smoothN, viewDir));
+        float fresnel = pow(1.0 - ndv, 2.35);
+        float scan = 0.5 + 0.5 * sin(in.localPos.z * 1.4 - t * 3.8);
+        float rimGlow = smoothstep(0.32, 0.92, 1.0 - ndv);
+        float edgeGlint = bevelMask * 0.22;
+        float3 shieldCol = mix(albedo, float3(0.84, 0.99, 1.0), fresnel * 0.65 + edgeGlint + scan * 0.14);
+        shieldCol += float3(0.38, 0.85, 1.0) * (rimGlow * 0.36);
+        // Ultra-clean transparent center (~0.07) and luminous circular rim (~0.68)
+        float shieldAlpha = clamp(alpha * (0.07 + fresnel * 0.62 + rimGlow * 0.18 + edgeGlint * 0.28 + scan * 0.04), 0.0, 0.72);
+        return float4(saturate(shieldCol), shieldAlpha);
     }
 
     float visibility = voxelShadowVisibility(in.worldPos, n, frame, shadowMap);

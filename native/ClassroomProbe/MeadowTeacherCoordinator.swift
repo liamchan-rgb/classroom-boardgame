@@ -1169,9 +1169,9 @@ final class MeadowTeacherCoordinator:ObservableObject {
         presenter.present(screen,animated:true)
     }
     /// 3D 体素实验室（教师窗口）：纯 Metal 3D 体素渲染 + 移轴光影 + .vox 模型导入/导出 Demo。
-    func openVoxelLab(){
+    func openVoxelLab(initialPreset: VoxelDemoPreset = .meadow){
         guard !busy,!modalOpen,let presenter=presentationHost else{return}
-        let screen=UIHostingController(rootView:VoxelLabView(onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+        let screen=UIHostingController(rootView:VoxelLabView(initialPreset:initialPreset,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1180,height:780)
         presenter.present(screen,animated:true)
     }

@@ -165,11 +165,18 @@ private struct VoxelMetalSurface: UIViewRepresentable {
 // MARK: - Voxel Lab Main SwiftUI Sheet
 
 struct VoxelLabView: View {
+    var initialPreset: VoxelDemoPreset = .meadow
     var onClose: () -> Void
-    @StateObject private var controller = VoxelLabController()
+    @StateObject private var controller: VoxelLabController
     @State private var showImporter = false
     @State private var showExporter = false
     @State private var exportDoc = VoxSampleDocument(data: Data())
+
+    init(initialPreset: VoxelDemoPreset = .meadow, onClose: @escaping () -> Void) {
+        self.initialPreset = initialPreset
+        self.onClose = onClose
+        _controller = StateObject(wrappedValue: VoxelLabController(initialPreset: initialPreset))
+    }
 
     var body: some View {
         ZStack {

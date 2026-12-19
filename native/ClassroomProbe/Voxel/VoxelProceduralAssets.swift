@@ -33,6 +33,7 @@ enum VoxelAnimationKind {
     case limbSwing(parentIndex: Int, pivot: SIMD3<Float>, speed: Float, phase: Float, angle: Float, sign: Float)
     case idleBounce(amplitude: Float, speed: Float, phase: Float)
     case rotateZ(speed: Float, bobAmp: Float, bobSpeed: Float)
+    case orbitRing(tiltX: Float, tiltY: Float, speed: Float, phase: Float, bobAmp: Float, bobSpeed: Float)
     case floatCloud(amplitude: Float, speed: Float, phase: Float)
     case bannerWave(speed: Float, phase: Float)
     case campfireFlicker
@@ -968,8 +969,8 @@ enum VoxelProceduralAssets {
                 g.set(sx / 2, y, baseZ + dz, (dz == 2) ? VoxelPalette.crystalCyan : VoxelPalette.stoneMid)
             }
         }
-        // Corner flaming braziers (emissive!)
-        for (bx, by) in [(4, 4), (sx - 5, 4), (4, sy - 6), (sx - 5, sy - 6), (sx / 2 - 1, 16), (sx / 2, 16)] {
+        // Corner flaming braziers (emissive!) — central brazier moved south to y=11 for unobstructed Boss & Shield view
+        for (bx, by) in [(4, 4), (sx - 5, 4), (4, sy - 6), (sx - 5, sy - 6), (sx / 2 - 1, 11), (sx / 2, 11)] {
             g.set(bx, by, baseZ + 1, VoxelPalette.stoneDark)
             g.set(bx, by, baseZ + 2, VoxelPalette.fireMid)
             g.set(bx, by, baseZ + 3, VoxelPalette.fireCore)
@@ -1011,62 +1012,171 @@ enum VoxelProceduralAssets {
         ))
         dynamic.append(buildSlimePart(name: "blueSlime", hex: 0x4FB8F2, basePosition: SIMD3((32.0 + offset.x) * scale, (11.0 + offset.y) * scale, 0.02), scale: 0.34, phase: 1.5))
 
-        // Chunky 3D Voxel Boss (North Center)
-        var bossGrid = VoxelGrid(sizeX: 12, sizeY: 10, sizeZ: 14)
-        let bArmor = VoxelCell(hex: 0x4A3059)
-        let bArmorLight = VoxelCell(hex: 0x6B4782)
+        // Sculpted 2x Finer Micro-Voxel Boss (22×18×24, North Center)
+        var bossGrid = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+        let bObsidian = VoxelCell(hex: 0x3B254A)
+        let bViolet = VoxelCell(hex: 0x5D3E75)
+        let bVioletLight = VoxelCell(hex: 0x73508E)
+        let bCape = VoxelCell(hex: 0x5E1F3A)
+        let bCapeDark = VoxelCell(hex: 0x44162B)
+        let bVisor = VoxelCell(hex: 0x261633)
         let bGold = VoxelPalette.goldBright
-        let bEye = VoxelCell(hex: 0xFF4D6D, material: .emissive)
-        bossGrid.fillBox(xRange: 3...4, yRange: 3...6, zRange: 0...3, bArmor)
-        bossGrid.fillBox(xRange: 7...8, yRange: 3...6, zRange: 0...3, bArmor)
-        bossGrid.fillBox(xRange: 2...9, yRange: 2...7, zRange: 4...9, bArmorLight)
-        bossGrid.fillBox(xRange: 3...8, yRange: 2...7, zRange: 10...12, bArmor)
-        // Crown & horns
-        bossGrid.fillBox(xRange: 2...3, yRange: 4...5, zRange: 12...13, bGold)
-        bossGrid.fillBox(xRange: 8...9, yRange: 4...5, zRange: 12...13, bGold)
-        bossGrid.set(5, 3, 13, bGold)
-        bossGrid.set(6, 3, 13, bGold)
-        // Glowing menacing eyes facing south (-Y)
-        bossGrid.set(4, 2, 11, bEye)
-        bossGrid.set(7, 2, 11, bEye)
-        // Massive shoulder pauldrons & fist arms
-        bossGrid.fillBox(xRange: 0...1, yRange: 3...6, zRange: 6...9, bGold)
-        bossGrid.fillBox(xRange: 10...11, yRange: 3...6, zRange: 6...9, bGold)
-        bossGrid.fillBox(xRange: 0...1, yRange: 3...5, zRange: 2...5, bArmor)
-        bossGrid.fillBox(xRange: 10...11, yRange: 3...5, zRange: 2...5, bArmor)
-        let bossMesh = VoxelMesher.mesh(bossGrid, originOffset: SIMD3(-6, -5, 0), voxelScale: 1.0)
+        let bGoldDark = VoxelPalette.goldDark
+        let bEye = VoxelCell(hex: 0xFF3E6C, material: .emissive)
+        let bEyeGlint = VoxelCell(hex: 0xFFBDD0, material: .emissive)
+        let bRuneCyan = VoxelCell(hex: 0x6CF2FF, material: .emissive)
+        let bRuby = VoxelCell(hex: 0xFF3355, material: .emissive)
+
+        // Heavy armored boots & greaves (z 0...5)
+        bossGrid.fillBox(xRange: 6...9, yRange: 6...11, zRange: 0...1, bObsidian)
+        bossGrid.fillBox(xRange: 12...15, yRange: 6...11, zRange: 0...1, bObsidian)
+        bossGrid.fillBox(xRange: 6...9, yRange: 5...6, zRange: 0...1, bGoldDark)
+        bossGrid.fillBox(xRange: 12...15, yRange: 5...6, zRange: 0...1, bGoldDark)
+        bossGrid.fillBox(xRange: 6...9, yRange: 6...10, zRange: 2...5, bViolet)
+        bossGrid.fillBox(xRange: 12...15, yRange: 6...10, zRange: 2...5, bViolet)
+
+        // Waist & golden belt buckle (z 6...8)
+        bossGrid.fillBox(xRange: 6...15, yRange: 5...11, zRange: 6...7, bObsidian)
+        bossGrid.fillBox(xRange: 9...12, yRange: 4...4, zRange: 6...7, bGold)
+        bossGrid.set(10, 4, 6, bRuby)
+        bossGrid.set(11, 4, 6, bRuby)
+
+        // Layered royal-violet chest plate (z 8...15)
+        bossGrid.fillBox(xRange: 5...16, yRange: 5...11, zRange: 8...15, bViolet)
+        bossGrid.fillBox(xRange: 6...15, yRange: 4...4, zRange: 9...14, bVioletLight)
+        bossGrid.fillBox(xRange: 6...15, yRange: 4...4, zRange: 14...15, bGoldDark)
+        // Glowing cyan diamond chest rune
+        bossGrid.set(10, 3, 12, bRuneCyan)
+        bossGrid.set(11, 3, 12, bRuneCyan)
+        bossGrid.set(10, 3, 11, bRuneCyan)
+        bossGrid.set(11, 3, 11, bRuneCyan)
+        bossGrid.set(9, 4, 11, bGold)
+        bossGrid.set(12, 4, 11, bGold)
+        bossGrid.set(10, 3, 13, bGold)
+        bossGrid.set(11, 3, 13, bGold)
+        bossGrid.set(10, 3, 10, bGold)
+        bossGrid.set(11, 3, 10, bGold)
+
+        // Draped crimson-violet cape behind (+Y)
+        bossGrid.fillBox(xRange: 5...16, yRange: 12...13, zRange: 3...15, bCape)
+        bossGrid.fillBox(xRange: 4...17, yRange: 13...14, zRange: 1...6, bCapeDark)
+
+        // Head helm & recessed dark visor with glowing magenta-crimson eyes (z 16...20)
+        bossGrid.fillBox(xRange: 6...15, yRange: 5...11, zRange: 16...20, bObsidian)
+        bossGrid.fillBox(xRange: 7...14, yRange: 4...4, zRange: 16...19, bVisor)
+        bossGrid.fillBox(xRange: 6...15, yRange: 4...4, zRange: 20...20, bGoldDark)
+        // Glowing eyes + bright pink-white inner glints facing south (-Y)
+        bossGrid.set(8, 3, 18, bEye)
+        bossGrid.set(9, 3, 18, bEyeGlint)
+        bossGrid.set(8, 3, 17, bEye)
+        bossGrid.set(9, 3, 17, bEye)
+        bossGrid.set(12, 3, 18, bEyeGlint)
+        bossGrid.set(13, 3, 18, bEye)
+        bossGrid.set(12, 3, 17, bEye)
+        bossGrid.set(13, 3, 17, bEye)
+
+        // Sculpted golden royal crown + center ruby + curved horns (z 21...23)
+        bossGrid.fillBox(xRange: 6...15, yRange: 5...10, zRange: 21...21, bGold)
+        bossGrid.set(10, 4, 21, bRuby)
+        bossGrid.set(11, 4, 21, bRuby)
+        bossGrid.set(10, 4, 22, bGold)
+        bossGrid.set(11, 4, 22, bGold)
+        // Left & right curved horns
+        bossGrid.fillBox(xRange: 4...5, yRange: 7...9, zRange: 19...21, bGoldDark)
+        bossGrid.fillBox(xRange: 3...4, yRange: 6...8, zRange: 21...22, bGold)
+        bossGrid.set(4, 6, 23, bGold)
+        bossGrid.fillBox(xRange: 16...17, yRange: 7...9, zRange: 19...21, bGoldDark)
+        bossGrid.fillBox(xRange: 17...18, yRange: 6...8, zRange: 21...22, bGold)
+        bossGrid.set(17, 6, 23, bGold)
+
+        // Multi-tiered gold-trimmed shoulder pauldrons & armored gauntlets
+        bossGrid.fillBox(xRange: 1...4, yRange: 5...11, zRange: 13...16, bGold)
+        bossGrid.fillBox(xRange: 2...4, yRange: 6...10, zRange: 16...17, bVioletLight)
+        bossGrid.fillBox(xRange: 0...3, yRange: 6...10, zRange: 11...13, bGoldDark)
+        bossGrid.fillBox(xRange: 1...4, yRange: 5...10, zRange: 5...10, bObsidian)
+        bossGrid.fillBox(xRange: 1...4, yRange: 4...6, zRange: 5...7, bGoldDark)
+
+        bossGrid.fillBox(xRange: 17...20, yRange: 5...11, zRange: 13...16, bGold)
+        bossGrid.fillBox(xRange: 17...19, yRange: 6...10, zRange: 16...17, bVioletLight)
+        bossGrid.fillBox(xRange: 18...21, yRange: 6...10, zRange: 11...13, bGoldDark)
+        bossGrid.fillBox(xRange: 17...20, yRange: 5...10, zRange: 5...10, bObsidian)
+        bossGrid.fillBox(xRange: 17...20, yRange: 4...6, zRange: 5...7, bGoldDark)
+
+        let bossMesh = VoxelMesher.mesh(bossGrid, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0)
         let bossPos = SIMD3<Float>(0.0, (24.0 + offset.y) * scale, 0.02)
         dynamic.append(VoxelPartMesh(
             name: "voxelBoss",
             mesh: bossMesh,
             basePosition: bossPos,
-            scale: 0.44,
-            animation: .idleBounce(amplitude: 0.22, speed: 1.8, phase: 0.0)
+            scale: 0.255,
+            animation: .idleBounce(amplitude: 0.14, speed: 1.8, phase: 0.0)
         ))
 
-        // Rotating 3D Translucent Cyan Voxel Energy Shield around the Boss
-        var shieldGrid = VoxelGrid(sizeX: 11, sizeY: 11, sizeZ: 10)
-        let sCell = VoxelCell(hex: 0x5CEEFF, alpha: 118, material: .translucent)
-        for z in 0...9 {
-            for y in 0...10 {
-                for x in 0...10 {
-                    let dx = Float(x) - 5.0
-                    let dy = Float(y) - 5.0
-                    let dz = Float(z) - 4.5
+        // Layer 1: High-resolution spherical micro-voxel energy shell (33×33×33)
+        var shieldShellGrid = VoxelGrid(sizeX: 33, sizeY: 33, sizeZ: 33)
+        let sShellCell = VoxelCell(hex: 0x68F0FF, alpha: 185, material: .translucent)
+        for z in 4...32 {
+            for y in 0...32 {
+                for x in 0...32 {
+                    let dx = Float(x) - 16.0
+                    let dy = Float(y) - 16.0
+                    let dz = Float(z) - 16.0
                     let d = sqrt(dx * dx + dy * dy + dz * dz)
-                    if d >= 4.4 && d <= 5.15 && ((x + y + z) % 3 == 0 || z == 4) {
-                        shieldGrid.set(x, y, z, sCell)
+                    if abs(d - 14.6) <= 0.58 {
+                        shieldShellGrid.set(x, y, z, sShellCell)
                     }
                 }
             }
         }
-        let shieldMesh = VoxelMesher.mesh(shieldGrid, originOffset: SIMD3(-5.5, -5.5, -4.5), voxelScale: 1.0)
+        let shieldShellMesh = VoxelMesher.mesh(shieldShellGrid, originOffset: SIMD3(-16.5, -16.5, -16.5), voxelScale: 1.0)
         dynamic.append(VoxelPartMesh(
-            name: "bossShield",
-            mesh: shieldMesh,
-            basePosition: SIMD3(bossPos.x, bossPos.y, 3.3),
-            scale: 0.80,
-            animation: .rotateZ(speed: 0.75, bobAmp: 0.20, bobSpeed: 2.0)
+            name: "bossShieldShell",
+            mesh: shieldShellMesh,
+            basePosition: SIMD3(bossPos.x, bossPos.y, 3.25),
+            scale: 0.275,
+            animation: .rotateZ(speed: 0.35, bobAmp: 0.14, bobSpeed: 1.8)
+        ))
+
+        // Layer 2: Two fine counter-rotating micro-voxel orbital rune rings (37×37×3)
+        func makeRuneRingGrid(phaseDeg: Float) -> VoxelGrid {
+            var rg = VoxelGrid(sizeX: 37, sizeY: 37, sizeZ: 3)
+            let runeCyan = VoxelCell(hex: 0x8AF7FF, material: .emissive)
+            let nodeGold = VoxelCell(hex: 0xFFE8A3, material: .emissive)
+            for y in 0...36 {
+                for x in 0...36 {
+                    let dx = Float(x) - 18.0
+                    let dy = Float(y) - 18.0
+                    let r = sqrt(dx * dx + dy * dy)
+                    guard r >= 16.0 && r <= 17.1 else { continue }
+                    var deg = (atan2(dy, dx) * 180.0 / Float.pi) + 180.0 + phaseDeg
+                    deg = deg.truncatingRemainder(dividingBy: 360.0)
+                    let seg = deg.truncatingRemainder(dividingBy: 45.0)
+                    if seg <= 4.8 || seg >= 40.2 {
+                        rg.set(x, y, 1, nodeGold)
+                    } else if seg >= 11.0 && seg <= 34.0 {
+                        rg.set(x, y, 1, runeCyan)
+                    }
+                }
+            }
+            return rg
+        }
+        let ringMeshA = VoxelMesher.mesh(makeRuneRingGrid(phaseDeg: 0), originOffset: SIMD3(-18.5, -18.5, -1.5), voxelScale: 1.0)
+        dynamic.append(VoxelPartMesh(
+            name: "bossShieldRingA",
+            mesh: ringMeshA,
+            basePosition: SIMD3(bossPos.x, bossPos.y, 3.25),
+            scale: 0.265,
+            emissiveBoost: 0.35,
+            animation: .orbitRing(tiltX: 0.40, tiltY: 0.18, speed: 0.85, phase: 0.0, bobAmp: 0.14, bobSpeed: 1.8)
+        ))
+        let ringMeshB = VoxelMesher.mesh(makeRuneRingGrid(phaseDeg: 22.5), originOffset: SIMD3(-18.5, -18.5, -1.5), voxelScale: 1.0)
+        dynamic.append(VoxelPartMesh(
+            name: "bossShieldRingB",
+            mesh: ringMeshB,
+            basePosition: SIMD3(bossPos.x, bossPos.y, 3.25),
+            scale: 0.265,
+            emissiveBoost: 0.35,
+            animation: .orbitRing(tiltX: -0.36, tiltY: 0.24, speed: -0.68, phase: 1.5, bobAmp: 0.14, bobSpeed: 1.8)
         ))
 
         let pedestalCenter = SIMD3<Float>(0.0, (12.0 + offset.y) * scale, 0.02)

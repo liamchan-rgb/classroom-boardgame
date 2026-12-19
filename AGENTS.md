@@ -1,3 +1,10 @@
+## 自走棋测试版接入 3D 体素入口与 Boss 双层微体素球形护盾精修（2026-12-19，基于 `2a0fa09`，未改版本号、未存档）
+
+响应用户反馈（「做到 autochess test 里面」「这个护盾够通透但形状不够圆，这个还能弄的更精致一点吗」）：
+- **Boss 与双层球形微体素能量护盾精修**（`VoxelProceduralAssets.swift`、`VoxelShaders.metal`、`VoxelLabRenderer.swift`）：Boss 升级为 2× 精雕 `22×18×24`（黑曜紫分层胸甲、青色发光胸口菱形符文、红宝石腰扣与皇冠、弯曲金角、高光洋红双眼、多层护肩与重甲护腕）；粗颗粒 `11×11×10` 护盾替换为 `33×33×33` 微体素球壳（半透明通道改 `.back` 剔除防止内壁叠加）+ 两组反向倾斜旋转的 `37×37×3` 发光符文星环（青色符文段 + 金白节点），并将中央 divider 火盆南移至 `y=11` 让位视角；着色器叠加径向球面法线混合的 Fresnel 边缘发光与极清透中心（`alpha` 中心约 `0.07`、外缘约 `0.68`），轮廓圆润通透且 Boss 细节清晰锐利。
+- **直接接入自走棋测试版工具栏**（`AutoChessStageView.swift`、`VoxelLabView.swift`、`MeadowTeacherCoordinator.swift`）：`VoxelLabView` 与 `openVoxelLab(initialPreset:)` 支持按场景预设直达；在 `AutoChessTeacherBattleBar` 新增青色 `cube.transparent.fill` 快捷按钮（战斗中直开 `3D 演武场`，探索时按主题直开 `林地秘境` / `天空浮岛`）。
+- **验证与测试副本**：`validate_xcode_project.py` 通过、`MAC_OPEN=0 scripts/local-build.sh mac`（83s）+ `codesign --verify --deep --strict` 通过；隔离 `HOME=/tmp/voxel-demo-audit-home` 复跑 `-voxelVisualReview`（新增 `05_boss_shield_closeup.png` 特写），目视确认球形护盾圆润通透、星环与 Boss 细节锐利且 `01_meadow_diorama.png` 水体渲染正常；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上点击自走棋工具栏按钮交互体验 3D 体素窗口与手势缩放，也尚未把 3D 护盾/Boss 直接替换进 `AutoChessStageView` 实时战斗层。
+
 ## 纯 Metal 3D 体素实验室与 .vox 导入/导出 Demo（2026-12-19，基于 `897dbe6`，未改版本号、未存档）
 
 响应用户决策（经典模式与自走棋一起逐步转 3D 体素、保留移轴镜头感与光影氛围、采用纯 Metal、纯代码为主并提供可导入 `.vox` demo），完成第 1 步纯 Metal 3D 体素底座与可交互实验室 `VoxelLab`（零改动 `GameCore` 与旧档）：
