@@ -199,24 +199,167 @@ public final class ClassroomDictionary {
         }
         // Longer dictionary gapped phrases (>6 words, if ever present).
         if let hit = findHit(dictPhrases.filter { $0.tokens.count > maxSpan }.map(\.phrase)) { return hit }
-        return findHit(forms[index])
+        // Single-word matches stay exact (case-insensitive) so inflected forms like "went" are never turned into "go".
+        return findHit([tokens[index].lowercased()])
     }
 
-    /// Finds an existing flashcard matching an explicitly highlighted text selection.
+    /// Finds an existing flashcard matching an explicitly highlighted text selection (no single-word lemmatization).
     public static func matchingFlashcard(selection: String, cards: [(index: Int, english: String)], dictionary: ClassroomDictionary?) -> Int? {
         let cleaned = normalizedTerm(selection)
         guard !cleaned.isEmpty, !cards.isEmpty else { return nil }
         let prepared = cards.map { (index: $0.index, exact: $0.english.lowercased(), key: matchableKey($0.english)) }
-        var candidates = [cleaned]
-        if !cleaned.contains(" "), let base = dictionary?.base(of: cleaned) { candidates.append(base) }
-        for c in candidates {
-            let low = c.lowercased()
-            if let hit = prepared.first(where: { $0.exact == low }) { return hit.index }
-        }
-        for c in candidates {
-            let k = matchableKey(c)
-            if !k.isEmpty, let hit = prepared.first(where: { $0.key == k }) { return hit.index }
-        }
+        let low = cleaned.lowercased()
+        if let hit = prepared.first(where: { $0.exact == low }) { return hit.index }
+        let k = matchableKey(cleaned)
+        if !k.isEmpty, let hit = prepared.first(where: { $0.key == k }) { return hit.index }
         return nil
+    }
+
+    private struct WordToken {
+        var word: String
+        var range: Range<String.Index>
+    }
+
+    private static func isASCIILetter(_ c: Character) -> Bool {
+        guard c.isASCII, let s = c.unicodeScalars.first else { return false }
+        return (65...90).contains(s.value) || (97...122).contains(s.value)
+    }
+
+    private static func isApostrophe(_ c: Character) -> Bool {
+        c == "'" || c == "\u{2019}"
+    }
+
+    private static func wordTokens(in text: String) -> [WordToken] {
+        var tokens: [WordToken] = []
+        var i = text.startIndex
+        while i < text.endIndex {
+            guard isASCIILetter(text[i]) else { i = text.index(after: i); continue }
+            let start = i
+            while i < text.endIndex {
+                if isASCIILetter(text[i]) {
+                    i = text.index(after: i)
+                } else if isApostrophe(text[i]) {
+                    let next = text.index(after: i)
+                    if next < text.endIndex, isASCIILetter(text[next]) {
+                        i = text.index(after: next)
+                    } else {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+            tokens.append(WordToken(word: String(text[start..<i]), range: start..<i))
+        }
+        return tokens
+    }
+
+    /// Finds non-overlapping character ranges in `text` whose word or phrase matches a flashcard in `cards`.
+    /// Single-word matches are strictly exact (case-insensitive, no lemmatization: "went" does not match "go");
+    /// multi-word compounds/phrases match longest-first within the same clause (hyphen/space equivalent, plus
+    /// dictionary phrases and inflected compounds such as "ice creams" → "ice cream" or "pick it up" → "pick up").
+    public static func flashcardRanges(
+        in text: String,
+        cards: [String],
+        dictionary: ClassroomDictionary?
+    ) -> [Range<String.Index>] {
+        guard !text.isEmpty, !cards.isEmpty else { return [] }
+        let tokens = wordTokens(in: text)
+        guard !tokens.isEmpty else { return [] }
+
+        var singleKeys = Set<String>()
+        var multiKeysByLength: [Int: Set<String>] = [:]
+        var maxMultiLength = 0
+        for raw in cards {
+            let key = matchableKey(raw)
+            guard !key.isEmpty else { continue }
+            let count = key.split(separator: " ").count
+            if count == 1 {
+                singleKeys.insert(key)
+            } else {
+                multiKeysByLength[count, default: []].insert(key)
+                if count > maxMultiLength { maxMultiLength = count }
+            }
+        }
+
+        var claimed = Array(repeating: false, count: tokens.count)
+        var ranges: [Range<String.Index>] = []
+
+        func crossesBoundary(_ from: Int, _ to: Int) -> Bool {
+            let between = text[tokens[from].range.upperBound..<tokens[to].range.lowerBound]
+            return between.contains { ch in
+                ch == "\n" || ch == "\r" || ch == "." || ch == "!" || ch == "?" || ch == ";"
+                    || ch == "," || ch == ":" || ch == "。" || ch == "！" || ch == "？"
+                    || ch == "；" || ch == "，" || ch == "："
+            }
+        }
+
+        if maxMultiLength >= 2 {
+            let tokenStrings = tokens.map(\.word)
+            let forms: [[String]] = tokenStrings.map { tok in
+                let l = tok.lowercased()
+                if let b = dictionary?.base(of: l), b != l { return [l, b] }
+                return [l]
+            }
+            let maxSpan = min(maxMultiLength, min(8, tokens.count))
+            if maxSpan >= 2 {
+                for len in stride(from: maxSpan, through: 2, by: -1) {
+                    guard let keys = multiKeysByLength[len], !keys.isEmpty else { continue }
+                    for start in 0...(tokens.count - len) {
+                        let end = start + len - 1
+                        if (start...end).contains(where: { claimed[$0] }) { continue }
+                        if (start..<end).contains(where: { crossesBoundary($0, $0 + 1) }) { continue }
+                        let slice = forms[start..<(start + len)]
+                        var candidates: [String] = []
+                        if len <= 4 {
+                            var built = [""]
+                            for opts in slice {
+                                built = built.flatMap { prefix in opts.map { prefix.isEmpty ? $0 : "\(prefix) \($0)" } }
+                            }
+                            candidates = built
+                        } else {
+                            candidates.append(slice.map { $0[0] }.joined(separator: " "))
+                            if let lastBase = slice.last?.last {
+                                candidates.append((slice.dropLast().map { $0[0] } + [lastBase]).joined(separator: " "))
+                            }
+                            candidates.append(slice.map { $0.last ?? $0[0] }.joined(separator: " "))
+                        }
+                        if candidates.contains(where: { keys.contains(matchableKey($0)) }) {
+                            for idx in start...end { claimed[idx] = true }
+                            ranges.append(tokens[start].range.lowerBound..<tokens[end].range.upperBound)
+                        }
+                    }
+                }
+            }
+            if let dictionary {
+                let allMultiKeys = multiKeysByLength.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+                for start in 0..<tokens.count where !claimed[start] {
+                    for m in dictionary.phrases(in: tokenStrings, at: start) where m.tokens.first == start && m.tokens.count >= 2 {
+                        guard allMultiKeys.contains(matchableKey(m.phrase)) else { continue }
+                        guard !m.tokens.contains(where: { claimed[$0] }) else { continue }
+                        guard !(0..<(m.tokens.count - 1)).contains(where: { crossesBoundary(m.tokens[$0], m.tokens[$0 + 1]) }) else { continue }
+                        let contiguous = (0..<(m.tokens.count - 1)).allSatisfy { m.tokens[$0 + 1] == m.tokens[$0] + 1 }
+                        for idx in m.tokens { claimed[idx] = true }
+                        if contiguous, let first = m.tokens.first, let last = m.tokens.last {
+                            ranges.append(tokens[first].range.lowerBound..<tokens[last].range.upperBound)
+                        } else {
+                            for idx in m.tokens { ranges.append(tokens[idx].range) }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        if !singleKeys.isEmpty {
+            for (idx, tok) in tokens.enumerated() where !claimed[idx] {
+                if singleKeys.contains(tok.word.lowercased()) {
+                    claimed[idx] = true
+                    ranges.append(tok.range)
+                }
+            }
+        }
+
+        return ranges.sorted { $0.lowerBound < $1.lowerBound }
     }
 }

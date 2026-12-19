@@ -1,3 +1,10 @@
+## 绘本选词保留原形（不自动改原型）与题库已存在单词醒目标注（2026-12-19，基于 `1c4a1ca` 与 `cc0a5f8` 双版本，未改版本号、未存档）
+
+响应用户反馈（「给我两个版本的app选词功能做一个修正：点词选择的时候涉及到单词的变位直接照原样贴上去，不要自动改成原型进行考察」「同时题库里面存在的题在绘本注释里面以醒目的方式进行标注」），同步修补主线版（含自走棋 `claude/meadowjourney-visual-refactor-kh0zpr`）与出自走棋前版（`pre-autochess`，基于 `cc0a5f8`）：
+- **点词与框选保留单词原形、不再自动转原型**（`ClassroomDictionary.swift`、`ClassroomNotesWords.swift`）：`WordCardModel.init(pick:dictionary:)` 与 `WordCardModel.init(selection:dictionary:)` 均改为将原词/选中文本置于首位（`base` 与 `entry?.word` 退为次选回退，且句首大写保护 `"I"` 与全大写缩写）；中文释义仍通过 `entry(_:)` 查词典（如 `went` 照原样考 `"went"`，释义自动取 `"去"`）。`matchingFlashcard(tokens:at:cards:dictionary:)` 的单词匹配分支与 `matchingFlashcard(selection:cards:dictionary:)` 移除单字 `base(of:)` 折叠，使题库仅含 `"go"` 时双击/框选 `"went"` 不会误换出 `"go"`；保留 `ice creams` → `ice cream`、`Pick it up` → `pick up` 等复合/短语匹配。同时修正主线版 `autoChess.active` 且无经典行程时 `existingNoteCard` / `existingSelectionCard` / `addNoteCard` 依赖 `campaign` 的问题。
+- **绘本注释醒目标注题库已存在词条**（`ClassroomDictionary.swift`、`ClassroomNotesWords.swift`、`Views.swift`）：在 `ClassroomDictionary` 新增纯 `Foundation` 的 `flashcardRanges(in:cards:dictionary:)`（单词严格精确匹配且不跨句/跨行/跨逗号，复合词/短语最长优先、可分短语仅高亮动词与介词）；在 `NotesTextView` 底层新增不触碰 `textStorage`、`typingAttributes`、撤销栈与 `NotesMarkup` 序列化的 `NotesBankHighlightView`，以暖金琥珀色圆角底纹 + 橙金描边（`rgba(255,209,41,0.48)` / `rgba(224,122,5,0.90)`）醒目标注当前活跃题库中的闪卡词条，并在 `备注` 标题栏同步展示 `题库 N` 徽标；`NotesDictionary` 升级为 `ObservableObject` 并在词典加载、题库/课程变化、输入编辑及 `UITextView` 重排时自动刷新高亮。
+- **验证与未实测边界**：新增 `DictionaryTests.testSingleWordMatchingDoesNotLemmatizeInflections` 与 `testFlashcardRangesHighlightsExactWordsCompoundsAndSeparablePhrases`；主线版 `scripts/local-build.sh test` 全绿（`ProbeCore` 11/11、`MeadowWorldSupportTests` 324/324 含 `DictionaryTests` 7/7、`MeadowBattleSupportTests` 110/110、`ClassroomGameCoreTests` 73/73），`MAC_OPEN=0 scripts/local-build.sh mac` 编译通过（产出 `artifacts/ClassroomProbe.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上目视点击验证高亮底纹与粗体/下划线/选中蓝框叠加效果，且 `陈陈陈的iPad` 当前未插线（仅 `iPad 🐑` 局域网在线），未自动覆盖安装到真机。
+
 ## 课堂自走棋全界面精简与图标化（去说明文字，2026-12-18，基于 `411756d`，未改版本号、未存档）
 
 响应用户反馈（「精简文字描述，尽量用 icon 表示，不然界面太杂乱了不够简洁，后台的也是，去掉说明性文字」），纯视图层精简，零改动 `GameCore` 与 `MeadowCampaignSave`：

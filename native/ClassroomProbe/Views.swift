@@ -33,9 +33,12 @@ struct TeacherConsole:View {
 private struct TeacherBookConsole:View {
     @ObservedObject var session:TeacherSession
     @ObservedObject var game:MeadowTeacherCoordinator
+    @ObservedObject private var quizLibrary=QuizLibrary.shared
+    @ObservedObject private var notesDictionary=NotesDictionary.shared
     var showGame:()->Void={}
     @State private var importingBackup=false
     @State private var notesSelection:NotesSelectionTarget?
+    @State private var bankHighlightCount=0
     @State private var report=false
     @State private var exportingURL:URL?
     @State private var decks=false
@@ -153,6 +156,19 @@ private struct TeacherBookConsole:View {
                     HStack{
                         Label("备注",systemImage:"note.text").font(.headline)
                         Spacer()
+                        if bankHighlightCount > 0 {
+                            HStack(spacing:4){
+                                RoundedRectangle(cornerRadius:3,style:.continuous)
+                                    .fill(Color(red:1.0,green:0.82,blue:0.16).opacity(0.62))
+                                    .overlay(RoundedRectangle(cornerRadius:3,style:.continuous).stroke(Color(red:0.88,green:0.48,blue:0.02).opacity(0.9),lineWidth:1))
+                                    .frame(width:10,height:10)
+                                Text("题库 \(bankHighlightCount)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Color(red:0.62,green:0.34,blue:0.02))
+                            }
+                            .padding(.horizontal,7).padding(.vertical,2)
+                            .background(Capsule().fill(Color(red:1.0,green:0.89,blue:0.45).opacity(0.38)))
+                        }
                     }
                     ZStack(alignment:.topLeading) {
                         if session.currentNote.isEmpty {
@@ -165,11 +181,14 @@ private struct TeacherBookConsole:View {
                         NotesWordText(
                             raw:session.currentNote,
                             editable:session.state.pageCount > 0,
+                            bankTerms:game.notesFlashcardTerms,
+                            dictionaryLoaded:notesDictionary.dictionary != nil,
                             onEdit:{session.editNote($0)},
                             onFocus:{session.notesFocus($0)},
                             onPick:{pick,rect,view in game.openWordCard(pick,rect:rect,in:view)},
                             onPickSelection:{selection,rect,view in game.openSelectionCard(selection,rect:rect,in:view)},
-                            onSelectionChange:{notesSelection=$0}
+                            onSelectionChange:{notesSelection=$0},
+                            onHighlightCount:{bankHighlightCount=$0}
                         )
                         .onAppear{NotesDictionary.shared.prewarm()}
                     }
