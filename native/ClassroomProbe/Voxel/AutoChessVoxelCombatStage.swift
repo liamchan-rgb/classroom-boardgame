@@ -50,8 +50,104 @@ struct VoxelCombatCrateActor: Equatable {
     let scale: Float
 }
 
+// MARK: - 7 World-Matched Combat Environments (Zero Repetitive Arenas!)
+
+enum VoxelCombatEnvironment: String, Equatable {
+    case meadowRiverside       // Winding crystal brook + arched wood bridge + hero camp
+    case meadowAutumnOutpost   // Golden autumn grove + watchtower + dusk amber glow
+    case meadowBlossomShrine   // Sakura blossom garden + blue-domed shrine + waystone + extra butterflies
+    case meadowHighlandTower   // Elevated highland cliffs + twin watchtowers + pines & cool air
+    case meadowObsidianSanctum // Final Boss / Sanctum obsidian colosseum + magma cracks + dark temple
+    case skyCelestialDais      // Floating white-marble arena + satellite islets + sky bridges
+    case skyBastionSanctum     // Sky elite/final bastion + soaring sky citadel + waterfalls
+
+    var isSky: Bool {
+        self == .skyCelestialDais || self == .skyBastionSanctum
+    }
+
+    var isFinalStyle: Bool {
+        self == .meadowObsidianSanctum
+    }
+
+    var hasBrook: Bool {
+        self == .meadowRiverside
+    }
+}
+
+// MARK: - Pure-Metal 3D Combat FX, Gadgets, Craters, Flung Mobs & Prep Actors
+
+struct VoxelCombatFlyingMobActor: Equatable {
+    let id: String
+    let species: String
+    let from: CGPoint
+    let to: CGPoint
+    let progress: Float
+    let arcWorldZ: Float
+    let spinAngle: Float
+    let scale: Float
+}
+
+struct VoxelCombatFlyingGadgetActor: Equatable {
+    let id: String
+    let kind: String // "bomb" | "frost" | "potion" | "drum" | "candy"
+    let from: CGPoint
+    let to: CGPoint
+    let progress: Float
+    let arcWorldZ: Float
+    let spinAngle: Float
+    let scale: Float
+}
+
+struct VoxelCombatCraterActor: Equatable {
+    let id: String
+    let screenPos: CGPoint
+    let scale: Float
+    let alpha: Float
+    let tint: SIMD3<Float>
+}
+
+struct VoxelCombatCrateBurstActor: Equatable {
+    let screenPos: CGPoint
+    let age: Float
+    let scale: Float
+}
+
+struct VoxelCombatPrepActor: Equatable {
+    let id: String
+    let species: String
+    let screenPos: CGPoint
+    let worldZ: Float
+    let scale: Float
+    let isMergeFlash: Bool
+    let mergeProgress: Float
+}
+
+struct VoxelCombatProjectileActor: Equatable {
+    let id: String
+    let from: CGPoint
+    let to: CGPoint
+    let progress: Float
+    let arcWorldZ: Float
+    let tint: SIMD3<Float>
+    let isOrb: Bool
+    let scale: Float
+}
+
+struct VoxelCombatFXActor: Equatable {
+    enum Style: Equatable { case shockRing, pillar, burstSparks, barrierRing }
+    let id: String
+    let style: Style
+    let screenPos: CGPoint
+    let worldZ: Float
+    let progress: Float
+    let tint: SIMD3<Float>
+    let scale: Float
+}
+
 struct VoxelCombatSceneSnapshot: Equatable {
     let theme: MeadowMapTheme
+    let environment: VoxelCombatEnvironment
+    let variantSeed: Int
     let stage: Int
     let kind: AutoChessBattleKind
     let laneCount: Int
@@ -60,9 +156,16 @@ struct VoxelCombatSceneSnapshot: Equatable {
     let monsters: [VoxelCombatMonsterActor]
     let crate: VoxelCombatCrateActor?
     let showdownChestPos: CGPoint?
+    var flyingMobs: [VoxelCombatFlyingMobActor] = []
+    var flyingGadgets: [VoxelCombatFlyingGadgetActor] = []
+    var craters: [VoxelCombatCraterActor] = []
+    var crateBurst: VoxelCombatCrateBurstActor? = nil
+    var prepActors: [VoxelCombatPrepActor] = []
+    var projectiles: [VoxelCombatProjectileActor] = []
+    var effects: [VoxelCombatFXActor] = []
 
     var arenaSignature: String {
-        "\(theme.rawValue):\(stage % 4):\(kind.rawValue):L\(laneCount):T\(teamIndices.map(String.init).joined(separator: ","))"
+        "\(environment.rawValue):v\(variantSeed % 3):\(stage % 4):\(kind.rawValue):L\(laneCount):T\(teamIndices.map(String.init).joined(separator: ","))"
     }
 }
 
@@ -210,7 +313,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
     private var ambientCreatures: [VoxelCombatCreature] = []
     private var builtArenaSig = ""
     private var snapshot = VoxelCombatSceneSnapshot(
-        theme: .meadow, stage: 1, kind: .standardWave, laneCount: 1, teamIndices: [0],
+        theme: .meadow, environment: .meadowRiverside, variantSeed: 0,
+        stage: 1, kind: .standardWave, laneCount: 1, teamIndices: [0],
         heroes: [], monsters: [], crate: nil, showdownChestPos: nil
     )
 
@@ -323,6 +427,26 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         meshLibrary["woodBridge"] = makeGPU(VoxelSculptedLibrary.buildWoodArchBridge())
         meshLibrary["skyBridge"] = makeGPU(VoxelSculptedLibrary.buildSkyMarbleBridge())
         meshLibrary["campTent"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "CampTent", role: .camp, theme: .meadow))
+        meshLibrary["watchtower"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "NodeCombatTower", role: .elite, theme: .meadow))
+        meshLibrary["shrine"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "Shrine", role: .wonder, theme: .meadow))
+        meshLibrary["waystone"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "Waystone", role: .wonder, theme: .meadow))
+        meshLibrary["bossSanctum"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "NodeBossSanctum", role: .finalBoss, theme: .meadow))
+        meshLibrary["skyBastion"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "SkyCombatBastion", role: .elite, theme: .skyIsland))
+        meshLibrary["skyBossSanctum"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "SkyBossSanctum", role: .finalBoss, theme: .skyIsland))
+        // Pure-Metal 3D combat gadgets, craters, open chest & FX primitives
+        meshLibrary["gadgetBomb"] = makeGPU(VoxelSculptedLibrary.buildCombatGadgetBomb())
+        meshLibrary["gadgetFrost"] = makeGPU(VoxelSculptedLibrary.buildCombatGadgetFrostCrystal())
+        meshLibrary["gadgetPotion"] = makeGPU(VoxelSculptedLibrary.buildCombatGadgetGiantPotion())
+        meshLibrary["gadgetDrum"] = makeGPU(VoxelSculptedLibrary.buildCombatGadgetTailwindDrum())
+        meshLibrary["gadgetCandy"] = makeGPU(VoxelSculptedLibrary.buildCombatGadgetCandy())
+        meshLibrary["impactCrater"] = makeGPU(VoxelSculptedLibrary.buildCombatImpactCrater())
+        meshLibrary["crateOpen"] = makeGPU(VoxelSculptedLibrary.buildCombatCrateOpen())
+        meshLibrary["fxBolt"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXBolt())
+        meshLibrary["fxOrb"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXOrb())
+        meshLibrary["fxSpark"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXSparkCube())
+        meshLibrary["fxShockRing"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXShockRing())
+        meshLibrary["fxPillar"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXPillar())
+        meshLibrary["fxBarrierRing"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXBarrierRing())
         meshLibrary["islandBase"] = makeGPU(VoxelSculptedLibrary.buildFloatingIslandBase())
         meshLibrary["skyWaterfall"] = makeGPU(VoxelSculptedLibrary.buildSkyWaterfallRibbon())
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
@@ -426,12 +550,25 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
     }
 
     private func rebuildArena(for snap: VoxelCombatSceneSnapshot) {
-        let isSky = snap.theme == .skyIsland
-        let isFinal = snap.kind == .finalBoss
-        let phase = Float(snap.stage * 3 + (isSky ? 7 : 1)) * 0.71
+        let env = snap.environment
+        let isSky = env.isSky
+        let isFinal = env.isFinalStyle
+        let hasBrook = env.hasBrook
+        let phase = Float(snap.stage * 3 + snap.variantSeed * 5 + (isSky ? 7 : 1)) * 0.71
         let minX: Float = -52, maxX: Float = 52
         let minY: Float = -24, maxY: Float = 42
         let spanX = maxX - minX, spanY = maxY - minY
+
+        // Biome ground biases passed via tu.bossPoints[0] (combat arena mode only!)
+        let biomeBias: SIMD4<Float> = {
+            switch env {
+            case .meadowAutumnOutpost: return SIMD4(0.88, 0.04, 0.0, 1.0)
+            case .meadowBlossomShrine: return SIMD4(0.02, 0.85, 0.0, 0.0)
+            case .meadowHighlandTower: return SIMD4(0.06, 0.0, 0.86, 2.0)
+            case .meadowObsidianSanctum: return SIMD4(0.18, 0.0, 0.35, 2.0)
+            default: return SIMD4(0.12, 0.14, 0.0, 0.0)
+            }
+        }()
 
         func brookCenterY(_ wx: Float) -> Float {
             16.2 + sin(wx * 0.085 + phase * 0.35) * 1.65
@@ -447,7 +584,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             return max(main, max(leftIso, max(rightIso, northIso)))
         }
 
-        // 1. 512×384 terrainMask (R=arena apron path, G=colosseum stone terrace, B=meadow brook depth, A=island alpha)
+        // 1. 512×384 terrainMask (R=arena apron path, G=colosseum stone terrace, B=meadow brook/pond depth, A=island alpha)
         let maskW = 512, maskH = 384
         var maskBytes = [UInt8](repeating: 0, count: maskW * maskH * 4)
         for my in 0..<maskH {
@@ -462,10 +599,14 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 let campApron = Self.smoothstep(7.5, 4.2, hypot(wx + 24.5, wy - 9.5))
                 let roadCov = max(northPath * 0.88, campApron * 0.82)
                 var wDepth: Float = 0
-                if !isSky && !isFinal {
+                if hasBrook {
                     let bDist = abs(wy - brookCenterY(wx))
                     let hw = brookHalfWidth(wx)
                     wDepth = Self.smoothstep(hw + 1.15, hw * 0.25, bDist)
+                } else if env == .meadowBlossomShrine {
+                    // Serene lotus pond behind right wing of the blossom shrine
+                    let dPond = hypot((wx - 17.5) / 11.5, (wy - 17.5) / 4.4)
+                    wDepth = Self.smoothstep(1.08, 0.42, dPond)
                 }
                 let iAlpha: Float = isSky ? skyIslandAlpha(wx, wy) : 1.0
                 let idx = (my * maskW + mx) * 4
@@ -483,7 +624,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             maskTex?.replace(region: MTLRegionMake2D(0, 0, maskW, maskH), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: maskW * 4)
         }
 
-        // 2. Smooth arena ground mesh (flat combat plane z=0, carved brook bed behind Meadow arena, scenic hillside)
+        // 2. Smooth arena ground mesh (tailored elevation profile per real world environment!)
         let gx = 72, gy = 54
         var verts: [VoxelCombatTerrainVertex] = []
         verts.reserveCapacity(gx * gy * 6)
@@ -493,14 +634,17 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 let isSide = Self.smoothstep(22.5, 25.5, abs(wx)) * Self.smoothstep(5.5, 8.5, wy)
                 return isNorth * 1.45 + isSide * 0.95
             }
-            let back = Self.smoothstep(19.0, 38.0, wy) * (isFinal ? 4.5 : 3.8)
-            let side = Self.smoothstep(30.0, 46.0, abs(wx)) * 1.8
+            let backRise: Float = env == .meadowHighlandTower ? 6.2 : (isFinal ? 4.8 : 3.8)
+            let back = Self.smoothstep(env == .meadowHighlandTower ? 15.5 : 19.0, 38.0, wy) * backRise
+            let side = Self.smoothstep(30.0, 46.0, abs(wx)) * (env == .meadowHighlandTower ? 3.0 : 1.8)
             var h = back + side
-            if !isFinal {
+            if hasBrook {
                 let bDist = abs(wy - brookCenterY(wx))
                 let hw = brookHalfWidth(wx)
-                let carve = Self.smoothstep(hw + 1.0, hw * 0.35, bDist) * 0.78
-                h -= carve
+                h -= Self.smoothstep(hw + 1.0, hw * 0.35, bDist) * 0.78
+            } else if env == .meadowBlossomShrine {
+                let dPond = hypot((wx - 17.5) / 11.5, (wy - 17.5) / 4.4)
+                h -= Self.smoothstep(1.06, 0.45, dPond) * 0.72
             }
             return h
         }
@@ -592,12 +736,19 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, py, 0)) * Self.rotationZ(yaw) * Self.scale3(0.46, 0.38, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
             }
 
-            // Satellite islet trees, crystal spires & fluttering banners
-            let isletTrees: [(Float, Float, Float, String, Float)] = [
-                (-33.5, 13.0, 0.95, "tree:skyGold", 0.38), (-28.5, 13.2, 0.95, "tree:skySakura", 0.34),
-                (28.5, 13.2, 0.95, "tree:skySakura", 0.35), (33.5, 12.8, 0.95, "tree:skyGold", 0.38),
-                (-5.5, 24.0, 1.45, "tree:skySakura", 0.38), (5.5, 24.0, 1.45, "tree:skyGold", 0.40)
-            ]
+            // Satellite islet trees, crystal spires & optional Sky Bastion/Sanctum citadel landmark!
+            if env == .skyBastionSanctum {
+                let citadelKey = isFinal || snap.kind == .finalBoss ? "skyBossSanctum" : "skyBastion"
+                props.append(VoxelCombatProp(meshKey: citadelKey, model: Self.translation(SIMD3(0.0, 21.2, 1.45)) * Self.scale(0.36), isCloud: false, cloudPhase: 0, emissiveBoost: 0.45, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "skyBastion", model: Self.translation(SIMD3(-30.5, 12.2, 0.95)) * Self.rotationZ(0.28) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0.35, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "skyBastion", model: Self.translation(SIMD3(30.5, 12.2, 0.95)) * Self.rotationZ(-0.28) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0.35, castsShadow: true))
+            }
+            let isletTrees: [(Float, Float, Float, String, Float)] = env == .skyBastionSanctum
+                ? [(-34.5, 13.0, 0.95, "tree:skyGold", 0.36), (34.5, 13.0, 0.95, "tree:skySakura", 0.36),
+                   (-8.5, 24.5, 1.45, "tree:skySakura", 0.36), (8.5, 24.5, 1.45, "tree:skyGold", 0.38)]
+                : [(-33.5, 13.0, 0.95, "tree:skyGold", 0.38), (-28.5, 13.2, 0.95, "tree:skySakura", 0.34),
+                   (28.5, 13.2, 0.95, "tree:skySakura", 0.35), (33.5, 12.8, 0.95, "tree:skyGold", 0.38),
+                   (-5.5, 24.0, 1.45, "tree:skySakura", 0.38), (5.5, 24.0, 1.45, "tree:skyGold", 0.40)]
             for (i, t) in isletTrees.enumerated() {
                 props.append(VoxelCombatProp(meshKey: t.3, model: Self.translation(SIMD3(t.0, t.1, t.2)) * Self.rotationZ(Float(i) * 1.3) * Self.scale(t.4), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
@@ -639,11 +790,11 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 props.append(VoxelCombatProp(meshKey: "weaponRack", model: Self.translation(SIMD3(-25.8, 5.6, 0)) * Self.rotationZ(0.62) * Self.scale(0.25), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
 
-            // 4. Winding crystal brook & arched wooden bridge behind Meadow arena!
-            if !isFinal {
+            // 4. Environment-specific signature centerpiece landmarks & water features!
+            switch env {
+            case .meadowRiverside:
                 let bridgeY = brookCenterY(0)
                 props.append(VoxelCombatProp(meshKey: "woodBridge", model: Self.translation(SIMD3(0, bridgeY, -0.05)) * Self.rotationZ(Float.pi * 0.5) * Self.scale3(0.46, 0.52, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
-                // Reeds, lotus pads & river boulders along the brook
                 for rx: Float in [-22, -16, -9, 9, 17, 24] {
                     let by = brookCenterY(rx)
                     let hw = brookHalfWidth(rx)
@@ -653,7 +804,6 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                         props.append(VoxelCombatProp(meshKey: "flora:riverBoulders", model: Self.translation(SIMD3(rx - 1.5, by + hw * 0.8, -0.04)) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
                     }
                 }
-                // 2 paddling ducks enjoying the crystal brook!
                 for di in 0..<2 {
                     let dx: Float = di == 0 ? -13.5 : 13.5
                     creatures.append(VoxelCombatCreature(
@@ -664,26 +814,64 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                         scale: 0.25, emissive: 0
                     ))
                 }
+            case .meadowAutumnOutpost:
+                // Grand terracotta watchtower overlooking the autumn outpost clearing!
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(0, 16.4, tz(0, 16.4))) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "weaponRack", model: Self.translation(SIMD3(23.5, 6.2, 0)) * Self.rotationZ(-0.55) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            case .meadowBlossomShrine:
+                // Peaceful blue-domed shrine gazebo + glowing cyan waystone + right-wing lotus pond!
+                props.append(VoxelCombatProp(meshKey: "shrine", model: Self.translation(SIMD3(-2.5, 17.2, tz(-2.5, 17.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.45, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "waystone", model: Self.translation(SIMD3(5.8, 16.0, tz(5.8, 16.0))) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.65, castsShadow: true))
+                for (px, py) in [(13.5, 17.0), (18.0, 18.2), (22.0, 16.8)] as [(Float, Float)] {
+                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(px, py, -0.02)) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                }
+                props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(10.8, 16.2, -0.04)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                creatures.append(VoxelCombatCreature(motion: .swim, meshKey: "duck", anchor: SIMD3(17.5, 17.6, -0.04), radiusX: 2.8, radiusY: 1.0, bobAmp: 0.04, speed: 0.50, phase: 0.6, scale: 0.25, emissive: 0))
+            case .meadowHighlandTower:
+                // Twin fortress watchtowers perched on rugged highland terraces!
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(-10.5, 18.2, tz(-10.5, 18.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.30, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(10.5, 18.2, tz(10.5, 18.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.30, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(0.0, 25.0, tz(0, 25.0) - 0.6)) * Self.scale3(0.82, 0.55, 0.68), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            case .meadowObsidianSanctum:
+                // Dramatic Obsidian Temple towering directly behind the Final Boss altar!
+                props.append(VoxelCombatProp(meshKey: "bossSanctum", model: Self.translation(SIMD3(0.0, 20.8, tz(0, 20.8) - 0.3)) * Self.scale(0.46), isCloud: false, cloudPhase: 0, emissiveBoost: 0.65, castsShadow: true))
+            default:
+                break
             }
 
-            // 5. Layered cliff bluffs & organic multi-depth forest groves (zero straight-line ruler rows!)
+            // 5. Layered cliff bluffs & biome-matched multi-depth forest groves!
+            let bluffScaleZ: Float = env == .meadowHighlandTower ? 0.78 : 0.58
             let bluffs: [(Float, Float, Float, Float)] = [
                 (-33.0, 22.5, 0.72, 0.58), (-18.0, 26.5, 0.68, 0.56), (17.5, 27.0, 0.74, 0.60), (34.0, 22.0, 0.76, 0.62)
             ]
             for (i, bf) in bluffs.enumerated() {
-                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(bf.0, bf.1, tz(bf.0, bf.1) - 0.8)) * Self.rotationZ(Float(i) * 1.15) * Self.scale3(bf.2, bf.3, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(bf.0, bf.1, tz(bf.0, bf.1) - 0.8)) * Self.rotationZ(Float(i) * 1.15) * Self.scale3(bf.2, bf.3, bluffScaleZ), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
-            let groves: [(Float, Float, String, Float)] = [
-                (-36.5, 16.5, "tree:ancientOak", 0.45), (-32.5, 19.5, "tree:alpinePine", 0.44), (-28.5, 22.0, "tree:autumnMaple", 0.36),
-                (-22.5, 21.5, "tree:birch", 0.37), (-13.5, 22.5, "tree:ancientOak", 0.43), (-7.5, 24.5, "tree:blossom", 0.36),
-                (7.8, 24.0, "tree:cypress", 0.44), (13.8, 22.2, "tree:autumnMaple", 0.38), (22.0, 22.0, "tree:ancientOak", 0.45),
-                (28.5, 20.5, "tree:blossom", 0.36), (33.5, 18.0, "tree:alpinePine", 0.43), (37.0, 14.5, "tree:oak", 0.38),
-                (-34.0, 4.5, "tree:oak", 0.40), (-33.0, -3.5, "tree:autumnMaple", 0.36),
-                (33.5, 4.8, "tree:birch", 0.38), (32.5, -3.2, "tree:oak", 0.38)
+            let biomePalette: [String] = {
+                switch env {
+                case .meadowAutumnOutpost:
+                    return ["tree:autumnMaple", "tree:autumnOak", "tree:birch", "tree:autumnMaple", "tree:ancientOak"]
+                case .meadowBlossomShrine:
+                    return ["tree:blossom", "tree:willow", "tree:blossom", "tree:birch", "tree:skySakura"]
+                case .meadowHighlandTower:
+                    return ["tree:alpinePine", "tree:cypress", "tree:alpinePine", "tree:ancientOak"]
+                case .meadowObsidianSanctum:
+                    return ["tree:cypress", "tree:autumnOak", "tree:cypress", "tree:alpinePine"]
+                default:
+                    return ["tree:ancientOak", "tree:alpinePine", "tree:autumnMaple", "tree:birch", "tree:blossom", "tree:oak", "tree:cypress"]
+                }
+            }()
+            let groves: [(Float, Float, Float)] = [
+                (-36.5, 16.5, 0.45), (-32.5, 19.5, 0.44), (-28.5, 22.0, 0.36),
+                (-22.5, 21.5, 0.37), (-13.5, 22.5, 0.43), (-7.5, 24.5, 0.36),
+                (7.8, 24.0, 0.44), (13.8, 22.2, 0.38), (22.0, 22.0, 0.45),
+                (28.5, 20.5, 0.36), (33.5, 18.0, 0.43), (37.0, 14.5, 0.38),
+                (-34.0, 4.5, 0.40), (-33.0, -3.5, 0.36),
+                (33.5, 4.8, 0.38), (32.5, -3.2, 0.38)
             ]
             for (i, tr) in groves.enumerated() {
-                let k = isFinal && i % 2 == 0 ? "tree:cypress" : tr.2
-                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(tr.0, tr.1, tz(tr.0, tr.1))) * Self.rotationZ(Float(i) * 1.37) * Self.scale(tr.3), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                let k = biomePalette[(i + snap.variantSeed) % biomePalette.count]
+                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(tr.0, tr.1, tz(tr.0, tr.1))) * Self.rotationZ(Float(i) * 1.37) * Self.scale(tr.2), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
             // Foreground & side framing flora (kept completely outside battle plane!)
             let floraSpots: [(Float, Float, String, Float)] = [
@@ -793,7 +981,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         }
 
         let arenaMode: Float = isFinal ? 2.0 : 1.0
-        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, arenaMode), bossPoints: (.zero, .zero, .zero, .zero))
+        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, arenaMode), bossPoints: (biomeBias, .zero, .zero, .zero))
 
         stateLock.lock()
         self.terrainBuffer = tBuf
@@ -859,19 +1047,28 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
 
         tUniforms.biomeParams.z = time
 
-        // Stage mood lighting matching `stageGradeTint`
-        let isSky = snap.theme == .skyIsland
+        // Stage mood lighting tailored per real world environment!
+        let env = snap.environment
+        let isSky = env.isSky
         let skyTop: SIMD3<Float>
         let skyHorizon: SIMD3<Float>
-        if snap.kind == .finalBoss {
+        switch env {
+        case .meadowObsidianSanctum:
             skyTop = SIMD3(0.24, 0.14, 0.34); skyHorizon = SIMD3(0.58, 0.32, 0.42)
-        } else if isSky {
+        case .meadowAutumnOutpost:
+            skyTop = SIMD3(0.40, 0.40, 0.58); skyHorizon = SIMD3(0.96, 0.68, 0.40) // Warm golden dusk
+        case .meadowBlossomShrine:
+            skyTop = SIMD3(0.32, 0.60, 0.90); skyHorizon = SIMD3(0.95, 0.85, 0.88) // Soft sakura spring sky
+        case .meadowHighlandTower:
+            skyTop = SIMD3(0.18, 0.34, 0.56); skyHorizon = SIMD3(0.68, 0.78, 0.88) // Crisp alpine highlands
+        case .skyBastionSanctum:
+            skyTop = SIMD3(0.14, 0.42, 0.84); skyHorizon = SIMD3(0.84, 0.92, 1.0)  // Radiant celestial citadel
+        case .skyCelestialDais:
             skyTop = SIMD3(0.20, 0.52, 0.88); skyHorizon = SIMD3(0.76, 0.91, 0.99)
-        } else {
+        case .meadowRiverside:
             switch snap.stage % 4 {
-            case 2: skyTop = SIMD3(0.42, 0.42, 0.62); skyHorizon = SIMD3(0.95, 0.68, 0.42) // Amber dusk
-            case 3: skyTop = SIMD3(0.10, 0.16, 0.34); skyHorizon = SIMD3(0.28, 0.38, 0.58) // Moonlit
-            case 0: skyTop = SIMD3(0.36, 0.24, 0.22); skyHorizon = SIMD3(0.86, 0.48, 0.26) // Ember
+            case 2: skyTop = SIMD3(0.42, 0.42, 0.62); skyHorizon = SIMD3(0.95, 0.68, 0.42)
+            case 3: skyTop = SIMD3(0.10, 0.16, 0.34); skyHorizon = SIMD3(0.28, 0.38, 0.58)
             default: skyTop = SIMD3(0.30, 0.60, 0.88); skyHorizon = SIMD3(0.84, 0.90, 0.80)
             }
         }
@@ -1011,16 +1208,185 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Border mystery crate / Showdown chest
+        // Border mystery crate / Open crate burst / Showdown chest
         if let crate = snap.crate, let gpu = meshLibrary["crate"] {
             let wp = AutoChessCombatProjection.screenToWorld(crate.screenPos, z: 0)
             let m = Self.translation(SIMD3(wp.x, wp.y, crate.bobOffset)) * Self.rotationZ(crate.wiggleAngle) * Self.scale(crate.scale)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.35, 1, 0, 0)), true))
+        } else if let burst = snap.crateBurst, let gpu = meshLibrary["crateOpen"] {
+            let wp = AutoChessCombatProjection.screenToWorld(burst.screenPos, z: 0)
+            let k = max(0, min(1, burst.age / 0.85))
+            let m = Self.translation(SIMD3(wp.x, wp.y, k * 1.4)) * Self.scale(burst.scale * (1.0 + k * 0.28))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1.0 - k), params: SIMD4(0.85, 0, k * 0.35, 0)), false))
+            if let spGPU = meshLibrary["fxSpark"] {
+                for si in 0..<6 {
+                    let ang = Float(si) * (Float.pi * 2.0 / 6.0) + k * 3.0
+                    let r = 0.8 + k * 3.4
+                    let sm = Self.translation(SIMD3(wp.x + cos(ang) * r, wp.y + sin(ang) * r * 0.7, 1.2 + k * 4.5)) * Self.rotationZ(ang) * Self.scale(0.28 * (1.0 - k * 0.5))
+                    opaqueDraws.append((spGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(1.0, 0.86, 0.32, 1.0), params: SIMD4(1.2, 0, 0, 0)), false))
+                }
+            }
         }
         if let chestPos = snap.showdownChestPos, let gpu = meshLibrary["crate"] {
             let wp = AutoChessCombatProjection.screenToWorld(chestPos, z: 0)
             let m = Self.translation(SIMD3(wp.x, wp.y, 0)) * Self.scale(0.32)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.35, 1, 0, 0)), true))
+        }
+
+        // 3D Impact Craters (replaces 2D MiniGameBrawlCrater!)
+        if let craterGPU = meshLibrary["impactCrater"] {
+            for cr in snap.craters {
+                let wp = AutoChessCombatProjection.screenToWorld(cr.screenPos, z: 0)
+                let m = Self.translation(SIMD3(wp.x, wp.y, 0.04)) * Self.scale3(cr.scale * 0.30, cr.scale * 0.24, 0.18)
+                opaqueDraws.append((craterGPU, VoxelCombatDrawUniforms(
+                    model: m, normalMatrix: m,
+                    tint: SIMD4(0.45 + cr.tint.x * 0.55, 0.45 + cr.tint.y * 0.55, 0.45 + cr.tint.z * 0.55, cr.alpha),
+                    params: SIMD4(0.55 * cr.alpha, 0, 0, 0)
+                ), false))
+            }
+        }
+
+        // 3D Tumbling Flying Monsters vaulting over team walls + 3D comet sparks + live shadow!
+        let sparkGPU = meshLibrary["fxSpark"]
+        for fm in snap.flyingMobs {
+            let gpu = monsterGPU(fm.species, isBoss: false)
+            let wpFrom = AutoChessCombatProjection.screenToWorld(fm.from, z: 0)
+            let wpTo = AutoChessCombatProjection.screenToWorld(fm.to, z: 0)
+            let curXY = wpFrom + (wpTo - wpFrom) * fm.progress
+            let curZ = sin(fm.progress * Float.pi) * fm.arcWorldZ + 0.6
+            let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ))
+                * Self.rotationZ(fm.spinAngle * 0.7)
+                * Self.rotationY(fm.spinAngle)
+                * Self.rotationX(fm.spinAngle * 0.55)
+                * Self.scale(fm.scale * (1.0 + sin(fm.progress * Float.pi) * 0.22))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
+                model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1),
+                params: SIMD4(0.24, 0, 0.18 * sin(fm.progress * Float.pi), 0)
+            ), true))
+            if let sparkGPU {
+                for step in 1...5 {
+                    let st = max(0, fm.progress - Float(step) * 0.055)
+                    let tXY = wpFrom + (wpTo - wpFrom) * st
+                    let tZ = sin(st * Float.pi) * fm.arcWorldZ + 0.6
+                    let sc = (0.34 - Float(step) * 0.045)
+                    let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.rotationZ(fm.spinAngle + Float(step)) * Self.scale(sc)
+                    let col: SIMD4<Float> = step % 2 == 0 ? SIMD4(1.0, 0.88, 0.28, 1) : SIMD4(1.0, 0.48, 0.18, 1)
+                    opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: col, params: SIMD4(1.25, 0, 0, 0)), false))
+                }
+            }
+        }
+
+        // 3D Flying Prank Gadgets arching from mystery crate + glowing trail + live shadow!
+        for fg in snap.flyingGadgets {
+            let key: String
+            let trailCol: SIMD4<Float>
+            switch fg.kind {
+            case "bomb": key = "gadgetBomb"; trailCol = SIMD4(1.0, 0.52, 0.18, 1)
+            case "frost": key = "gadgetFrost"; trailCol = SIMD4(0.45, 0.90, 1.0, 1)
+            case "potion": key = "gadgetPotion"; trailCol = SIMD4(1.0, 0.46, 0.28, 1)
+            case "drum": key = "gadgetDrum"; trailCol = SIMD4(0.42, 0.95, 1.0, 1)
+            default: key = "gadgetCandy"; trailCol = SIMD4(1.0, 0.62, 0.84, 1)
+            }
+            guard let gpu = meshLibrary[key] else { continue }
+            let wpFrom = AutoChessCombatProjection.screenToWorld(fg.from, z: 0)
+            let wpTo = AutoChessCombatProjection.screenToWorld(fg.to, z: 0)
+            let curXY = wpFrom + (wpTo - wpFrom) * fg.progress
+            let curZ = sin(fg.progress * Float.pi) * fg.arcWorldZ + 0.8
+            let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ))
+                * Self.rotationZ(fg.spinAngle)
+                * Self.rotationX(fg.spinAngle * 0.65)
+                * Self.scale(fg.scale * (1.0 + sin(fg.progress * Float.pi) * 0.24))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.42, 0, 0, 0)), true))
+            if let sparkGPU {
+                for step in 1...4 {
+                    let st = max(0, fg.progress - Float(step) * 0.06)
+                    let tXY = wpFrom + (wpTo - wpFrom) * st
+                    let tZ = sin(st * Float.pi) * fg.arcWorldZ + 0.8
+                    let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.scale(0.28 - Float(step) * 0.04)
+                    opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: trailCol, params: SIMD4(1.2, 0, 0, 0)), false))
+                }
+            }
+        }
+
+        // 3D Ground Prep Show: dropping & merging minions directly in Metal!
+        for pr in snap.prepActors {
+            let wp = AutoChessCombatProjection.screenToWorld(pr.screenPos, z: 0)
+            if pr.isMergeFlash {
+                if let orbGPU = meshLibrary["fxOrb"] {
+                    let k = pr.mergeProgress
+                    for i in 0..<3 {
+                        let ang = Float(i) * (Float.pi * 2.0 / 3.0) + k * 4.5
+                        let r = (1.0 - k) * 3.8
+                        let om = Self.translation(SIMD3(wp.x + cos(ang) * r, wp.y + sin(ang) * r * 0.65, 1.4)) * Self.scale(0.32)
+                        opaqueDraws.append((orbGPU, VoxelCombatDrawUniforms(model: om, normalMatrix: om, tint: SIMD4(1.0, 0.88, 0.26, 1), params: SIMD4(1.3, 0, 0, 0)), false))
+                    }
+                }
+            } else {
+                let gpu = monsterGPU(pr.species, isBoss: false)
+                let m = Self.translation(SIMD3(wp.x, wp.y, pr.worldZ)) * Self.rotationZ(0.82) * Self.scale(pr.scale)
+                opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.32, 0, 0, 0), animParams: SIMD4(7, 6.0, 0, 1.0)), true))
+            }
+        }
+
+        // 3D Parabolic Projectiles (replaces HD2DPixelFXProjectile!)
+        for pj in snap.projectiles {
+            let wpFrom = AutoChessCombatProjection.screenToWorld(pj.from, z: 0)
+            let wpTo = AutoChessCombatProjection.screenToWorld(pj.to, z: 0)
+            let curXY = wpFrom + (wpTo - wpFrom) * pj.progress
+            let curZ = 1.6 + sin(pj.progress * Float.pi) * pj.arcWorldZ
+            let dx = wpTo.x - wpFrom.x
+            let dy = wpTo.y - wpFrom.y
+            let yaw = atan2(dy, dx) - Float.pi * 0.5
+            let pitch = cos(pj.progress * Float.pi) * 0.35
+            let key = pj.isOrb ? "fxOrb" : "fxBolt"
+            if let gpu = meshLibrary[key] {
+                let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(yaw) * Self.rotationX(pitch) * Self.scale(pj.scale)
+                opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(pj.tint, 1), params: SIMD4(1.35, 0, 0, 0)), false))
+            }
+            if let sparkGPU {
+                let st = max(0, pj.progress - 0.08)
+                let tXY = wpFrom + (wpTo - wpFrom) * st
+                let tZ = 1.6 + sin(st * Float.pi) * pj.arcWorldZ
+                let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.scale(pj.scale * 0.55)
+                opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(pj.tint, 0.85), params: SIMD4(1.1, 0, 0, 0)), false))
+            }
+        }
+
+        // 3D Voxel Combat Effects (shockwave rings, arcane pillars, spark bursts & sleek waist-level hero barrier rings!)
+        for fx in snap.effects {
+            let wp = AutoChessCombatProjection.screenToWorld(fx.screenPos, z: 0)
+            let k = max(0, min(1, fx.progress))
+            let fade = max(0, 1.0 - k)
+            switch fx.style {
+            case .shockRing:
+                if let gpu = meshLibrary["fxShockRing"] {
+                    let sc = fx.scale * (0.28 + k * 0.85)
+                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.14 + k * 0.3)) * Self.scale3(sc, sc * 0.85, 0.25)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.2, 0, 0, 0))))
+                }
+            case .pillar:
+                if let gpu = meshLibrary["fxPillar"] {
+                    let sc = fx.scale * (0.38 - k * 0.12)
+                    let h = fx.scale * (0.42 + sin(k * Float.pi) * 0.28)
+                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 2.5) * Self.scale3(sc, sc, h)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.78), params: SIMD4(1.25, 0, 0, 0))))
+                }
+            case .burstSparks:
+                if let sparkGPU {
+                    for si in 0..<8 {
+                        let ang = Float(si) * (Float.pi * 2.0 / 8.0) + fx.scale
+                        let dist = 0.5 + k * 3.8 * fx.scale
+                        let zOff = fx.worldZ + sin(k * Float.pi) * 2.1 + Float(si % 2) * 0.6
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.rotationZ(ang + k * 4.0) * Self.scale(max(0.08, 0.34 * fade * fx.scale))
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.3, 0, 0, 0)), false))
+                    }
+                }
+            case .barrierRing:
+                if let gpu = meshLibrary["fxBarrierRing"] {
+                    let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ)) * Self.rotationZ(time * 1.45 + fx.scale) * Self.scale(fx.scale * 0.26)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, 0.80), params: SIMD4(1.15, 0, 0, 0))))
+                }
+            }
         }
 
         // 1. Directional Shadow Pass
@@ -1079,7 +1445,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tCount)
         }
 
-        if !isSky && snap.kind != .finalBoss, let wBuf, wCount > 0, let maskTex {
+        if env.hasBrook || env == .meadowBlossomShrine, let wBuf, wCount > 0, let maskTex {
             enc.setRenderPipelineState(waterPipeline)
             enc.setDepthStencilState(depthStateReadOnly)
             enc.setCullMode(.none)

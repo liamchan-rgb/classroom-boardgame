@@ -1,3 +1,10 @@
+## 全战斗美术 100% 纯 Metal 3D 体素化与 7 套实地环境动态匹配舞台升级（2026-12-19，基于 `10b7f22`，未改版本号、未存档）
+
+响应用户反馈（「怪物被打飞的时候还有战斗的各种美术没有替换到位，战斗舞台根据实地环境进行一定的匹配搭建，减少重复感」），零改动 `GameCore` 与旧存档：
+- **13 套新 3D 体素战斗资产，彻底清除残留 2D 战斗贴图**（`VoxelSculptedLibrary.swift`、`AutoChessVoxelCombatStage.swift`、`AutoChessStageView.swift`）：新增 5 套精雕捣蛋盲盒道具（炸弹/霜晶/巨化药水/疾风鼓/糖果）、焦黑发光砸坑、掀盖发光开箱及 6 套 3D 战斗特效构件（箭弹/光球/星屑块/地面冲击波环/符文光柱/低腰透明护盾光环）；全面替换拍飞翻滚怪物（复用 3D 怪物翻滚+动态阴影+5 颗发光彗星尾迹）、飞出道具、砸坑、开箱金星、开战空降/三合一合体随从、全部飞弹与受击/法术特效，并把原遮挡英雄脸部的 2D 紫色圆圈替换为贴合腰际旋转的精致 3D 护盾环；SwiftUI 层仅保留 0px 投影对齐的气泡标签与数值条。
+- **7 套大地图实地环境智能匹配战斗舞台**（`VoxelShaders.metal`、`AutoChessVoxelCombatStage.swift`、`AutoChessStageView.swift`）：`resolveCombatEnvironment` 读取队伍当前 3D 地图节点的真实海拔、临水度、生物群系噪声及地标类型，自动匹配搭建并叠加关卡种子——`meadowRiverside`（林间溪畔古桥+游鸭+营地）、`meadowAutumnOutpost`（暖金秋草+黄昏+红顶哨塔+红枫林）、`meadowBlossomShrine`（春樱草坪+蓝顶凉亭+界石水晶+右翼荷花池+粉符文）、`meadowHighlandTower`（抬高陡峭岩台+双哨塔+高山松林+冷峻石环）、`meadowObsidianSanctum`（黑曜熔岩古龙圣殿）、`skyCelestialDais`（云端白石浮岛坛）与 `skyBastionSanctum`（苍穹堡垒/圣殿云台）；战斗模式草地与符文色温经 `tu.bossPoints[0]` 切换，对大地图零影响。
+- **验证与测试副本**：`validate_xcode_project.py`（114 Swift 源码）、`scripts/local-build.sh test`（`ProbeCore` 11/11、`ClassroomGameCoreTests` 73/73）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通两轮 `v7` `-autoChessVisualReview`（`autochess-voxel-audit-v7`），经首轮审图微调拍飞怪物（`0.29→0.23`）与炸弹（`0.28→0.21`）比例并微调天空堡垒/秋原哨塔位置，复检确认 `04` 溪畔/`05` 苍穹堡垒/`06` 金秋哨站/`07` 粉樱祭坛/`08` 黑曜古龙圣殿差异鲜明，`14`/`15` 拍飞翻滚 3D 蘑菇/狼、3D 炸弹、3D 砸坑、3D 霜弹与低腰 3D 护盾环全部清晰精致；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上连续实测高强度团战 30/60fps 帧率、开战空降/合体完整动画过程及双屏镜像内存峰值。
+
 ## 3D 体素战斗舞台建筑化重塑与全物种 GPU 实时骨骼/顶点动画升级（2026-12-19，基于 `523a874`，未改版本号、未存档）
 
 响应用户反馈（「战斗舞台太简陋，而且这个demo里面所有的生物都没用相应的动画动作」），零改动 `GameCore` 与旧存档：

@@ -26,12 +26,85 @@ struct AutoChessStageView: View {
         )
     }
 
+    /// Matches the battle's 3D combat stage to the squad's actual world-map location, biome & landmark!
+    static func resolveCombatEnvironment(engine eng: AutoChessEngine, battle: AutoChessBattleState) -> (env: VoxelCombatEnvironment, seed: Int) {
+        let state = eng.state
+        let theme = state.config.resolvedMapTheme
+        if theme == .skyIsland {
+            if battle.kind == .finalBoss || battle.kind == .teamShowdown || battle.stage % 2 == 0 {
+                return (.skyBastionSanctum, battle.stage)
+            }
+            return (.skyCelestialDais, battle.stage)
+        }
+        if battle.kind == .finalBoss || battle.kind == .teamShowdown {
+            return (.meadowObsidianSanctum, battle.stage)
+        }
+        // Inspect the active team's real node on the 3D elevation & biome map
+        let teamIdx = battle.lanes.first?.teamIndices.first ?? 0
+        if let board = state.mapBoard, let nodeID = board.teamProgress[teamIdx]?.currentNodeID {
+            let topo = AutoChessWorldTopology.build(config: state.config, board: board)
+            let elevMap = AutoChessVoxelElevationMap.cached(for: topo)
+            if let nw = elevMap.nodeByID[nodeID] {
+                let nearWater = elevMap.waterDepthAt(nw.pos.x, nw.pos.y, 10.0) > 0.14
+                    || abs(nw.pos.y - elevMap.riverCenterY(nw.pos.x)) < 11.5
+                let bNoise = sin(nw.pos.x * 0.068 + elevMap.phase) * cos(nw.pos.y * 0.072 - elevMap.phase * 0.7)
+                    + 0.65 * sin((nw.pos.x * 0.042 - nw.pos.y * 0.050) + elevMap.phase * 1.3)
+                if nw.node.role == .finalBoss || nw.node.role == .showdown {
+                    return (.meadowObsidianSanctum, nodeID)
+                }
+                if nw.z >= 1.9 || nw.node.role == .elite {
+                    return (.meadowHighlandTower, nodeID)
+                }
+                if nearWater && bNoise > -0.35 && bNoise < 0.45 {
+                    return (.meadowRiverside, nodeID)
+                }
+                if bNoise >= 0.45 || nw.node.asset.contains("Outpost") {
+                    return (.meadowAutumnOutpost, nodeID)
+                }
+                if bNoise <= -0.35 || nw.node.asset.contains("Shrine") || nw.node.asset.contains("Waystone") {
+                    return (.meadowBlossomShrine, nodeID)
+                }
+            }
+        }
+        // Diverse stage-cycled fallback so consecutive battles never feel identical
+        switch battle.stage % 4 {
+        case 2: return (.meadowAutumnOutpost, battle.stage)
+        case 3: return (.meadowBlossomShrine, battle.stage)
+        case 0: return (.meadowHighlandTower, battle.stage)
+        default: return (.meadowRiverside, battle.stage)
+        }
+    }
+
+    private static func fxTint(for clipID: String) -> SIMD3<Float> {
+        let l = clipID.lowercased()
+        if l.contains("frost") || l.contains("ice") || l.contains("blizzard") { return SIMD3(0.42, 0.88, 1.0) }
+        if l.contains("fire") || l.contains("flame") || l.contains("bomb") { return SIMD3(1.0, 0.48, 0.16) }
+        if l.contains("holy") || l.contains("gold") || l.contains("sunburst") || l.contains("collect") { return SIMD3(1.0, 0.88, 0.34) }
+        if l.contains("tree") || l.contains("elder") || l.contains("heal") || l.contains("nature") { return SIMD3(0.42, 0.96, 0.56) }
+        if l.contains("shadow") || l.contains("dark") || l.contains("eclipse") { return SIMD3(0.76, 0.38, 1.0) }
+        if l.contains("astral") || l.contains("barrier") || l.contains("dome") { return SIMD3(0.48, 0.92, 1.0) }
+        if l.contains("wind") || l.contains("thunder") || l.contains("lance") { return SIMD3(0.62, 0.96, 1.0) }
+        if l.contains("crit") { return SIMD3(1.0, 0.72, 0.22) }
+        return SIMD3(1.0, 0.90, 0.68)
+    }
+
+    private static func gadgetKindKey(_ gadget: AutoChessGadgetKind) -> String {
+        switch gadget {
+        case .prankBomb: return "bomb"
+        case .frostFreeze: return "frost"
+        case .giantPotion: return "potion"
+        case .tailwindDrum: return "drum"
+        case .candySwapHeal: return "candy"
+        }
+    }
+
     /// Translates live battle choreographer poses into exact 3D Metal Voxel combat actors.
     static func buildVoxelCombatSnapshot(
         engine eng: AutoChessEngine,
         battle: AutoChessBattleState,
         choreographer: AutoChessBattleChoreographer,
-        now: Date
+        now: Date,
+        prepWaterfallActive: Bool = false
     ) -> VoxelCombatSceneSnapshot {
         let state = eng.state
         let isTeam = state.config.mode.isTeamMode
@@ -198,8 +271,152 @@ struct AutoChessStageView: View {
             ? CGPoint(x: 640, y: 405)
             : nil
 
+        let (env, envSeed) = resolveCombatEnvironment(engine: eng, battle: battle)
+
+        // 3D Flying Flung Monsters
+        let voxelFlyingMobs: [VoxelCombatFlyingMobActor] = choreographer.flyingMobs.compactMap { fm in
+            let rawT = now.timeIntervalSince(fm.startedAt) / max(0.1, fm.duration)
+            guard rawT >= 0 && rawT <= 1.04 else { return nil }
+            let p = Float(min(1.0, max(0.0, rawT)))
+            return VoxelCombatFlyingMobActor(
+                id: fm.id.uuidString,
+                species: fm.species,
+                from: fm.from,
+                to: fm.to,
+                progress: p,
+                arcWorldZ: Float(fm.arcHeight) * 0.042,
+                spinAngle: Float(rawT * fm.spins * Double.pi * 2.0),
+                scale: 0.23
+            )
+        }
+
+        // 3D Flying Prank Gadgets
+        let voxelFlyingGadgets: [VoxelCombatFlyingGadgetActor] = choreographer.flyingGadgets.compactMap { fg in
+            let rawT = now.timeIntervalSince(fg.startedAt) / max(0.1, fg.duration)
+            guard rawT >= 0 && rawT <= 1.02 else { return nil }
+            let p = Float(min(1.0, max(0.0, rawT)))
+            return VoxelCombatFlyingGadgetActor(
+                id: fg.id.uuidString,
+                kind: gadgetKindKey(fg.gadget),
+                from: fg.from,
+                to: fg.to,
+                progress: p,
+                arcWorldZ: Float(fg.arcHeight) * 0.042,
+                spinAngle: Float(rawT * 3.0 * Double.pi),
+                scale: 0.21
+            )
+        }
+
+        // 3D Impact Craters
+        let voxelCraters: [VoxelCombatCraterActor] = choreographer.craters.compactMap { cr in
+            let age = now.timeIntervalSince(cr.createdAt)
+            guard age >= 0 && age < 5.2 else { return nil }
+            let alpha = Float(age < 0.15 ? (age / 0.15) : max(0, 1.0 - max(0, age - 2.4) / 2.8))
+            let isFrost = cr.tint == .cyan
+            return VoxelCombatCraterActor(
+                id: cr.id.uuidString,
+                screenPos: CGPoint(x: cr.x, y: cr.y + 4),
+                scale: Float(cr.scale),
+                alpha: alpha,
+                tint: isFrost ? SIMD3(0.35, 0.88, 1.0) : SIMD3(1.0, 0.52, 0.18)
+            )
+        }
+
+        // 3D Open Chest Burst
+        let crateBurstActor: VoxelCombatCrateBurstActor? = {
+            guard isTeam, battle.kind == .standardWave, battle.lanes.count >= 2,
+                  battle.activeBorderCrate == nil,
+                  let burst = choreographer.crateBurstAt else { return nil }
+            let age = now.timeIntervalSince(burst.at)
+            guard age >= 0 && age < 0.85 else { return nil }
+            let bx = AutoChessBattleChoreographer.dividerX(index: burst.dividerIndex, laneCount: battle.lanes.count)
+            return VoxelCombatCrateBurstActor(
+                screenPos: CGPoint(x: bx, y: 428),
+                age: Float(age),
+                scale: battle.lanes.count == 2 ? 0.28 : 0.22
+            )
+        }()
+
+        // 3D Prep Waterfall Actors (dropping & merging minions)
+        var voxelPrep: [VoxelCombatPrepActor] = []
+        if prepWaterfallActive, let prep = choreographer.groundPrep {
+            let age = max(0, now.timeIntervalSince(prep.startedAt))
+            for item in prep.items {
+                switch item.kind {
+                case .dropMinion(let species, let star, _, let target):
+                    if age >= 0 && age < 1.3 {
+                        let k = Float(min(1.0, age / 0.55))
+                        let wz = (1.0 - k * k) * 9.5
+                        voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: target, worldZ: wz, scale: 0.26 * (star >= 3 ? 1.15 : 1.0), isMergeFlash: false, mergeProgress: 0))
+                    }
+                case .mergeMinion(let species, let star, _, let pos):
+                    if age >= 1.1 && age < 2.5 {
+                        let local = age - 1.1
+                        if local < 0.35 {
+                            voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: pos, worldZ: 1.0, scale: 0.28, isMergeFlash: true, mergeProgress: Float(local / 0.35)))
+                        } else {
+                            voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: pos, worldZ: 0.4, scale: 0.34 * (star >= 3 ? 1.2 : 1.05), isMergeFlash: false, mergeProgress: 1))
+                        }
+                    }
+                default: break
+                }
+            }
+        }
+
+        // 3D Parabolic Projectiles
+        let voxelProjectiles: [VoxelCombatProjectileActor] = choreographer.projectiles.compactMap { pj in
+            let elapsed = now.timeIntervalSince(pj.playedAt) - pj.delay
+            guard elapsed >= 0 && elapsed <= pj.flight else { return nil }
+            let p = Float(min(1.0, max(0.0, elapsed / max(0.05, pj.flight))))
+            let low = pj.clipID.lowercased()
+            let isOrb = low.contains("orb") || low.contains("fire") || low.contains("meteor") || low.contains("heal") || low.contains("bomb")
+            return VoxelCombatProjectileActor(
+                id: pj.id.uuidString,
+                from: pj.from,
+                to: pj.to,
+                progress: p,
+                arcWorldZ: Float(pj.arc) * 0.036,
+                tint: fxTint(for: pj.clipID),
+                isOrb: isOrb,
+                scale: 0.24 * Float(max(0.75, min(1.5, pj.pixelScale)))
+            )
+        }
+
+        // 3D Combat Effects (shockwave rings, pillars, spark bursts, sleek low waist-level barrier rings!)
+        var voxelEffects: [VoxelCombatFXActor] = []
+        for fx in choreographer.fxList {
+            let low = fx.clipID.lowercased()
+            let age = now.timeIntervalSince(fx.playedAt)
+            if low.contains("barrier") || low.contains("dome") {
+                guard age >= 0 && age < 6.0 else { continue }
+                let anchor: CGPoint = fx.ownerUnitID.flatMap { uid in choreographer.units.first(where: { $0.id == uid }).map { CGPoint(x: $0.x, y: $0.y) } } ?? fx.anchor
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .barrierRing, screenPos: anchor, worldZ: 1.45,
+                    progress: 0, tint: fxTint(for: fx.clipID), scale: Float(max(0.8, min(1.3, fx.pixelScale)))
+                ))
+            } else {
+                let dur: Double = (low.contains("pillar") || low.contains("beam") || low.contains("bloom")) ? 0.65 : 0.48
+                guard age >= 0 && age < dur else { continue }
+                let p = Float(age / dur)
+                let style: VoxelCombatFXActor.Style
+                if low.contains("pillar") || low.contains("beam") || low.contains("bloom") || low.contains("blessing") {
+                    style = .pillar
+                } else if low.contains("ring") || low.contains("nova") || low.contains("landing") || low.contains("sunburst") || low.contains("storm") {
+                    style = .shockRing
+                } else {
+                    style = .burstSparks
+                }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: style, screenPos: fx.anchor, worldZ: 1.1,
+                    progress: p, tint: fxTint(for: fx.clipID), scale: Float(max(0.75, min(1.9, fx.pixelScale * 0.72)))
+                ))
+            }
+        }
+
         return VoxelCombatSceneSnapshot(
             theme: state.config.resolvedMapTheme,
+            environment: env,
+            variantSeed: envSeed,
             stage: battle.stage,
             kind: battle.kind,
             laneCount: battle.lanes.count,
@@ -207,7 +424,14 @@ struct AutoChessStageView: View {
             heroes: voxelHeroes,
             monsters: voxelMonsters,
             crate: crateActor,
-            showdownChestPos: showdownChest
+            showdownChestPos: showdownChest,
+            flyingMobs: voxelFlyingMobs,
+            flyingGadgets: voxelFlyingGadgets,
+            craters: voxelCraters,
+            crateBurst: crateBurstActor,
+            prepActors: voxelPrep,
+            projectiles: voxelProjectiles,
+            effects: voxelEffects
         )
     }
 }
@@ -335,7 +559,8 @@ private struct AutoChessStageObservedCanvas: View {
                     engine: eng,
                     battle: $0,
                     choreographer: choreographer,
-                    now: now
+                    now: now,
+                    prepWaterfallActive: autoChess.prepWaterfallActive
                 )
             }
 
@@ -399,92 +624,18 @@ private struct AutoChessStageObservedCanvas: View {
                     .zIndex(890)
                 }
 
-                // Showdown Central Gold Chest is rendered directly in 3D Metal (skip 2D duplicate)
+                // Showdown Central Gold Chest, 3D Impact Craters, 3D Crate Burst, 3D Projectiles & 3D FX all render directly in pure-Metal 3D Voxel!
 
-                // Ground impact craters stamped where flung monsters or prank bombs smash down
-                ForEach(choreographer.craters) { crater in
-                    let age = now.timeIntervalSince(crater.createdAt)
-                    if age >= 0 && age < 5.2 {
-                        let alpha = age < 0.15 ? (age / 0.15) : max(0, 1.0 - max(0, age - 2.4) / 2.8)
-                        ZStack {
-                            Ellipse()
-                                .fill(crater.tint.opacity(0.28 * max(0, 1.0 - age / 1.2)))
-                                .frame(width: 112 * crater.scale, height: 52 * crater.scale)
-                            if let img = UIImage(named: "MiniGameBrawlCrater") {
-                                Image(uiImage: img)
-                                    .resizable()
-                                    .interpolation(.none)
-                                    .scaledToFit()
-                                    .frame(width: 98 * crater.scale, height: 52 * crater.scale)
-                            }
-                        }
-                        .opacity(alpha * 0.90)
-                        .position(x: crater.x, y: crater.y + 4)
-                        .allowsHitTesting(false)
-                        .zIndex(188)
-                    }
+                // Shared Border Mystery Crate overhead progress bar (3D crate renders inside Metal!)
+                if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2,
+                   let crate = battle.activeBorderCrate {
+                    borderMysteryCrateView(crate: crate, battle: battle, now: now)
+                        .zIndex(812)
                 }
 
-                // Shared Border Mystery Crate perched astride the dividing pillar (teams race damage to crack it!)
-                if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
-                    if let crate = battle.activeBorderCrate {
-                        borderMysteryCrateView(crate: crate, battle: battle, now: now)
-                            .zIndex(812)
-                    } else if let burst = choreographer.crateBurstAt, now.timeIntervalSince(burst.at) < 0.85 {
-                        let bx = AutoChessBattleChoreographer.dividerX(index: burst.dividerIndex, laneCount: battle.lanes.count)
-                        let age = now.timeIntervalSince(burst.at)
-                        if let openImg = UIImage(named: "MiniGameChestOpen") {
-                            Image(uiImage: openImg)
-                                .resizable()
-                                .interpolation(.none)
-                                .scaledToFit()
-                                .frame(width: battle.lanes.count == 2 ? 84 : 66, height: battle.lanes.count == 2 ? 84 : 66)
-                                .scaleEffect(1.0 + CGFloat(age) * 0.38)
-                                .opacity(max(0, 1.0 - age / 0.85))
-                                .position(x: bx, y: 432 - CGFloat(age) * 28)
-                                .allowsHitTesting(false)
-                                .zIndex(812)
-                        }
-                    }
-                }
-
-                // 2.5D Ground Units (Heroes + Minions + Multi-Mobs + Bosses + 3D Shields, sorted by footY!)
+                // 2.5D Ground Unit Overhead Bars & Nameplates (sorted by footY; sprites & shields render in 3D Metal!)
                 if let battle {
                     groundCombatEntities(engine: eng, battle: battle, now: now)
-                }
-
-                // Flying PixelFX Projectiles (<= 14)
-                ForEach(choreographer.projectiles) { proj in
-                    HD2DPixelFXProjectile(
-                        clipID: proj.clipID,
-                        playedAt: proj.playedAt,
-                        from: proj.from,
-                        to: proj.to,
-                        pixelScale: proj.pixelScale,
-                        delay: proj.delay,
-                        flight: proj.flight,
-                        arc: proj.arc
-                    )
-                    .zIndex(830)
-                }
-
-                // Impact / Spell PixelFX (<= 12; unit-bound buffs follow moving heroes seamlessly!)
-                ForEach(choreographer.fxList) { fx in
-                    let resolvedAnchor: CGPoint = {
-                        if let uid = fx.ownerUnitID,
-                           let u = choreographer.units.first(where: { $0.id == uid }) {
-                            return CGPoint(x: u.x, y: u.y)
-                        }
-                        return fx.anchor
-                    }()
-                    HD2DPixelFXEffect(
-                        clipID: fx.clipID,
-                        playedAt: fx.playedAt,
-                        anchor: resolvedAnchor,
-                        pixelScale: fx.pixelScale,
-                        direction: fx.direction
-                    )
-                    .zIndex(840)
                 }
 
                 // Flying Gold Stars (Mobs -> Contributing Hero Nameplates)
@@ -1127,119 +1278,50 @@ private struct AutoChessStageObservedCanvas: View {
         .allowsHitTesting(false)
     }
 
-    /// Parabolic tumbling monster hurtling RIGHT OVER the stone divider with ground shadow & starry motion trail.
+    /// Lightweight overhead callout pinned 0px above the real 3D tumbling voxel monster rendered in Metal!
     @ViewBuilder
     private func flyingMobArcView(fm: AutoChessFlyingMob, now: Date) -> some View {
         let rawT = now.timeIntervalSince(fm.startedAt) / max(0.1, fm.duration)
-        if rawT >= 0 && rawT <= 1.02 {
-            let t = CGFloat(min(1.0, max(0.0, rawT)))
-            let lift = sin(t * .pi)
-            let gx = fm.from.x + (fm.to.x - fm.from.x) * t
-            let gy = fm.from.y + (fm.to.y - fm.from.y) * t
-            let ay = gy - lift * fm.arcHeight
-            let scale = 0.96 + lift * 0.30
-            let angle = Double(t) * fm.spins * 360.0
-
-            ZStack {
-                // Dotted glowing parabolic trajectory trail tracing the knockover across the barrier
-                ForEach(1...5, id: \.self) { step in
-                    let st = max(0, t - CGFloat(step) * 0.055)
-                    let sl = sin(st * .pi)
-                    let sx = fm.from.x + (fm.to.x - fm.from.x) * st
-                    let sy = fm.from.y + (fm.to.y - fm.from.y) * st - sl * fm.arcHeight
-                    Circle()
-                        .fill(step % 2 == 0 ? Color.yellow : Color.orange)
-                        .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 1.2))
-                        .frame(width: CGFloat(14 - step * 2), height: CGFloat(14 - step * 2))
-                        .opacity(Double(1.0 - CGFloat(step) * 0.14) * 0.94)
-                        .shadow(color: .black.opacity(0.45), radius: 3)
-                        .position(x: sx, y: sy)
-                }
-
-                // Shrinking oval ground shadow sliding right across the dividing barrier
-                Ellipse()
-                    .fill(Color.black.opacity(Double(0.44 - lift * 0.22)))
-                    .frame(width: 68 * (1.0 - lift * 0.38), height: 20 * (1.0 - lift * 0.38))
-                    .position(x: gx, y: gy)
-
-                // Wildly tumbling pixel monster sprite + dizzy comet stars
-                VStack(spacing: 0) {
-                    Text("💫 拍飞啦!")
-                        .font(.system(size: 11, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color.red.opacity(0.90), in: Capsule())
-                        .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.2))
-                        .offset(y: -4)
-                    ZStack {
-                        Circle()
-                            .fill(RadialGradient(colors: [Color.yellow.opacity(0.48), Color.orange.opacity(0.18), .clear], center: .center, startRadius: 6, endRadius: 48))
-                            .frame(width: 96, height: 96)
-                        HD2DMonster(
-                            id: fm.species,
-                            height: 86,
-                            mirrored: fm.to.x > fm.from.x,
-                            hurtAt: fm.startedAt
-                        )
-                        .rotationEffect(.degrees(angle))
-                    }
-                    .scaleEffect(scale)
-                }
-                .position(x: gx, y: ay)
-            }
-            .allowsHitTesting(false)
+        if rawT >= 0 && rawT <= 1.04 {
+            let p = Float(min(1.0, max(0.0, rawT)))
+            let wpFrom = AutoChessCombatProjection.screenToWorld(fm.from, z: 0)
+            let wpTo = AutoChessCombatProjection.screenToWorld(fm.to, z: 0)
+            let curXY = wpFrom + (wpTo - wpFrom) * p
+            let curZ = sin(p * Float.pi) * Float(fm.arcHeight) * 0.042 + 2.8
+            let screenPt = AutoChessCombatProjection.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
+            Text("💫 拍飞啦!")
+                .font(.system(size: 11, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.red.opacity(0.92), in: Capsule())
+                .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .position(x: screenPt.x, y: screenPt.y - 10)
+                .allowsHitTesting(false)
         }
     }
 
-    /// Parabolic flying pixel gadget leaping from the shared border mystery crate into its target lane.
+    /// Lightweight overhead label pinned 0px above the real 3D tumbling voxel gadget rendered in Metal!
     @ViewBuilder
     private func flyingGadgetArcView(fg: AutoChessFlyingGadget, now: Date) -> some View {
         let rawT = now.timeIntervalSince(fg.startedAt) / max(0.1, fg.duration)
         if rawT >= 0 && rawT <= 1.02 {
-            let t = CGFloat(min(1.0, max(0.0, rawT)))
-            let lift = sin(t * .pi)
-            let gx = fg.from.x + (fg.to.x - fg.from.x) * t
-            let gy = fg.from.y + (fg.to.y - fg.from.y) * t
-            let ay = gy - lift * fg.arcHeight
+            let p = Float(min(1.0, max(0.0, rawT)))
+            let wpFrom = AutoChessCombatProjection.screenToWorld(fg.from, z: 0)
+            let wpTo = AutoChessCombatProjection.screenToWorld(fg.to, z: 0)
+            let curXY = wpFrom + (wpTo - wpFrom) * p
+            let curZ = sin(p * Float.pi) * Float(fg.arcHeight) * 0.042 + 2.6
+            let screenPt = AutoChessCombatProjection.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
             let tint: Color = fg.gadget.targetsRival ? .cyan : MiniGamePalette.goldBright
-
-            ZStack {
-                ForEach(1...4, id: \.self) { step in
-                    let st = max(0, t - CGFloat(step) * 0.06)
-                    let sl = sin(st * .pi)
-                    let sx = fg.from.x + (fg.to.x - fg.from.x) * st
-                    let sy = fg.from.y + (fg.to.y - fg.from.y) * st - sl * fg.arcHeight
-                    Circle()
-                        .fill(tint)
-                        .frame(width: CGFloat(11 - step * 2), height: CGFloat(11 - step * 2))
-                        .opacity(Double(1.0 - CGFloat(step) * 0.20) * 0.88)
-                        .position(x: sx, y: sy)
-                }
-                VStack(spacing: 2) {
-                    Text(fg.label)
-                        .font(.system(size: 10.5, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color.black.opacity(0.80), in: Capsule())
-                        .overlay(Capsule().stroke(tint, lineWidth: 1.3))
-                    ZStack {
-                        Circle()
-                            .fill(RadialGradient(colors: [.white.opacity(0.75), tint.opacity(0.42), .clear], center: .center, startRadius: 4, endRadius: 34))
-                            .frame(width: 68, height: 68)
-                        if let img = UIImage(named: fg.spriteName) {
-                            Image(uiImage: img)
-                                .resizable()
-                                .interpolation(.none)
-                                .scaledToFit()
-                                .frame(width: 48, height: 48)
-                                .rotationEffect(.degrees(Double(t) * 520))
-                        }
-                    }
-                    .scaleEffect(0.95 + lift * 0.34)
-                }
-                .position(x: gx, y: ay)
-            }
-            .allowsHitTesting(false)
+            Text(fg.label)
+                .font(.system(size: 10.5, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Color.black.opacity(0.84), in: Capsule())
+                .overlay(Capsule().stroke(tint, lineWidth: 1.3))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .position(x: screenPt.x, y: screenPt.y - 10)
+                .allowsHitTesting(false)
         }
     }
 
@@ -1975,46 +2057,29 @@ private struct AutoChessGroundPrepOverlay: View {
 
             ForEach(prep.items) { item in
                 switch item.kind {
-                case .dropMinion(let species, let star, let ownerName, let target):
+                case .dropMinion(_, let star, let ownerName, let target):
                     if age >= 0 && age < 1.3 {
-                        let k = CGFloat(min(1.0, age / 0.55))
-                        let dropY = (target.y - 240) + 240 * k * k
-                        VStack(spacing: 2) {
-                            HD2DMonster(id: species, height: 74, mirrored: true)
-                            Text("\(ownerName) +\(star)★")
-                                .font(.system(size: 11, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.orange, in: Capsule())
-                        }
-                        .position(x: target.x, y: dropY)
+                        let k = Float(min(1.0, age / 0.55))
+                        let wp = AutoChessCombatProjection.screenToWorld(target, z: 0)
+                        let sPt = AutoChessCombatProjection.worldToScreen(SIMD3(wp.x, wp.y, (1.0 - k * k) * 9.5 + 3.2))
+                        Text("\(ownerName) +\(star)★")
+                            .font(.system(size: 11, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange, in: Capsule())
+                            .position(x: sPt.x, y: sPt.y)
                     }
 
-                case .mergeMinion(let species, let star, let ownerName, let pos):
+                case .mergeMinion(_, let star, let ownerName, let pos):
                     if age >= 1.1 && age < 2.5 {
                         let local = age - 1.1
-                        if local < 0.35 {
-                            // 3 golden arcs converging toward center
-                            let k = CGFloat(local / 0.35)
-                            ForEach(0..<3, id: \.self) { i in
-                                let angle = CGFloat(i) * (.pi * 2 / 3)
-                                let dist = (1 - k) * 90
-                                Circle()
-                                    .fill(Color.yellow)
-                                    .frame(width: 18, height: 18)
-                                    .position(x: pos.x + cos(angle) * dist, y: pos.y + sin(angle) * dist)
-                            }
-                        } else {
-                            let bigScale: CGFloat = star >= 3 ? 1.28 : 1.08
-                            VStack(spacing: 3) {
-                                HD2DMonster(id: species, height: 96 * bigScale, mirrored: true)
-                                Text("✨ \(ownerName) \(star)★ 合体!")
-                                    .font(.system(size: 14, weight: .black, design: .rounded))
-                                    .foregroundStyle(.yellow)
-                                    .padding(.horizontal, 10).padding(.vertical, 3)
-                                    .background(.black.opacity(0.75), in: Capsule())
-                            }
-                            .position(pos)
+                        if local >= 0.35 {
+                            Text("✨ \(ownerName) \(star)★ 合体!")
+                                .font(.system(size: 14, weight: .black, design: .rounded))
+                                .foregroundStyle(.yellow)
+                                .padding(.horizontal, 10).padding(.vertical, 3)
+                                .background(.black.opacity(0.75), in: Capsule())
+                                .position(x: pos.x, y: pos.y - 54)
                         }
                     }
 

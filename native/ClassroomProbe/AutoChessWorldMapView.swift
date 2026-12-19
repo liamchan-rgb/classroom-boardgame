@@ -1962,6 +1962,10 @@ enum AutoChessVisualAudit {
                 coord.choreographer.units[i].isMoving = (i == 0)
             }
             coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.22)
+            // Showcase pure-Metal 3D projectile & shockwave ring in solo combat!
+            coord.choreographer.projectiles = [
+                AutoChessProjectileFX(id: UUID(), clipID: "fire_orb", playedAt: Date().addingTimeInterval(-0.14), from: CGPoint(x: 340, y: 455), to: CGPoint(x: 920, y: 495), pixelScale: 1.2, delay: 0, flight: 0.34, arc: 55)
+            ]
         }
         warmSync()
         savePNG(renderStageImage(), name: "04_combat_meadow_solo_boss_shield.png")
@@ -2245,6 +2249,12 @@ enum AutoChessVisualAudit {
             ]
             coord.choreographer.craters = [
                 AutoChessGroundCrater(id: UUID(), x: 845, y: 505, scale: 1.08, createdAt: now.addingTimeInterval(-0.6), tint: .orange)
+            ]
+            coord.choreographer.projectiles = [
+                AutoChessProjectileFX(id: UUID(), clipID: "frost_bolt", playedAt: now.addingTimeInterval(-0.14), from: CGPoint(x: 1120, y: 465), to: CGPoint(x: 790, y: 472), pixelScale: 1.2, delay: 0, flight: 0.32, arc: 35)
+            ]
+            coord.choreographer.fxList = [
+                AutoChessStageFX(id: UUID(), clipID: "holy_sunburst_39", playedAt: now.addingTimeInterval(-0.16), anchor: CGPoint(x: 420, y: 495), pixelScale: 1.4, direction: 1, ownerUnitID: nil)
             ]
             coord.choreographer.activeInterTeamBanner = ("💥 全垒打！红队把小怪拍飞砸进了蓝队阵地！", now)
         }

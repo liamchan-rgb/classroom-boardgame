@@ -1832,4 +1832,212 @@ enum VoxelSculptedLibrary {
         g.fillBox(xRange: 2...2, yRange: 1...10, zRange: 6...6, rune)
         return VoxelMesher.mesh(g, originOffset: SIMD3(-2.5, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
     }
+
+    // MARK: - 8. Pure-Metal 3D Combat Gadgets, Impact Craters, Open Crate & FX Primitives
+
+    static func buildCombatGadgetBomb() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 11, sizeY: 11, sizeZ: 13)
+        let iron = VoxelCell(hex: 0x2F323A)
+        let ironHi = VoxelCell(hex: 0x4E5361)
+        let fuse = VoxelCell(hex: 0xC9A874)
+        g.fillSphere(cx: 5, cy: 5, cz: 4.6, rx: 4.4, ry: 4.4, rz: 4.2) { x, y, z, _ in
+            (z >= 7 && x <= 5 && y <= 5) ? ironHi : iron
+        }
+        // Brass collar + curved fuse + glowing spark tip
+        g.fillBox(xRange: 4...6, yRange: 4...6, zRange: 8...9, gold)
+        g.set(5, 5, 10, fuse)
+        g.set(6, 5, 11, fuse)
+        g.fillBox(xRange: 7...8, yRange: 5...5, zRange: 11...12, glowFire)
+        g.set(7, 5, 12, glowFireCore)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5.5, -5.5, -5.0), voxelScale: 1.0)
+    }
+
+    static func buildCombatGadgetFrostCrystal() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 11, sizeY: 11, sizeZ: 14)
+        let iceDark = VoxelCell(hex: 0x3D94D4)
+        let iceMid = VoxelCell(hex: 0x7FE4FF, material: .emissive)
+        let iceBright = VoxelCell(hex: 0xE6FAFF, material: .emissive)
+        g.fillBox(xRange: 4...6, yRange: 4...6, zRange: 2...10, iceMid)
+        g.fillBox(xRange: 5...5, yRange: 5...5, zRange: 1...12, iceBright)
+        g.set(5, 5, 13, iceBright)
+        g.fillBox(xRange: 2...3, yRange: 4...6, zRange: 3...7, iceDark)
+        g.set(2, 5, 8, iceMid)
+        g.fillBox(xRange: 7...8, yRange: 5...6, zRange: 4...9, iceDark)
+        g.set(8, 5, 10, iceMid)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5.5, -5.5, -6.5), voxelScale: 1.0)
+    }
+
+    static func buildCombatGadgetGiantPotion() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 13)
+        let cork = VoxelCell(hex: 0xA87643)
+        let glass = VoxelCell(hex: 0xE8F6FF, alpha: 185, material: .translucent)
+        let liquid = VoxelCell(hex: 0xFF5D2A, material: .emissive)
+        let liquidHi = VoxelCell(hex: 0xFFD95A, material: .emissive)
+        g.fillSphere(cx: 4.5, cy: 4.5, cz: 4.2, rx: 3.9, ry: 3.9, rz: 3.6) { _, _, z, d in
+            if z <= 5 && d <= 0.85 { return z == 5 ? liquidHi : liquid }
+            return glass
+        }
+        g.fillBox(xRange: 3...6, yRange: 3...6, zRange: 8...9, glass)
+        g.fillBox(xRange: 4...5, yRange: 4...5, zRange: 10...11, cork)
+        g.fillBox(xRange: 3...6, yRange: 3...6, zRange: 8...8, gold)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5.0, -5.0, -5.5), voxelScale: 1.0)
+    }
+
+    static func buildCombatGadgetTailwindDrum() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 12, sizeY: 10, sizeZ: 10)
+        let drumRed = VoxelCell(hex: 0xCC3C2F)
+        let skin = VoxelCell(hex: 0xFAF0D7)
+        let ribbon = VoxelCell(hex: 0x62F0FF, material: .emissive)
+        g.fillCylinder(cx: 5.5, cy: 4.5, z0: 2, z1: 7, radius: 4.2) { _, _, z, d in
+            if z == 2 || z == 7 { return d > 0.72 ? gold : skin }
+            return (z == 4 || z == 5) ? gold : drumRed
+        }
+        g.fillBox(xRange: 9...11, yRange: 4...5, zRange: 4...5, ribbon)
+        g.set(11, 4, 6, ribbon)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-6.0, -5.0, -4.5), voxelScale: 1.0)
+    }
+
+    static func buildCombatGadgetCandy() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 13, sizeY: 7, sizeZ: 7)
+        let pink = VoxelCell(hex: 0xFF72B6)
+        let cream = VoxelCell(hex: 0xFFF4D6)
+        let wrap = VoxelCell(hex: 0xFFD94A)
+        g.fillSphere(cx: 6, cy: 3, cz: 3, rx: 3.2, ry: 2.6, rz: 2.6) { x, _, _, _ in
+            x % 2 == 0 ? pink : cream
+        }
+        g.fillBox(xRange: 0...2, yRange: 2...4, zRange: 2...4, wrap)
+        g.fillBox(xRange: 10...12, yRange: 2...4, zRange: 2...4, wrap)
+        g.set(0, 3, 3, pink); g.set(12, 3, 3, pink)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-6.5, -3.5, -3.5), voxelScale: 1.0)
+    }
+
+    static func buildCombatImpactCrater() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 16, sizeZ: 3)
+        let charDark = VoxelCell(hex: 0x2E2824)
+        let charMid = VoxelCell(hex: 0x4E443B)
+        let scorchRim = VoxelCell(hex: 0x736456)
+        let core = VoxelCell(hex: 0xFFF0D4, material: .emissive)
+        let c: Float = 7.5
+        for y in 0...15 {
+            for x in 0...15 {
+                let dx = Float(x) - c, dy = Float(y) - c
+                let d = sqrt(dx * dx + dy * dy) + (fHash(x, y, 3) - 0.5) * 1.4
+                if d >= 5.2 && d <= 7.2 {
+                    g.set(x, y, 0, charMid)
+                    if fHash(x, y, 9) > 0.45 { g.set(x, y, 1, scorchRim) }
+                } else if d >= 2.6 && d < 5.2 {
+                    g.set(x, y, 0, charDark)
+                } else if d < 2.6 && (x + y) % 2 == 0 {
+                    g.set(x, y, 0, core)
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -8, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatCrateOpen() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 14)
+        // Base chest box with open golden glow interior
+        g.fillBox(xRange: 1...12, yRange: 1...10, zRange: 0...6) { x, y, z in
+            let isWall = x == 1 || x == 12 || y == 1 || y == 10 || z == 0
+            if !isWall { return nil }
+            let isRim = x == 1 || x == 12 || y == 1 || y == 10 || z == 0 || z == 6
+            return isRim ? gold : ((x + z) % 2 == 0 ? woodMid : woodLight)
+        }
+        // Dazzling golden treasure core overflowing inside
+        g.fillBox(xRange: 3...10, yRange: 3...8, zRange: 2...7, glowWarm)
+        g.fillBox(xRange: 5...8, yRange: 4...7, zRange: 8...9, glowFireCore)
+        // Flipped-open lid at back (+Y)
+        g.fillBox(xRange: 1...12, yRange: 10...11, zRange: 7...12) { x, _, z in
+            (x == 1 || x == 12 || z == 12) ? gold : woodMid
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildVoxelFXBolt() -> VoxelMeshData {
+        // Streamlined glowing arrow/bolt pointing along +Y
+        var g = VoxelGrid(sizeX: 3, sizeY: 10, sizeZ: 3)
+        let core = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        let body = VoxelCell(hex: 0xFFE6A0, material: .emissive)
+        g.fillBox(xRange: 1...1, yRange: 0...6, zRange: 1...1, body)
+        g.fillBox(xRange: 1...1, yRange: 7...9, zRange: 1...1, core)
+        g.set(0, 6, 1, body); g.set(2, 6, 1, body)
+        g.set(1, 6, 0, body); g.set(1, 6, 2, body)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-1.5, -5.0, -1.5), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXOrb() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 5, sizeY: 5, sizeZ: 5)
+        let core = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        g.fillSphere(cx: 2, cy: 2, cz: 2, rx: 2.1, ry: 2.1, rz: 2.1) { _, _, _, _ in core }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-2.5, -2.5, -2.5), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXSparkCube() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 2, sizeY: 2, sizeZ: 2)
+        let c = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        g.fillBox(xRange: 0...1, yRange: 0...1, zRange: 0...1, c)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-1.0, -1.0, -1.0), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXShockRing() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 18, sizeY: 18, sizeZ: 2)
+        let bright = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        let outer = VoxelCell(hex: 0xFFE9C0, alpha: 210, material: .translucent)
+        let c: Float = 8.5
+        for y in 0...17 {
+            for x in 0...17 {
+                let d = hypot(Float(x) - c, Float(y) - c)
+                if d >= 6.8 && d <= 8.4 {
+                    g.set(x, y, 0, bright)
+                } else if d >= 5.2 && d < 6.8 {
+                    g.set(x, y, 0, outer)
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-9.0, -9.0, 0), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXPillar() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 18)
+        let core = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        let veil = VoxelCell(hex: 0xE6F4FF, alpha: 185, material: .translucent)
+        let c: Float = 4.5
+        for z in 0...17 {
+            for y in 0...9 {
+                for x in 0...9 {
+                    let d = hypot(Float(x) - c, Float(y) - c)
+                    if d >= 1.2 && d <= 2.3 && z % 2 == 0 {
+                        g.set(x, y, z, core)
+                    } else if d >= 2.8 && d <= 4.1 {
+                        g.set(x, y, z, veil)
+                    }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5.0, -5.0, 0), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXBarrierRing() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 18, sizeY: 18, sizeZ: 3)
+        let shell = VoxelCell(hex: 0xD8FAFF, alpha: 180, material: .translucent)
+        let rune = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        let c: Float = 8.5
+        for y in 0...17 {
+            for x in 0...17 {
+                let d = hypot(Float(x) - c, Float(y) - c)
+                if d >= 7.0 && d <= 8.3 {
+                    let ang = atan2(Float(y) - c, Float(x) - c)
+                    let seg = Int(((ang + Float.pi) / (Float.pi * 2.0)) * 12.0)
+                    if seg % 3 == 0 {
+                        g.set(x, y, 1, rune)
+                    } else {
+                        g.set(x, y, 0, shell)
+                        g.set(x, y, 2, shell)
+                    }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-9.0, -9.0, -1.5), voxelScale: 1.0)
+    }
 }

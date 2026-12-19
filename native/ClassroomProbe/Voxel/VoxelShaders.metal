@@ -674,22 +674,32 @@ fragment float4 voxelTerrainFragment(
         float bVal = clamp(0.5 + 0.34 * n1 + 0.22 * n2 + edgeJitter, 0.0, 1.0);
         float autumnW = smoothstep(0.55, 0.74, bVal) * 0.82;
         float blossomW = (1.0 - smoothstep(0.24, 0.43, bVal)) * 0.74;
+        float highlandW = 0.0;
         float sanctumW = 0.0;
-        for (int bi = 0; bi < 4; bi++) {
-            if (tu.bossPoints[bi].z > 0.5) {
-                float dist = length(wp - tu.bossPoints[bi].xy) + edgeJitter * 8.0;
-                sanctumW = max(sanctumW, (1.0 - smoothstep(5.5, 14.5, dist)) * 0.84);
+        if (tu.biomeParams.w > 0.5) {
+            // In combat arena mode, tu.bossPoints[0] carries local map biome biases: (autumn, blossom, highland, stoneStyle)
+            autumnW = clamp(tu.bossPoints[0].x + (vtNoise(wp * 0.12 + phase) - 0.5) * 0.25, 0.0, 1.0);
+            blossomW = clamp(tu.bossPoints[0].y + (vtNoise(wp * 0.14 - phase) - 0.5) * 0.25, 0.0, 1.0);
+            highlandW = clamp(tu.bossPoints[0].z, 0.0, 1.0);
+        } else {
+            for (int bi = 0; bi < 4; bi++) {
+                if (tu.bossPoints[bi].z > 0.5) {
+                    float dist = length(wp - tu.bossPoints[bi].xy) + edgeJitter * 8.0;
+                    sanctumW = max(sanctumW, (1.0 - smoothstep(5.5, 14.5, dist)) * 0.84);
+                }
             }
         }
 
-        float3 meadowCol  = mix(float3(0.29, 0.52, 0.21), float3(0.41, 0.64, 0.26), vtNoise(wp * 0.14));
-        float3 autumnCol  = mix(float3(0.56, 0.46, 0.20), float3(0.68, 0.52, 0.22), vtNoise(wp * 0.16 + 3.1));
-        float3 blossomCol = mix(float3(0.32, 0.58, 0.28), float3(0.46, 0.68, 0.34), vtNoise(wp * 0.18 + 7.4));
-        float3 sanctumCol = mix(float3(0.20, 0.33, 0.24), float3(0.27, 0.40, 0.30), vtNoise(wp * 0.15 + 11.2));
+        float3 meadowCol   = mix(float3(0.29, 0.52, 0.21), float3(0.41, 0.64, 0.26), vtNoise(wp * 0.14));
+        float3 autumnCol   = mix(float3(0.58, 0.44, 0.16), float3(0.76, 0.51, 0.19), vtNoise(wp * 0.16 + 3.1));
+        float3 blossomCol  = mix(float3(0.32, 0.59, 0.28), float3(0.50, 0.72, 0.36), vtNoise(wp * 0.18 + 7.4));
+        float3 highlandCol = mix(float3(0.20, 0.36, 0.26), float3(0.29, 0.46, 0.34), vtNoise(wp * 0.16 + 5.7));
+        float3 sanctumCol  = mix(float3(0.20, 0.33, 0.24), float3(0.27, 0.40, 0.30), vtNoise(wp * 0.15 + 11.2));
 
         col = meadowCol;
         col = mix(col, autumnCol, autumnW);
         col = mix(col, blossomCol, blossomW);
+        col = mix(col, highlandCol, highlandW * 0.88);
         col = mix(col, sanctumCol, sanctumW);
 
         // Rich clover cushions, micro grass-blade texture & biome petals/wildflowers
@@ -829,10 +839,14 @@ fragment float4 voxelTerrainFragment(
         float ang = atan2(ac.y, ac.x);
 
         // Outer carved colosseum curb ring & inner fighting circle
+        float stoneStyle = tu.bossPoints[0].w;
         float outerRing = smoothstep(0.035, 0.0, abs(dEll - 0.95));
         float innerRing = smoothstep(0.028, 0.0, abs(dEll - 0.47));
         float radialSpokes = smoothstep(0.035, 0.0, abs(fract(ang * 1.90986 + 0.5) - 0.5)) * smoothstep(0.42, 0.48, dEll) * (1.0 - smoothstep(0.91, 0.96, dEll));
-        float3 curbTint = isFinal ? float3(0.18, 0.14, 0.22) : (isSky ? float3(0.88, 0.82, 0.62) : float3(0.56, 0.52, 0.44));
+        float3 curbTint = isFinal ? float3(0.18, 0.14, 0.22)
+                        : (isSky ? float3(0.88, 0.82, 0.62)
+                        : (stoneStyle > 1.5 ? float3(0.40, 0.44, 0.49)
+                        : (stoneStyle > 0.5 ? float3(0.64, 0.48, 0.32) : float3(0.56, 0.52, 0.44))));
         col = mix(col, curbTint, max(outerRing * 0.78, max(innerRing * 0.48, radialSpokes * 0.26)));
 
         // Subtle glowing arcane battle runes
@@ -842,7 +856,9 @@ fragment float4 voxelTerrainFragment(
         float outerRune = smoothstep(0.018, 0.0, abs(dEll - 0.88)) * smoothstep(0.35, 0.75, sin(ang * 32.0 - ct * 0.22));
         float3 runeCol = isFinal
             ? float3(1.0, 0.36, 0.18)
-            : (isSky ? float3(0.36, 0.92, 1.0) : float3(1.0, 0.84, 0.40));
+            : (isSky ? float3(0.36, 0.92, 1.0)
+            : (stoneStyle > 1.5 ? float3(0.55, 0.82, 1.0)
+            : (tu.bossPoints[0].y > 0.55 ? float3(1.0, 0.72, 0.88) : float3(1.0, 0.84, 0.40))));
         col += runeCol * ((runeBand * 0.42 + outerRune * 0.26) * pulse);
 
         if (isFinal) {
