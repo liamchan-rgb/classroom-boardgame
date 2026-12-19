@@ -94,6 +94,38 @@ struct VoxelHeroStyle: Hashable {
             star: max(1, hero.star)
         )
     }
+
+    /// Generic constructor shared by Classic Meadow, 7 Classroom Mini-Games & Trial Tower.
+    static func fromGeneric(
+        archetype: VoxelHeroArchetype,
+        sideIndex: Int,
+        hairColor: String? = nil,
+        star: Int = 2
+    ) -> VoxelHeroStyle {
+        let bodies: [UInt32] = [0x3A6EC4, 0xD45042, 0x7A4EC7, 0x2F9E66, 0xE08B32, 0x3CA0B8]
+        let capes: [UInt32] = [0x1F4382, 0x8F2B22, 0x4A2B85, 0x1B633F, 0x995617, 0x1E657A]
+        let hairs: [UInt32] = [0x59361F, 0xE8C87A, 0x302930, 0xA64B2A, 0xD6DFEB, 0x6E4826]
+        let idx = abs(sideIndex) % bodies.count
+        let bodyHex = bodies[idx]
+        let capeHex = capes[idx]
+        var hairHex = hairs[idx]
+        if let hc = hairColor?.lowercased() {
+            if hc.contains("silver") || hc.contains("white") { hairHex = 0xDCE3EB }
+            else if hc.contains("gold") || hc.contains("blond") || hc.contains("amber") { hairHex = 0xECC86A }
+            else if hc.contains("black") || hc.contains("dark") { hairHex = 0x2A252C }
+            else if hc.contains("red") || hc.contains("auburn") { hairHex = 0xB8462A }
+            else if hc.contains("blue") { hairHex = 0x447EC7 }
+            else if hc.contains("chestnut") || hc.contains("brown") { hairHex = 0x6B4024 }
+        }
+        let accentHex: UInt32 = star >= 4 ? 0xFFD95A : (archetype == .mage ? 0x7DF4FF : 0xF5C542)
+        let weaponHex: UInt32 = archetype == .mage ? 0x62E6FF : (archetype == .ranger ? 0xB57941 : (archetype == .paladin ? 0xFFF2B2 : 0xDCE9F5))
+        let shieldHex: UInt32? = (archetype == .knight) ? bodyHex : (archetype == .paladin ? 0xF2EFE6 : nil)
+        return VoxelHeroStyle(
+            archetype: archetype, bodyHex: bodyHex, capeHex: capeHex,
+            hairHex: hairHex, skinHex: 0xFCD6B5, accentHex: accentHex,
+            weaponHex: weaponHex, shieldHex: shieldHex, star: max(1, star)
+        )
+    }
 }
 
 // MARK: - 2× Micro-Voxel Tree & Biome Flora Kinds

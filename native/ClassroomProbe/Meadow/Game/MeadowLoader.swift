@@ -89,7 +89,10 @@ enum MeadowLoader {
                        "SkyTreeGold", "SkyTreeBlossom", "SkyCrystalCluster", "SkyMarblePillar"]
                     + HeroFrames.atlasNames).sorted()
                 for (index, name) in names.enumerated() {
-                    guard let image = (HeroFrames.isGenerated(name) ? HeroFrames.image(named: name) : UIImage(named: name))?.cgImage else { throw ShadowLabError.setup("素材缺失：\(name)") }
+                    let sourceImg = HeroFrames.isGenerated(name)
+                        ? HeroFrames.image(named: name)
+                        : (VoxelSpriteBaker.shared.worldAssetImage(named: name) ?? UIImage(named: name))
+                    guard let image = sourceImg?.cgImage else { throw ShadowLabError.setup("素材缺失：\(name)") }
                     images[name] = image
                     report(0.28 + Double(index + 1) / Double(names.count) * 0.13, "准备场景素材")
                 }

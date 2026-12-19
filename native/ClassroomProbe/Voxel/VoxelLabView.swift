@@ -85,6 +85,23 @@ final class VoxelLabController: ObservableObject {
         importedInfo = nil
     }
 
+    func applyImportedAsHero() {
+        guard let info = importedInfo, let mesh = renderer?.importedMeshData else { return }
+        VoxelCustomAppearanceStore.shared.setHeroOverride(name: info.name, mesh: mesh)
+        alertMessage = "已将 \(info.name) 设为全局 3D 英雄外观（自走棋大地图、战斗、小游戏与经典模式实时生效）！"
+    }
+
+    func applyImportedAsBoss() {
+        guard let info = importedInfo, let mesh = renderer?.importedMeshData else { return }
+        VoxelCustomAppearanceStore.shared.setBossOverride(name: info.name, mesh: mesh)
+        alertMessage = "已将 \(info.name) 设为全局 3D Boss 外观！"
+    }
+
+    func resetCustomAppearances() {
+        VoxelCustomAppearanceStore.shared.clearOverrides()
+        alertMessage = "已恢复默认 3D 精雕英雄与 Boss 外观。"
+    }
+
     func makeSampleVoxData() -> Data {
         let chest = VoxelProceduralAssets.buildSampleTreasureChestVox()
         return VoxExporter.export(chest)
@@ -276,6 +293,10 @@ struct VoxelLabView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "cube.fill").foregroundStyle(.yellow)
                     Text(info.name).lineLimit(1)
+                    Button("设为英雄") { controller.applyImportedAsHero() }
+                        .buttonStyle(.borderedProminent).tint(.green).controlSize(.mini)
+                    Button("设为Boss") { controller.applyImportedAsBoss() }
+                        .buttonStyle(.borderedProminent).tint(.orange).controlSize(.mini)
                     Button {
                         controller.clearImported()
                     } label: {
@@ -287,6 +308,11 @@ struct VoxelLabView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.black.opacity(0.6), in: Capsule())
+            } else if VoxelCustomAppearanceStore.shared.heroOverrideName != nil || VoxelCustomAppearanceStore.shared.bossOverrideName != nil {
+                Button("恢复默认外观") { controller.resetCustomAppearances() }
+                    .font(.system(size: 11.5, weight: .bold))
+                    .buttonStyle(.bordered)
+                    .tint(.yellow)
             }
 
             Button {

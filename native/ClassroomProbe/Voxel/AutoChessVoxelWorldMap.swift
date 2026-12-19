@@ -845,11 +845,19 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         stateLock.unlock()
     }
 
+    private var cachedCustomRev: Int = -1
+
     private func heroGPU(for style: VoxelHeroStyle) -> VoxelMapGPUMesh {
+        let rev = VoxelCustomAppearanceStore.shared.revision
         stateLock.lock()
+        if cachedCustomRev != rev {
+            cachedCustomRev = rev
+            heroMeshCache.removeAll()
+        }
         if let cached = heroMeshCache[style] { stateLock.unlock(); return cached }
         stateLock.unlock()
-        let gpu = makeGPU(VoxelSculptedLibrary.buildSculptedHero(style: style))
+        let data = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
+        let gpu = makeGPU(data)
         stateLock.lock()
         heroMeshCache[style] = gpu
         stateLock.unlock()

@@ -302,6 +302,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
     private var heroMeshCache: [VoxelHeroStyle: VoxelCombatGPUMesh] = [:]
     private var monsterMeshCache: [String: VoxelCombatGPUMesh] = [:]
     private var bossMeshCache: [String: VoxelCombatGPUMesh] = [:]
+    private var cachedCustomRev: Int = -1
 
     private var terrainBuffer: MTLBuffer?
     private var terrainVertexCount = 0
@@ -484,11 +485,24 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         meshLibrary["fireflyCyan"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0x80F4FF))
     }
 
+    private func syncCustomAppearanceRevision() {
+        let rev = VoxelCustomAppearanceStore.shared.revision
+        stateLock.lock()
+        if cachedCustomRev != rev {
+            cachedCustomRev = rev
+            heroMeshCache.removeAll()
+            bossMeshCache.removeAll()
+        }
+        stateLock.unlock()
+    }
+
     private func heroGPU(_ style: VoxelHeroStyle) -> VoxelCombatGPUMesh {
+        syncCustomAppearanceRevision()
         stateLock.lock()
         if let hit = heroMeshCache[style] { stateLock.unlock(); return hit }
         stateLock.unlock()
-        let gpu = makeGPU(VoxelSculptedLibrary.buildSculptedHero(style: style))
+        let data = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
+        let gpu = makeGPU(data)
         stateLock.lock()
         heroMeshCache[style] = gpu
         stateLock.unlock()
@@ -496,11 +510,17 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
     }
 
     private func monsterGPU(_ species: String, isBoss: Bool) -> VoxelCombatGPUMesh {
+        syncCustomAppearanceRevision()
         stateLock.lock()
         if isBoss, let hit = bossMeshCache[species] { stateLock.unlock(); return hit }
         if !isBoss, let hit = monsterMeshCache[species] { stateLock.unlock(); return hit }
         stateLock.unlock()
-        let data = isBoss ? VoxelSculptedLibrary.buildSculptedBoss(species: species) : VoxelSculptedLibrary.buildSculptedMonster(species: species)
+        let data: VoxelMeshData
+        if isBoss, let custom = VoxelCustomAppearanceStore.shared.bossOverride?.mesh {
+            data = custom
+        } else {
+            data = isBoss ? VoxelSculptedLibrary.buildSculptedBoss(species: species) : VoxelSculptedLibrary.buildSculptedMonster(species: species)
+        }
         let gpu = makeGPU(data)
         stateLock.lock()
         if isBoss { bossMeshCache[species] = gpu } else { monsterMeshCache[species] = gpu }
@@ -1143,13 +1163,14 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             ), castShadow))
         }
 
-        // Live 3D sculpted Heroes (Mode 2: breathe, stride, cape flutter, slash, hurt recoil, KO fall!)
+        // Live 3D sculpted Heroes (Mode 2: breathe, stride, cape flutter, class-distinct attack, hurt recoil, victory cheer, KO fall!)
         for h in snap.heroes {
             let gpu = heroGPU(h.style)
             let wp = AutoChessCombatProjection.screenToWorld(h.screenPos, z: 0)
             let yaw: Float = h.facing >= 0 ? 0.92 : -0.92
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
-            let heroAnim = SIMD4<Float>(2, 10.5, h.actionProgress, h.moveIntensity)
+            let atkSpeed: Float = h.style.archetype == .ranger ? 12.5 : (h.style.archetype == .mage ? 8.5 : 10.5)
+            let heroAnim = SIMD4<Float>(2, atkSpeed, h.actionProgress, h.moveIntensity)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
                 model: m, normalMatrix: m, tint: h.tint,
                 params: SIMD4(0.16, 1.0, h.flashWhite, h.animPhase),

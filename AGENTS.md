@@ -1,3 +1,11 @@
+## 全应用 3D 体素画风统一（经典模式 + 7 款小游戏 + 试炼之塔 + 职业动作/.vox 外观 + iPad IPA，2026-12-19，基于 `e485edb`，未改版本号、未存档）
+
+响应用户要求（「都做」），零改动 `GameCore` 与旧存档，完成全工程 3D 体素收官并打包未签名 iPad Release IPA：
+- **共享纯 Metal 烘焙器与 `.vox` 自定义外观库**（新增 `native/ClassroomProbe/Voxel/VoxelSpriteBaker.swift`，已注册进 `generate_xcode_project.py` / `project.pbxproj`）：新增线程安全 `VoxelCustomAppearanceStore`（全局 `.vox` 英雄/Boss 网格覆盖及版本号同步）与 `VoxelSpriteBaker`（透明背景、`512×512` 柔和自阴影、GPU `animParams`、`NSCache` 缓存 3D 英雄/怪物/Boss 精灵、经典大地图地标与生态资产及 7 套 3D 竞技场舞台背景）。
+- **职业细分攻击、胜利欢呼与 `.vox` 角色/Boss 绑定**（`VoxelShaders.metal`、`VoxelSculptedLibrary.swift`、`AutoChessStageView.swift`、`AutoChessVoxelCombatStage.swift`、`AutoChessVoxelWorldMap.swift`、`VoxelLabRenderer.swift`、`VoxelLabView.swift`）：Mode 2 英雄新增 **胜利欢呼跳跃 (`act ∈ (1.22, 1.48]`)** 与三类职业攻击动作（骑士/圣骑双手重劈、游侠拉弓放箭后坐、法师举杖聚能施法）；`VoxelLabView` 导入 `.vox` 后新增一键「设为英雄 / 设为 Boss / 恢复默认外观」按钮，实时同步自走棋大地图、战斗舞台、小游戏与经典模式。
+- **7 款课堂小游戏、无尽试炼塔与经典模式全接入**（`ClassroomMiniGames.swift`、`MeadowLoader.swift`、`MeadowShadowRenderer.swift`、`MeadowPartyStageView.swift`、`MeadowBattleActorView.swift`）：全部 7 款小游戏与 `TrialTowerBiome` 10 层舞台切换为 3D 体素竞技场底图，并升级 `HD2DBattleHero` / `HD2DMonster` 渲染 3D 体素角色；经典模式大地图优先从 `VoxelSpriteBaker.worldAssetImage` 加载精雕地标/树木/植被/小动物（未映射的道路/水面/UI 无缝回退），经典回合战斗同步切换为 3D 体素底图、3D 英雄与 3D 怪物/Boss。
+- **验证与产物**：`generate_xcode_project.py` + `validate_xcode_project.py`（115 Swift 源码）、`scripts/local-build.sh test`（`ProbeCore` 11/11、`ClassroomGameCoreTests` 73/73）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通 `v8` `-autoChessVisualReview` 与 `-voxelVisualReview`（`autochess-voxel-audit-v8` / `voxel-lab-audit-v8`）；`scripts/local-build.sh ipa` 成功生成供 SideStore 侧载 iPad 真机实测的未签名 Release IPA：`artifacts/ClassroomStage2-v0.32.4-e485edbc-dirty-unsigned.ipa`（SHA256 `adb05a1f0980675aab8e54338d3b17b1aacac0f04ed0e071698958c6c9d8e5c0`）；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上实际安装 IPA 并交互实测经典模式大地图/回合战、7 款小游戏、试炼之塔及 `.vox` 角色替换在连续运行下的首帧耗时、30/60fps 帧率与内存峰值。
+
 ## 全战斗美术 100% 纯 Metal 3D 体素化与 7 套实地环境动态匹配舞台升级（2026-12-19，基于 `10b7f22`，未改版本号、未存档）
 
 响应用户反馈（「怪物被打飞的时候还有战斗的各种美术没有替换到位，战斗舞台根据实地环境进行一定的匹配搭建，减少重复感」），零改动 `GameCore` 与旧存档：

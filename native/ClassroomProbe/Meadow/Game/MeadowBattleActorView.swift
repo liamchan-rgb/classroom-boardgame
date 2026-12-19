@@ -305,15 +305,27 @@ final class MeadowBattleActorView: UIView {
     private func updatePixelFrame() {
         guard pixelActive else { pixelView.isHidden = true; pixelFXView.isHidden = true; return }
         pixelFrame = pixelFrameFor(clip: currentPose.clip, progress: currentPose.progress)
-        // Called every frame for up to 7 heroes: only touch the layer when the picture actually changes.
-        if pixelView.image !== pixelFrame?.tall { pixelView.image = pixelFrame?.tall }
-        if let fx = pixelFrame?.fx, !fx.isEmpty, alpha > 0.01 {
-            let phase = fx[Int(CACurrentMediaTime() * 8) % fx.count]
-            let k = pixelView.bounds.width / 256, origin = pixelView.frame.origin
-            if pixelFXView.image !== phase.image { pixelFXView.image = phase.image }
-            pixelFXView.frame = CGRect(x: origin.x + phase.rect.minX * k, y: origin.y + phase.rect.minY * k, width: phase.rect.width * k, height: phase.rect.height * k)
-            pixelFXView.isHidden = false
-        } else { pixelFXView.isHidden = true }
+        // Pure-Metal 3D Voxel Hero inside Classic Battle!
+        let arch: VoxelHeroArchetype = isStaff ? .mage : (isBow ? .ranger : (isGreatSword ? .paladin : .knight))
+        let seedStr = pixelLookOverride?.hairColor ?? hairID ?? "p1"
+        let sideIdx = abs(seedStr.unicodeScalars.reduce(0) { $0 + Int($1.value) }) % 6
+        let style = VoxelHeroStyle.fromGeneric(archetype: arch, sideIndex: sideIdx, hairColor: pixelLookOverride?.hairColor, star: 2)
+        let vPose: VoxelSpritePose = {
+            switch currentPose.clip {
+            case "attack": return .attack
+            case "guard": return .guard
+            case "hit": return .hurt
+            case "victory": return .victory
+            case "defeat": return .defeat
+            default: return .ready
+            }
+        }()
+        let desired = VoxelSpriteBaker.shared.heroImage(style: style, pose: vPose, mirrored: false) ?? pixelFrame?.tall
+        if pixelView.image !== desired {
+            pixelView.contentMode = .scaleAspectFit
+            pixelView.image = desired
+        }
+        pixelFXView.isHidden = true
         guard pixelView.isHidden else { return }
         pixelView.isHidden = false
         images.forEach { $0.isHidden = true }

@@ -136,7 +136,8 @@ struct AutoChessStageView: View {
                 return 0
             }()
             let moveW: Float = pose.isMoving ? 1.0 : 0.0
-            let actionState: Float = !heroAlive ? 2.0 : (hurtFlash > 0.05 ? -hurtFlash : atkProg)
+            let laneCleared = lane?.completed ?? false
+            let actionState: Float = !heroAlive ? 2.0 : (laneCleared ? 1.35 : (hurtFlash > 0.05 ? -hurtFlash : atkProg))
 
             if pose.isHero, let hero = heroesByID[pose.ownerID] {
                 let hIdx = heroIndexByID[hero.id] ?? 0

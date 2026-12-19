@@ -1421,6 +1421,34 @@ private enum HD2DSceneCache {
     private static let cache = NSCache<NSString, UIImage>()
 
     static func scene(for kind: MiniGameModel.Kind, towerBiome: TrialTowerBiome? = nil) -> UIImage? {
+        // Pure-Metal 3D Voxel arena backdrops matched to every mini-game & Trial Tower floor!
+        let (env, stage): (VoxelCombatEnvironment, Int) = {
+            if kind == .tower, let biome = towerBiome {
+                switch biome {
+                case .sunlitMeadow: return (.meadowRiverside, 1)
+                case .woodlandTrail: return (.meadowBlossomShrine, 2)
+                case .deepWoods: return (.meadowAutumnOutpost, 3)
+                case .sunlitArena: return (.skyCelestialDais, 4)
+                case .duskArena: return (.meadowAutumnOutpost, 5)
+                case .moonlitRuins: return (.meadowHighlandTower, 6)
+                case .emeraldAbyss: return (.meadowBlossomShrine, 7)
+                case .emberSanctum: return (.meadowObsidianSanctum, 8)
+                case .frostSanctum: return (.skyBastionSanctum, 9)
+                case .astralSanctum: return (.meadowObsidianSanctum, 10)
+                }
+            }
+            switch kind {
+            case .boss, .tower: return (.meadowObsidianSanctum, 4)
+            case .camp: return (.meadowRiverside, 1)
+            case .race: return (.meadowAutumnOutpost, 2)
+            case .memory: return (.meadowBlossomShrine, 3)
+            case .arena: return (.skyCelestialDais, 1)
+            case .brawl: return (.meadowHighlandTower, 4)
+            }
+        }()
+        if let voxelBG = VoxelSpriteBaker.shared.backdropImage(environment: env, stage: stage) {
+            return voxelBG
+        }
         let name: String = {
             if kind == .tower, let biome = towerBiome { return biome.baseSceneName }
             switch kind {
@@ -2026,52 +2054,59 @@ struct HD2DBattleHero: View {
     var actionAt: Date? = nil
     var ringColor: Color? = nil
 
-    @State private var sprite: PixelHeroAtlas.BattleSprite?
-    @State private var fallback: UIImage?
+    private var heroStyle: VoxelHeroStyle {
+        let arch: VoxelHeroArchetype = {
+            switch student.style {
+            case .bow: return .ranger
+            case .magic: return .mage
+            case .melee: return student.seat % 2 == 0 ? .knight : .paladin
+            }
+        }()
+        return VoxelHeroStyle.fromGeneric(archetype: arch, sideIndex: student.seat, hairColor: nil, star: 2)
+    }
 
     var body: some View {
         let boxW = height * (256.0 / 320.0)
-        TimelineView(.animation(minimumInterval: 1.0 / 15)) { ctx in
-            let frame = currentFrame(at: ctx.date)
+        TimelineView(.animation(minimumInterval: 1.0 / 20)) { ctx in
+            let now = ctx.date
+            let age = actionAt.map { now.timeIntervalSince($0) }
+            let pose: VoxelSpritePose = {
+                guard let age, age >= 0 else { return .ready }
+                switch action {
+                case .attack where age < 0.70: return .attack
+                case .victory where age < 1.35: return .victory
+                case .hurt where age < 0.55: return .hurt
+                default: return .ready
+                }
+            }()
+            let t = now.timeIntervalSinceReferenceDate + Double(student.seat) * 0.9
+            let bobY: CGFloat = pose == .victory
+                ? -CGFloat(abs(sin(t * 7.5))) * height * 0.08
+                : CGFloat(sin(t * 2.8)) * height * 0.012
+            let lungeX: CGFloat = {
+                guard pose == .attack, let age, age >= 0 && age < 0.42 else { return 0 }
+                return (mirrored ? -1 : 1) * CGFloat(sin(age / 0.42 * .pi)) * height * 0.12
+            }()
+            let voxelImg = VoxelSpriteBaker.shared.heroImage(style: heroStyle, pose: pose, mirrored: mirrored)
             ZStack(alignment: .bottom) {
                 if let ringColor {
-                    // Subtle battle target/team ground ring matching `MeadowTargetMarkerView`
                     Ellipse()
                         .fill(ringColor.opacity(0.18))
                         .overlay(Ellipse().stroke(ringColor.opacity(0.75), lineWidth: max(1.5, height * 0.014)))
                         .frame(width: boxW * 0.66, height: boxW * 0.20)
-                        .offset(y: -height * 0.09)
+                        .offset(y: -height * 0.08)
                 }
-                if let frame {
-                    ObliqueShadowView(image: frame.canvas, width: boxW * 0.92, height: boxW * 0.92, mirrored: mirrored)
-                        .offset(y: -height * 0.11)
-                    Image(uiImage: frame.tall)
+                if let voxelImg {
+                    Ellipse()
+                        .fill(Color.black.opacity(0.28))
+                        .frame(width: boxW * 0.64, height: boxW * 0.16)
+                        .offset(x: lungeX * 0.7, y: -height * 0.08)
+                    Image(uiImage: voxelImg)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(.high)
                         .scaledToFit()
-                        .frame(width: boxW, height: height)
-                        .overlay(alignment: .topLeading) {
-                            if !frame.fx.isEmpty {
-                                let phase = frame.fx[Int(ctx.date.timeIntervalSinceReferenceDate * 8) % frame.fx.count]
-                                let k = boxW / 256.0
-                                Image(uiImage: phase.image)
-                                    .resizable()
-                                    .interpolation(.none)
-                                    .frame(width: phase.rect.width * k, height: phase.rect.height * k)
-                                    .offset(x: phase.rect.minX * k, y: phase.rect.minY * k)
-                            }
-                        }
-                        .scaleEffect(x: mirrored ? -1 : 1, y: 1)
-                } else if let fallback {
-                    ObliqueShadowView(image: fallback, width: boxW * 0.65, height: height * 0.68, mirrored: mirrored)
-                        .offset(y: -height * 0.10)
-                    Image(uiImage: fallback)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(height: height * 0.68)
-                        .scaleEffect(x: mirrored ? -1 : 1, y: 1)
-                        .offset(y: -height * 0.10)
+                        .frame(width: height * 0.88, height: height * 0.88)
+                        .offset(x: lungeX, y: bobY - height * 0.06)
                 } else {
                     MiniGameFace(student: student, size: height * 0.34, tint: ringColor ?? .white)
                         .offset(y: -height * 0.25)
@@ -2079,51 +2114,6 @@ struct HD2DBattleHero: View {
             }
             .frame(width: boxW, height: height)
         }
-        .onAppear(perform: load)
-        .onChange(of: student.id) { _, _ in load() }
-    }
-
-    private func load() {
-        let look = student.look
-        if PixelHeroAtlas.isBattleReady(look) {
-            sprite = PixelHeroAtlas.battle(look)
-        } else {
-            if let f = PixelHeroAtlas.fullBody(look, ready: { fallback = PixelHeroAtlas.fullBody(look) }) { fallback = f }
-            PixelHeroAtlas.prepare(battle: [look]) {
-                sprite = PixelHeroAtlas.battle(look)
-            }
-        }
-    }
-
-    private func currentFrame(at date: Date) -> PixelHeroAtlas.BattleSprite.Frame? {
-        guard let sprite else { return nil }
-        func pick(_ name: String, _ idx: Int) -> PixelHeroAtlas.BattleSprite.Frame? {
-            guard let list = sprite.frames[name], !list.isEmpty else { return nil }
-            return list[min(list.count - 1, max(0, idx))]
-        }
-        if let at = actionAt, action != .ready {
-            let age = date.timeIntervalSince(at)
-            if age >= 0 {
-                switch action {
-                case .attack where age < 0.85:
-                    if let list = sprite.frames[sprite.attack], !list.isEmpty {
-                        return list[min(list.count - 1, Int(age / 0.85 * Double(list.count)))]
-                    }
-                case .victory where age < 1.3:
-                    if let list = sprite.frames["victory"], !list.isEmpty {
-                        return list[min(list.count - 1, Int(age / 0.9 * Double(list.count)))]
-                    }
-                case .hurt where age < 0.55:
-                    if let list = sprite.frames["hurt"], !list.isEmpty {
-                        return list[min(list.count - 1, Int(age / 0.55 * Double(list.count)))]
-                    }
-                default: break
-                }
-            }
-        }
-        let t = date.timeIntervalSinceReferenceDate
-        let readyCount = max(1, sprite.frames["ready"]?.count ?? 2)
-        return pick("ready", Int(t * 2.2) % readyCount)
     }
 }
 
@@ -2176,7 +2166,20 @@ struct HD2DMonster: View {
             let enterFlashAlpha: Double = (!isDeath && !waitingToEnter && enterProgress < 0.42)
                 ? (1.0 - enterProgress / 0.42) * 0.55
                 : 0
+            let isBossSpecies: Bool = {
+                let l = id.lowercased()
+                return height >= 165 || l.contains("boss") || l.contains("treant") || l.contains("dragon") || l.contains("behemoth") || l.contains("phoenix") || l.contains("troll") || l.contains("king")
+            }()
+            let voxelPose: VoxelSpritePose = {
+                if let a = hurtAge, a >= 0 && a < 0.35 { return .hurt }
+                if let a = attackAge, a >= 0 && a < 0.65 { return .attack }
+                if let a = castAge, a >= 0 && a < 0.65 { return .attack }
+                return .ready
+            }()
             let image: UIImage? = {
+                if let v = VoxelSpriteBaker.shared.monsterImage(species: id, isBoss: isBossSpecies, pose: voxelPose, mirrored: mirrored) {
+                    return v
+                }
                 if isDeath {
                     let idx = MonsterVisualSpec.deathFrame(deathAge)
                     return MeadowMonsterFrames.image(id, index: idx, death: true)
@@ -2184,11 +2187,12 @@ struct HD2DMonster: View {
                 let idx = spec.frame(time: t, attackAge: attackAge, castAge: castAge, hurtAge: hurtAge)
                 return MeadowMonsterFrames.image(id, index: idx)
             }()
-            // Death frames are 512×320 vs motion 384×256: same vertical center-to-foot (112*s) and same left edge
-            // (`foot.x - 178.5*s`), so the wider death canvas extends +128*s to the right -> center shifts +0.25*height!
-            let drawH = isDeath ? height * (320.0 / 256.0) : height
-            let drawW = isDeath ? height * (512.0 / 256.0) : height * (384.0 / 256.0)
-            let deathShiftX: CGFloat = isDeath ? (mirrored ? -1 : 1) * height * 0.25 : 0
+            let usedVoxel = image != nil && VoxelSpriteBaker.shared.monsterImage(species: id, isBoss: isBossSpecies, pose: voxelPose, mirrored: mirrored) != nil
+            let deathFade: Double = isDeath ? max(0, 1.0 - deathAge / max(0.1, MonsterVisualSpec.deathDuration)) : 1.0
+            let drawH = usedVoxel ? height * 1.02 : (isDeath ? height * (320.0 / 256.0) : height)
+            let drawW = usedVoxel ? height * 1.02 : (isDeath ? height * (512.0 / 256.0) : height * (384.0 / 256.0))
+            let deathShiftX: CGFloat = (!usedVoxel && isDeath) ? (mirrored ? -1 : 1) * height * 0.25 : 0
+            let breatheY: CGFloat = (!isDeath && usedVoxel) ? CGFloat(sin(t * 2.8)) * height * 0.015 : 0
             let lungeX: CGFloat = {
                 guard !dead, let a = attackAge, a >= 0 && a < 0.65 else { return 0 }
                 let k = sin((a / 0.65) * .pi)
@@ -2198,14 +2202,16 @@ struct HD2DMonster: View {
                 if !deathFinished && !waitingToEnter {
                     if let image {
                         if !isDeath || deathAge < MonsterVisualSpec.deathDuration * 0.72 {
-                            ObliqueShadowView(image: image, width: height * 1.45, height: height, mirrored: mirrored)
-                                .opacity((isDeath ? max(0, 1 - deathAge / (MonsterVisualSpec.deathDuration * 0.72)) : 1) * enterAlpha)
+                            Ellipse()
+                                .fill(Color.black.opacity(0.28))
+                                .frame(width: height * 0.68, height: height * 0.16)
+                                .opacity(deathFade * enterAlpha)
                                 .frame(width: height * 1.5, height: height, alignment: .bottom)
                                 .offset(x: lungeX + enterOffsetX, y: -height * 0.04)
                         }
                         Image(uiImage: image)
                             .resizable()
-                            .interpolation(.none)
+                            .interpolation(usedVoxel ? .high : .none)
                             .scaledToFit()
                             .frame(width: drawW, height: drawH)
                             .overlay {
@@ -2213,7 +2219,7 @@ struct HD2DMonster: View {
                                     Image(uiImage: image)
                                         .resizable()
                                         .renderingMode(.template)
-                                        .interpolation(.none)
+                                        .interpolation(usedVoxel ? .high : .none)
                                         .scaledToFit()
                                         .frame(width: drawW, height: drawH)
                                         .foregroundStyle(
@@ -2223,9 +2229,9 @@ struct HD2DMonster: View {
                                         )
                                 }
                             }
-                            .scaleEffect(x: (mirrored ? -1 : 1) * enterScale, y: enterScale, anchor: .bottom)
-                            .offset(x: lungeX + enterOffsetX + deathShiftX, y: enterOffsetY)
-                            .opacity(enterAlpha)
+                            .scaleEffect(x: (usedVoxel ? 1 : (mirrored ? -1 : 1)) * enterScale, y: enterScale, anchor: .bottom)
+                            .offset(x: lungeX + enterOffsetX + deathShiftX, y: enterOffsetY + breatheY)
+                            .opacity(enterAlpha * (usedVoxel ? deathFade : 1.0))
                     } else {
                         Image(systemName: "pawprint.fill").font(.system(size: height * 0.45)).foregroundStyle(.brown)
                     }

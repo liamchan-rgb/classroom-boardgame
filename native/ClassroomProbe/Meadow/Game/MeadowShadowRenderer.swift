@@ -169,7 +169,9 @@ final class MeadowShadowRenderer: NSObject, MTKViewDelegate {
         var art = images
         func assetImage(_ name: String) -> CGImage? {
             if let cached = art[name] { return cached }
-            let loaded = (HeroFrames.isGenerated(name) ? HeroFrames.image(named: name) : UIImage(named: name))?.cgImage; art[name] = loaded; return loaded
+            let loaded = (HeroFrames.isGenerated(name)
+                ? HeroFrames.image(named: name)
+                : (VoxelSpriteBaker.shared.worldAssetImage(named: name) ?? UIImage(named: name)))?.cgImage; art[name] = loaded; return loaded
         }
         for (index, prop) in props.enumerated() {
             guard let asset = ShadowLabAsset(rawValue: prop.asset), let image = assetImage(prop.asset) else { throw ShadowLabError.setup("未配置投影素材：\(prop.asset)") }

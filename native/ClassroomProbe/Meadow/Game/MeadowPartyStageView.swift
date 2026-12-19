@@ -28,17 +28,21 @@ final class MeadowPartyStageView:UIView {
         guard value != theme else { return }
         theme = value
         let isSky = (value == .skyIsland)
-        if isSky, skyBackdrop == nil, let img = UIImage(named: "SkyBattleStageWide") {
-            let view = UIImageView(image: img)
+        let voxelEnv: VoxelCombatEnvironment = isSky ? .skyCelestialDais : .meadowRiverside
+        let bgImg = VoxelSpriteBaker.shared.backdropImage(environment: voxelEnv, stage: isSky ? 1 : 2) ?? UIImage(named: "SkyBattleStageWide")
+        if skyBackdrop == nil, let bgImg {
+            let view = UIImageView(image: bgImg)
             view.contentMode = .scaleAspectFill
             view.clipsToBounds = true
             view.layer.zPosition = -95
             world.addSubview(view)
             skyBackdrop = view
+        } else if let bgImg {
+            skyBackdrop?.image = bgImg
         }
-        skyBackdrop?.isHidden = !isSky
-        for p in plates { p.isHidden = isSky }
-        for wp in widePlates { wp.isHidden = isSky }
+        skyBackdrop?.isHidden = false
+        for p in plates { p.isHidden = true }
+        for wp in widePlates { wp.isHidden = true }
         backgroundColor = isSky ? UIColor(red: 0.44, green: 0.74, blue: 0.96, alpha: 1) : MeadowPreviewPalette.panel
         setNeedsLayout()
     }
@@ -50,7 +54,7 @@ final class MeadowPartyStageView:UIView {
         if let skyBackdrop {
             skyBackdrop.frame = CGRect(x: -w*654/1309, y: -159*CGFloat(zoom), width: w*2, height: ph)
         }
-        if theme == .skyIsland { return }
+        if theme == .skyIsland || skyBackdrop != nil { return }
         let wide=bounds.width/baseScale>CGFloat(worldWidth)*1.01
         if wide,widePlates.isEmpty {
             for (i,name) in Self.wideNames.enumerated() {
@@ -180,9 +184,19 @@ final class MeadowPartyStageView:UIView {
     override init(frame:CGRect) {
         super.init(frame:frame);backgroundColor=MeadowPreviewPalette.panel;clipsToBounds=true;layer.cornerRadius=12
         addSubview(world);world.bounds=CGRect(x:0,y:0,width:1000,height:600);world.clipsToBounds=false
+        if let voxelBG = VoxelSpriteBaker.shared.backdropImage(environment: .meadowRiverside, stage: 1) {
+            let view = UIImageView(image: voxelBG)
+            view.contentMode = .scaleAspectFill
+            view.clipsToBounds = true
+            view.frame = CGRect(x: 0, y: -159, width: 1000, height: 1000 * 1201 / 1309)
+            view.layer.zPosition = -95
+            world.addSubview(view)
+            skyBackdrop = view
+        }
         for (i,name) in MeadowBattleCanvasGeometry.sceneLayerOrder.enumerated() {
             let image=MeadowBattlePlateProcessor.image(named:name,role:[.farForest,.ground,.midground,.foreground][i])
             let view=UIImageView(image:image);view.frame=CGRect(x:0,y:-159,width:1000,height:1000*1201/1309)
+            view.isHidden = (skyBackdrop != nil)
             view.layer.zPosition=i==3 ? 900:CGFloat(-100+i);world.addSubview(view);plates.append(view)
         }
         dim.backgroundColor = .black;dim.frame=CGRect(x:0,y:-500,width:1000,height:1600);dim.layer.zPosition=100;dim.isUserInteractionEnabled=false;world.addSubview(dim)
@@ -726,12 +740,15 @@ final class MeadowPartyStageView:UIView {
                     let motion=PartyVisual.monster(time:sceneTime+(PartyVisual.slot(id)=="m2" ? 0.7:0),attackAge:attacking ? age:nil,hurtAge:feelActive ? nil:hurt[id].map { sceneTime-$0 },preparing:current==id && intent==nil)
                     let p=motion.progress
                     if let species {
-                        let index=species.frame(time:sceneTime+Double(PartyVisual.slot(id)=="m2" ? 1:0),attackAge:attacking ? age:nil,castAge:casting ? age:nil,hurtAge:hurt[id].map{sceneTime-$0},preparing:current==id && intent==nil)
-                        let key="species-\(species.id)-\(index)"
+                        let vPose: VoxelSpritePose = feelActive ? .hurt : (attacking || casting ? .attack : .ready)
+                        let key="voxel-species-\(species.id)-\(vPose.rawValue)"
                         if poseKeys[id] != key {
-                            view.image=MeadowMonsterFrames.image(species.id,index:index)
-                            shadows[id]?.update(image:view.image,soleY:240,contacts:MeadowMonsterFrames.feet(species.id).map{.init(point:$0,radius:species.id=="slime" ? 25:12)})
-                            monsterFlash[id]?.image=view.image?.withTintColor(.white,renderingMode:.alwaysOriginal);poseKeys[id]=key
+                            let img = VoxelSpriteBaker.shared.monsterImage(species: species.id, isBoss: species.isColossal, pose: vPose, mirrored: false)
+                                ?? MeadowMonsterFrames.image(species.id,index:species.frame(time:sceneTime,attackAge:attacking ? age:nil,castAge:casting ? age:nil,hurtAge:hurt[id].map{sceneTime-$0},preparing:current==id && intent==nil))
+                            view.image=img
+                            view.contentMode = .scaleAspectFit
+                            shadows[id]?.update(image:img,soleY:240,contacts:MeadowMonsterFrames.feet(species.id).map{.init(point:$0,radius:species.id=="slime" ? 25:12)})
+                            monsterFlash[id]?.image=img?.withTintColor(.white,renderingMode:.alwaysOriginal);poseKeys[id]=key
                         }
                     }else{
                         view.frame=CGRect(x:foot.x-178.5*s+motion.recoil,y:foot.y-240*s*motion.scaleY,width:384*s,height:256*s*motion.scaleY)

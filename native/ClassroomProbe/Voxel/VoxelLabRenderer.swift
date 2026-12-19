@@ -103,6 +103,7 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
     private var staticGPU: VoxelGPUMesh?
     private var dynamicGPUs: [VoxelDynamicGPU] = []
     private var importedGPU: VoxelGPUMesh?
+    private(set) var importedMeshData: VoxelMeshData?
     private var importedScale: Float = 1.0
     private var importedTriangles = 0
 
@@ -283,6 +284,7 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
         )
         stateLock.lock()
         importedGPU = gpu
+        importedMeshData = mesh
         importedScale = computedScale
         importedTriangles = tris
         importedInfo = info
@@ -293,6 +295,7 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
     func clearImportedVox() {
         stateLock.lock()
         importedGPU = nil
+        importedMeshData = nil
         importedInfo = nil
         importedTriangles = 0
         stateLock.unlock()
