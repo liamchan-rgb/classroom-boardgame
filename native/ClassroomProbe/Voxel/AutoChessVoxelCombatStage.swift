@@ -18,6 +18,9 @@ struct VoxelCombatHeroActor: Equatable {
     let tint: SIMD4<Float>
     let tiltAngle: Float
     let alive: Bool
+    var moveIntensity: Float = 0
+    var actionProgress: Float = 0   // 0..1 attack/cast, <0 hurt, >1.5 KO
+    var animPhase: Float = 0
 }
 
 struct VoxelCombatMonsterActor: Equatable {
@@ -35,6 +38,9 @@ struct VoxelCombatMonsterActor: Equatable {
     let shieldTint: SIMD4<Float>
     let shieldFlash: Float
     let shieldScale: Float
+    var moveIntensity: Float = 0
+    var actionProgress: Float = 0   // 0..1 attack/cast, <0 hurt
+    var animPhase: Float = 0
 }
 
 struct VoxelCombatCrateActor: Equatable {
@@ -76,7 +82,8 @@ private struct VoxelCombatDrawUniforms {
     var model: simd_float4x4
     var normalMatrix: simd_float4x4
     var tint: SIMD4<Float>
-    var params: SIMD4<Float>
+    var params: SIMD4<Float>     // x=emissiveBoost, y=windScale, z=flashWhite, w=animPhase
+    var animParams: SIMD4<Float> = .zero // x=mode, y=speed, z=actionProgress, w=moveIntensity/wingRoot
 }
 
 private struct VoxelCombatTerrainVertex {
@@ -104,9 +111,13 @@ private struct VoxelCombatProp {
     let cloudPhase: Float
     let emissiveBoost: Float
     let castsShadow: Bool
+    var animMode: Float = 0
+    var animPhase: Float = 0
 }
 
 private struct VoxelCombatCreature {
+    enum Motion { case soar, flutter, hop, swim, glowDrift }
+    let motion: Motion
     let meshKey: String
     let anchor: SIMD3<Float>
     let radiusX: Float
@@ -175,6 +186,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
     private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
     private let terrainPipeline: MTLRenderPipelineState
+    private let waterPipeline: MTLRenderPipelineState
     private let opaquePipeline: MTLRenderPipelineState
     private let translucentPipeline: MTLRenderPipelineState
     private let depthStateWrite: MTLDepthStencilState
@@ -190,6 +202,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
 
     private var terrainBuffer: MTLBuffer?
     private var terrainVertexCount = 0
+    private var waterBuffer: MTLBuffer?
+    private var waterVertexCount = 0
     private var terrainMaskTexture: MTLTexture?
     private var terrainUniforms = VoxelCombatTerrainUniforms(biomeParams: .zero, bossPoints: (.zero, .zero, .zero, .zero))
     private var arenaProps: [VoxelCombatProp] = []
@@ -262,6 +276,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         self.skyPipeline = try makePipe("voxelSkyVertex", "voxelSkyFragment")
         self.shadowPipeline = try makePipe("voxelShadowVertex", nil)
         self.terrainPipeline = try makePipe("voxelTerrainVertex", "voxelTerrainFragment")
+        self.waterPipeline = try makePipe("voxelTerrainVertex", "voxelWaterFragment", blend: true)
         self.opaquePipeline = try makePipe("voxelMainVertex", "voxelMainFragment")
         self.translucentPipeline = try makePipe("voxelMainVertex", "voxelMainFragment", blend: true)
 
@@ -301,16 +316,34 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         for kind in [VoxelTreeKind.ancientOak, .oak, .birch, .autumnMaple, .blossom, .alpinePine, .cypress, .skyGold, .skySakura] {
             meshLibrary["tree:\(kind)"] = makeGPU(VoxelSculptedLibrary.buildTree(kind: kind))
         }
-        for flora in [VoxelFloraKind.floweringShrub, .autumnShrub, .berryBush, .fernCluster, .wildflowerBed, .riverBoulders] {
+        for flora in [VoxelFloraKind.floweringShrub, .autumnShrub, .berryBush, .fernCluster, .wildflowerBed, .cattailReeds, .lilyPadLotus, .mossyLogMushroom, .riverBoulders] {
             meshLibrary["flora:\(flora)"] = makeGPU(VoxelSculptedLibrary.buildFlora(kind: flora))
         }
         meshLibrary["cliffMeadow"] = makeGPU(VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: false))
+        meshLibrary["woodBridge"] = makeGPU(VoxelSculptedLibrary.buildWoodArchBridge())
+        meshLibrary["skyBridge"] = makeGPU(VoxelSculptedLibrary.buildSkyMarbleBridge())
+        meshLibrary["campTent"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "CampTent", role: .camp, theme: .meadow))
         meshLibrary["islandBase"] = makeGPU(VoxelSculptedLibrary.buildFloatingIslandBase())
         meshLibrary["skyWaterfall"] = makeGPU(VoxelSculptedLibrary.buildSkyWaterfallRibbon())
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
         meshLibrary["cloud"] = makeGPU(VoxelSculptedLibrary.buildCloudCluster())
         meshLibrary["pillarMeadow"] = makeGPU(VoxelSculptedLibrary.buildCombatDividerPillar(isSky: false))
         meshLibrary["pillarSky"] = makeGPU(VoxelSculptedLibrary.buildCombatDividerPillar(isSky: true))
+        meshLibrary["dividerWallMeadow"] = makeGPU(VoxelSculptedLibrary.buildCombatDividerWallSegment(isSky: false))
+        meshLibrary["dividerWallSky"] = makeGPU(VoxelSculptedLibrary.buildCombatDividerWallSegment(isSky: true))
+        meshLibrary["parapetMeadow"] = makeGPU(VoxelSculptedLibrary.buildCombatParapetWall(isSky: false, finalBoss: false))
+        meshLibrary["parapetSky"] = makeGPU(VoxelSculptedLibrary.buildCombatParapetWall(isSky: true, finalBoss: false))
+        meshLibrary["parapetFinal"] = makeGPU(VoxelSculptedLibrary.buildCombatParapetWall(isSky: false, finalBoss: true))
+        meshLibrary["archMeadow"] = makeGPU(VoxelSculptedLibrary.buildCombatRuinedArch(isSky: false, finalBoss: false))
+        meshLibrary["archSky"] = makeGPU(VoxelSculptedLibrary.buildCombatRuinedArch(isSky: true, finalBoss: false))
+        meshLibrary["archFinal"] = makeGPU(VoxelSculptedLibrary.buildCombatRuinedArch(isSky: false, finalBoss: true))
+        meshLibrary["bannerRed"] = makeGPU(VoxelSculptedLibrary.buildCombatBattleBanner(hex: 0xD44237, isSky: false))
+        meshLibrary["bannerBlue"] = makeGPU(VoxelSculptedLibrary.buildCombatBattleBanner(hex: 0x3271C9, isSky: false))
+        meshLibrary["bannerYellow"] = makeGPU(VoxelSculptedLibrary.buildCombatBattleBanner(hex: 0xE6A922, isSky: false))
+        meshLibrary["bannerGoldSky"] = makeGPU(VoxelSculptedLibrary.buildCombatBattleBanner(hex: 0x3A8AD6, isSky: true))
+        meshLibrary["bannerCrimson"] = makeGPU(VoxelSculptedLibrary.buildCombatBattleBanner(hex: 0xB82E42, isSky: false))
+        meshLibrary["weaponRack"] = makeGPU(VoxelSculptedLibrary.buildCombatWeaponRack())
+        meshLibrary["campfire"] = makeGPU(VoxelSculptedLibrary.buildCombatCampfire())
         meshLibrary["brazier"] = makeGPU(VoxelSculptedLibrary.buildCombatBrazier())
         meshLibrary["crate"] = makeGPU(VoxelSculptedLibrary.buildCombatCrate())
         meshLibrary["shieldShell"] = makeGPU(VoxelSculptedLibrary.buildCombatShieldShell())
@@ -321,6 +354,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         meshLibrary["butterflyGold"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0xFFD94A))
         meshLibrary["butterflyPink"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0xFF9AC2))
         meshLibrary["butterflyBlue"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0x6FD6FF))
+        meshLibrary["bunny"] = makeGPU(VoxelSculptedLibrary.buildAmbientBunny())
+        meshLibrary["duck"] = makeGPU(VoxelSculptedLibrary.buildAmbientDuck())
         meshLibrary["fireflyWarm"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0xFFE680))
         meshLibrary["fireflyCyan"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0x80F4FF))
     }
@@ -392,12 +427,27 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
 
     private func rebuildArena(for snap: VoxelCombatSceneSnapshot) {
         let isSky = snap.theme == .skyIsland
+        let isFinal = snap.kind == .finalBoss
         let phase = Float(snap.stage * 3 + (isSky ? 7 : 1)) * 0.71
-        let minX: Float = -48, maxX: Float = 48
-        let minY: Float = -24, maxY: Float = 38
+        let minX: Float = -52, maxX: Float = 52
+        let minY: Float = -24, maxY: Float = 42
         let spanX = maxX - minX, spanY = maxY - minY
 
-        // 1. 512×384 terrainMask (R=road/arena stone path, G=plaza terrace, B=0, A=island silhouette)
+        func brookCenterY(_ wx: Float) -> Float {
+            16.2 + sin(wx * 0.085 + phase * 0.35) * 1.65
+        }
+        func brookHalfWidth(_ wx: Float) -> Float {
+            2.9 + 0.65 * sin(wx * 0.14 + 0.8)
+        }
+        func skyIslandAlpha(_ wx: Float, _ wy: Float) -> Float {
+            let main = Self.smoothstep(1.05, 0.84, hypot(wx / 32.5, (wy + 0.5) / 16.5))
+            let leftIso = Self.smoothstep(1.08, 0.82, hypot((wx + 31.0) / 8.8, (wy - 11.5) / 6.5))
+            let rightIso = Self.smoothstep(1.08, 0.82, hypot((wx - 31.0) / 8.8, (wy - 11.5) / 6.5))
+            let northIso = Self.smoothstep(1.08, 0.82, hypot(wx / 10.5, (wy - 22.0) / 6.8))
+            return max(main, max(leftIso, max(rightIso, northIso)))
+        }
+
+        // 1. 512×384 terrainMask (R=arena apron path, G=colosseum stone terrace, B=meadow brook depth, A=island alpha)
         let maskW = 512, maskH = 384
         var maskBytes = [UInt8](repeating: 0, count: maskW * maskH * 4)
         for my in 0..<maskH {
@@ -406,14 +456,22 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             for mx in 0..<maskW {
                 let u = Float(mx) / Float(maskW - 1)
                 let wx = minX + u * spanX
-                let dArena = hypot(wx / 29.0, (wy + 1.5) / 14.5)
-                let plazaCov = Self.smoothstep(1.06, 0.72, dArena)
-                let roadCov = Self.smoothstep(1.22, 0.90, abs(wy + 1.5) / 10.5) * Self.smoothstep(34.0, 26.0, abs(wx)) * 0.65
-                let iAlpha: Float = isSky ? Self.smoothstep(1.08, 0.86, hypot(wx / 32.0, (wy - 0.5) / 18.5)) : 1.0
+                let dArena = hypot(wx / 28.0, (wy + 2.0) / 12.2)
+                let plazaCov = Self.smoothstep(1.05, 0.78, dArena)
+                let northPath = Self.smoothstep(4.2, 2.0, abs(wx)) * Self.smoothstep(-2.0, 2.0, wy) * Self.smoothstep(28.0, 22.0, wy)
+                let campApron = Self.smoothstep(7.5, 4.2, hypot(wx + 24.5, wy - 9.5))
+                let roadCov = max(northPath * 0.88, campApron * 0.82)
+                var wDepth: Float = 0
+                if !isSky && !isFinal {
+                    let bDist = abs(wy - brookCenterY(wx))
+                    let hw = brookHalfWidth(wx)
+                    wDepth = Self.smoothstep(hw + 1.15, hw * 0.25, bDist)
+                }
+                let iAlpha: Float = isSky ? skyIslandAlpha(wx, wy) : 1.0
                 let idx = (my * maskW + mx) * 4
                 maskBytes[idx]     = UInt8(max(0, min(255, Int((roadCov * 255).rounded()))))
                 maskBytes[idx + 1] = UInt8(max(0, min(255, Int((plazaCov * 255).rounded()))))
-                maskBytes[idx + 2] = 0
+                maskBytes[idx + 2] = UInt8(max(0, min(255, Int((wDepth * 255).rounded()))))
                 maskBytes[idx + 3] = UInt8(max(0, min(255, Int((iAlpha * 255).rounded()))))
             }
         }
@@ -425,15 +483,26 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             maskTex?.replace(region: MTLRegionMake2D(0, 0, maskW, maskH), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: maskW * 4)
         }
 
-        // 2. Smooth arena ground mesh (flat combat plane z=0, gentle scenic rise behind treeline y > 13)
-        let gx = 48, gy = 36
+        // 2. Smooth arena ground mesh (flat combat plane z=0, carved brook bed behind Meadow arena, scenic hillside)
+        let gx = 72, gy = 54
         var verts: [VoxelCombatTerrainVertex] = []
         verts.reserveCapacity(gx * gy * 6)
         func tz(_ wx: Float, _ wy: Float) -> Float {
-            if isSky { return 0 }
-            let back = Self.smoothstep(12.5, 34.0, wy) * 3.2
-            let side = Self.smoothstep(29.0, 44.0, abs(wx)) * 1.4
-            return back + side
+            if isSky {
+                let isNorth = Self.smoothstep(16.0, 19.0, wy)
+                let isSide = Self.smoothstep(22.5, 25.5, abs(wx)) * Self.smoothstep(5.5, 8.5, wy)
+                return isNorth * 1.45 + isSide * 0.95
+            }
+            let back = Self.smoothstep(19.0, 38.0, wy) * (isFinal ? 4.5 : 3.8)
+            let side = Self.smoothstep(30.0, 46.0, abs(wx)) * 1.8
+            var h = back + side
+            if !isFinal {
+                let bDist = abs(wy - brookCenterY(wx))
+                let hw = brookHalfWidth(wx)
+                let carve = Self.smoothstep(hw + 1.0, hw * 0.35, bDist) * 0.78
+                h -= carve
+            }
+            return h
         }
         for iy in 0..<gy {
             let v0 = Float(iy) / Float(gy), v1 = Float(iy + 1) / Float(gy)
@@ -457,120 +526,286 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         let tBuf = verts.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
         }
+        let waterN = SIMD4<Float>(0, 0, 1, 0)
+        let waterVerts: [VoxelCombatTerrainVertex] = [
+            VoxelCombatTerrainVertex(position: SIMD4(minX, minY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(0, 0, minX, minY)),
+            VoxelCombatTerrainVertex(position: SIMD4(maxX, minY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(1, 0, maxX, minY)),
+            VoxelCombatTerrainVertex(position: SIMD4(maxX, maxY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(1, 1, maxX, maxY)),
+            VoxelCombatTerrainVertex(position: SIMD4(minX, minY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(0, 0, minX, minY)),
+            VoxelCombatTerrainVertex(position: SIMD4(maxX, maxY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(1, 1, maxX, maxY)),
+            VoxelCombatTerrainVertex(position: SIMD4(minX, maxY, -0.06, 0), normalExtra: waterN, uvExtra: SIMD4(0, 1, minX, maxY)),
+        ]
+        let wBuf = waterVerts.withUnsafeBytes { raw in
+            device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+        }
 
-        // 3. Backline scenery props (never occluding fighters!)
+        // 3. Handcrafted Colosseum Architecture, Camp Props, Water Bridge & Organic Framing
         var props: [VoxelCombatProp] = []
+        var creatures: [VoxelCombatCreature] = []
+
+        func bannerKeyForTeam(_ tIdx: Int) -> String {
+            if isFinal { return "bannerCrimson" }
+            if isSky && snap.laneCount < 2 { return "bannerGoldSky" }
+            switch abs(tIdx) % 3 {
+            case 0: return "bannerRed"
+            case 1: return "bannerBlue"
+            default: return "bannerYellow"
+            }
+        }
+
+        let archKey = isFinal ? "archFinal" : (isSky ? "archSky" : "archMeadow")
+        let parapetKey = isFinal ? "parapetFinal" : (isSky ? "parapetSky" : "parapetMeadow")
+
         if isSky {
-            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0, 0, -0.35)) * Self.scale3(2.9, 1.65, 0.85), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-            for wx: Float in [-26, 26] {
-                props.append(VoxelCombatProp(meshKey: "skyWaterfall", model: Self.translation(SIMD3(wx, -16.5, 0)) * Self.scale(0.45), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: false))
+            // Main sculpted floating island dais + 3 staggered floating satellite islets!
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0, -0.5, -0.35)) * Self.scale3(2.95, 1.55, 0.85), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            // Satellite islets (left, right, north)
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(-31.0, 11.5, 0.55)) * Self.scale3(0.84, 0.62, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(31.0, 11.5, 0.55)) * Self.scale3(0.84, 0.62, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0.0, 22.0, 1.05)) * Self.scale3(1.02, 0.66, 0.62), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+
+            // Pitched 3D marble sky bridges linking satellite islets to the celestial arena!
+            props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(-21.5, 9.2, 0.42)) * Self.rotationZ(-0.22) * Self.rotationY(0.10) * Self.scale3(0.58, 0.54, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(21.5, 9.2, 0.42)) * Self.rotationZ(0.22) * Self.rotationY(-0.10) * Self.scale3(0.58, 0.54, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(0, 15.2, 0.62)) * Self.rotationZ(Float.pi * 0.5) * Self.rotationY(-0.12) * Self.scale3(0.60, 0.54, 0.44), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+
+            // Cascading translucent waterfalls on front edges & side islets
+            for (wx, wy, wz, sc) in [(-24.0, -14.8, 0.0, 0.46), (24.0, -14.8, 0.0, 0.46), (-32.0, 6.2, 0.7, 0.36), (32.0, 6.2, 0.7, 0.36)] as [(Float, Float, Float, Float)] {
+                props.append(VoxelCombatProp(meshKey: "skyWaterfall", model: Self.translation(SIMD3(wx, wy, wz)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.28, castsShadow: false))
             }
-            for (idx, cx) in ([-34, -22, 0, 22, 34] as [Float]).enumerated() {
-                props.append(VoxelCombatProp(meshKey: "cloud", model: Self.translation(SIMD3(cx, idx % 2 == 0 ? 22 : -18, -5.5)) * Self.scale(1.15), isCloud: true, cloudPhase: Float(idx) * 1.3, emissiveBoost: 0, castsShadow: false))
+
+            // Multi-layer drifting voxel clouds around horizon & beneath islands
+            let cloudCoords: [(Float, Float, Float, Float)] = [
+                (-38, 22, -4.5, 1.25), (-18, 28, -3.2, 1.15), (8, 30, -4.0, 1.35), (36, 20, -4.2, 1.20),
+                (-30, -18, -6.2, 1.10), (-2, -20, -6.8, 1.28), (28, -17, -6.0, 1.12),
+                (-42, 4, -5.0, 1.18), (42, 5, -5.0, 1.18)
+            ]
+            for (idx, cc) in cloudCoords.enumerated() {
+                props.append(VoxelCombatProp(meshKey: "cloud", model: Self.translation(SIMD3(cc.0, cc.1, cc.2)) * Self.scale(cc.3), isCloud: true, cloudPhase: Float(idx) * 1.17, emissiveBoost: 0, castsShadow: false))
             }
-            for (i, tx) in ([-24, -14, -4, 6, 16, 24] as [Float]).enumerated() {
-                let k = i % 2 == 0 ? "tree:skyGold" : "tree:skySakura"
-                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(tx, 14.5 + Float(i % 2) * 2.0, 0)) * Self.rotationZ(Float(i) * 1.1) * Self.scale(0.36), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+
+            // Twin framing marble colonnade arches leaving the central north sky-bridge vista wide open!
+            for (ax, ay, yaw, sc) in [(-15.2, 10.8, 0.22, 0.42), (15.2, 10.8, -0.22, 0.42)] as [(Float, Float, Float, Float)] {
+                props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ax, ay, 0)) * Self.rotationZ(yaw) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true))
             }
-            for sx: Float in [-19, 19] {
-                props.append(VoxelCombatProp(meshKey: "skyCrystal", model: Self.translation(SIMD3(sx, 11.5, 0)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.45, castsShadow: true))
+            for (px, py, yaw) in [(-24.2, 8.8, 0.42), (-7.8, 11.4, 0.08), (7.8, 11.4, -0.08), (24.2, 8.8, -0.42)] as [(Float, Float, Float)] {
+                props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, py, 0)) * Self.rotationZ(yaw) * Self.scale3(0.46, 0.38, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
+            }
+
+            // Satellite islet trees, crystal spires & fluttering banners
+            let isletTrees: [(Float, Float, Float, String, Float)] = [
+                (-33.5, 13.0, 0.95, "tree:skyGold", 0.38), (-28.5, 13.2, 0.95, "tree:skySakura", 0.34),
+                (28.5, 13.2, 0.95, "tree:skySakura", 0.35), (33.5, 12.8, 0.95, "tree:skyGold", 0.38),
+                (-5.5, 24.0, 1.45, "tree:skySakura", 0.38), (5.5, 24.0, 1.45, "tree:skyGold", 0.40)
+            ]
+            for (i, t) in isletTrees.enumerated() {
+                props.append(VoxelCombatProp(meshKey: t.3, model: Self.translation(SIMD3(t.0, t.1, t.2)) * Self.rotationZ(Float(i) * 1.3) * Self.scale(t.4), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            }
+            for (cx, cy, cz, sc) in [(-20.5, 10.6, 0.0, 0.34), (20.5, 10.6, 0.0, 0.34), (-30.0, 10.5, 0.95, 0.32), (30.0, 10.5, 0.95, 0.32), (0.0, 23.0, 1.45, 0.40)] as [(Float, Float, Float, Float)] {
+                props.append(VoxelCombatProp(meshKey: "skyCrystal", model: Self.translation(SIMD3(cx, cy, cz)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.52, castsShadow: true))
+            }
+            // Waving celestial banners flanking the arches
+            for (i, bx) in ([-12.2, 12.2, -22.2, 22.2] as [Float]).enumerated() {
+                let teamIdx = i % max(1, snap.teamIndices.count)
+                let by: Float = abs(bx) > 15 ? 8.8 : 11.2
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(teamIdx), model: Self.translation(SIMD3(bx, by, 0)) * Self.rotationZ(bx < 0 ? 0.14 : -0.14) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.22, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.4))
             }
         } else {
-            // Northern cliff bluffs & lush multi-biome treeline framing the clearing
-            for (i, bx) in ([-30, -14, 14, 30] as [Float]).enumerated() {
-                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(bx, 22.5 + Float(i % 2) * 2.5, tz(bx, 23) - 0.8)) * Self.rotationZ(Float(i) * 0.9) * Self.scale3(0.65, 0.55, 0.55), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            // Meadow Colosseum & Final Boss Volcanic Sanctum!
+            // 1. Twin grand stone arches framing an open sunlit bridge vista (+ obsidian center arch for Final Boss)
+            let archList: [(Float, Float, Float, Float)] = isFinal
+                ? [(-15.5, 10.8, 0.22, 0.40), (0.0, 12.4, 0.0, 0.46), (15.5, 10.8, -0.22, 0.40)]
+                : [(-14.6, 11.0, 0.18, 0.42), (14.6, 11.0, -0.18, 0.42)]
+            for ar in archList {
+                props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ar.0, ar.1, 0)) * Self.rotationZ(ar.2) * Self.scale(ar.3), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.58 : 0.42, castsShadow: true))
             }
-            let treeOrder = ["tree:ancientOak", "tree:alpinePine", "tree:autumnMaple", "tree:birch", "tree:blossom", "tree:oak", "tree:cypress"]
-            for i in 0..<15 {
-                let frac = Float(i) / 14.0
-                let tx = -34.0 + frac * 68.0
-                let ty: Float = 13.5 + Float((i * 7) % 5) * 1.8
-                let k = treeOrder[i % treeOrder.count]
-                let sc: Float = (k == "tree:ancientOak" || k == "tree:alpinePine") ? 0.42 : 0.34
-                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(tx, ty, tz(tx, ty))) * Self.rotationZ(Float(i) * 1.4) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            let parapetArc: [(Float, Float, Float)] = isFinal
+                ? [(-23.2, 8.2, 0.46), (-8.0, 11.6, 0.09), (8.0, 11.6, -0.09), (23.2, 8.2, -0.46), (-29.2, 2.0, 1.05), (29.2, 2.0, -1.05)]
+                : [(-7.4, 11.6, 0.08), (7.4, 11.6, -0.08), (22.6, 8.6, -0.44), (-29.2, 2.0, 1.05), (29.2, 2.0, -1.05)]
+            for p in parapetArc {
+                props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(p.0, p.1, 0)) * Self.rotationZ(p.2) * Self.scale3(0.45, 0.38, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.42 : 0.20, castsShadow: true))
             }
-            for sx: Float in [-32, -29, 29, 32] {
-                let k = abs(sx) > 30 ? "tree:oak" : "flora:floweringShrub"
-                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(sx, -2.0 + (sx > 0 ? 1.5 : -1.0), tz(sx, 0))) * Self.scale(k.hasPrefix("tree:") ? 0.38 : 0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
-            }
-            for i in 0..<12 {
-                let fx = -27.0 + Float(i) / 11.0 * 54.0
-                let fy: Float = 10.5 + Float(i % 3) * 1.2
-                let fk = i % 3 == 0 ? "flora:wildflowerBed" : (i % 2 == 0 ? "flora:fernCluster" : "flora:berryBush")
-                props.append(VoxelCombatProp(meshKey: fk, model: Self.translation(SIMD3(fx, fy, tz(fx, fy))) * Self.scale(0.24), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-            }
-        }
 
-        // Flanking warm arena braziers
-        for bx: Float in [-26.5, 26.5] {
-            props.append(VoxelCombatProp(meshKey: "brazier", model: Self.translation(SIMD3(bx, 9.5, 0)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0.55, castsShadow: true))
-        }
+            // 2. Waving Battle Banners flanking hero & monster sides
+            let bSpots: [(Float, Float, Int)] = [(-19.8, 9.6, 0), (-10.8, 11.6, 0), (10.8, 11.6, max(0, snap.teamIndices.count - 1)), (19.8, 9.6, max(0, snap.teamIndices.count - 1))]
+            for (i, bs) in bSpots.enumerated() {
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(bs.2), model: Self.translation(SIMD3(bs.0, bs.1, 0)) * Self.rotationZ(bs.0 < 0 ? 0.16 : -0.16) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.32 : 0.16, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.35))
+            }
 
-        // Real 3D sculpted divider walls & rune pillars for 2-team / 3-team standard waves!
-        if snap.kind == .standardWave && snap.laneCount >= 2 {
-            let pKey = isSky ? "pillarSky" : "pillarMeadow"
-            for divIdx in 0..<(snap.laneCount - 1) {
-                for step in 0..<5 {
-                    let sy: CGFloat = 342.0 + CGFloat(step) * 65.0
-                    let sx = AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: snap.laneCount, atY: sy)
-                    let wp = AutoChessCombatProjection.screenToWorld(CGPoint(x: sx, y: sy), z: 0)
-                    let isEnd = step == 0 || step == 4
-                    let pScale: Float = isEnd ? 0.28 : 0.20
-                    props.append(VoxelCombatProp(meshKey: pKey, model: Self.translation(SIMD3(wp.x, wp.y, 0)) * Self.scale3(pScale, pScale, isEnd ? 0.32 : 0.20), isCloud: false, cloudPhase: 0, emissiveBoost: 0.35, castsShadow: true))
-                    if step == 2 {
-                        props.append(VoxelCombatProp(meshKey: "brazier", model: Self.translation(SIMD3(wp.x, wp.y + 0.6, 0)) * Self.scale(0.22), isCloud: false, cloudPhase: 0, emissiveBoost: 0.60, castsShadow: true))
+            // 3. Left-wing Hero Camp (unobstructed royal tent, glowing campfire, weapon rack!)
+            if !isFinal {
+                props.append(VoxelCombatProp(meshKey: "campTent", model: Self.translation(SIMD3(-25.0, 10.2, 0)) * Self.rotationZ(0.38) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.35, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "campfire", model: Self.translation(SIMD3(-20.6, 7.6, 0)) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0.72, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "weaponRack", model: Self.translation(SIMD3(-25.8, 5.6, 0)) * Self.rotationZ(0.62) * Self.scale(0.25), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            }
+
+            // 4. Winding crystal brook & arched wooden bridge behind Meadow arena!
+            if !isFinal {
+                let bridgeY = brookCenterY(0)
+                props.append(VoxelCombatProp(meshKey: "woodBridge", model: Self.translation(SIMD3(0, bridgeY, -0.05)) * Self.rotationZ(Float.pi * 0.5) * Self.scale3(0.46, 0.52, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                // Reeds, lotus pads & river boulders along the brook
+                for rx: Float in [-22, -16, -9, 9, 17, 24] {
+                    let by = brookCenterY(rx)
+                    let hw = brookHalfWidth(rx)
+                    props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(rx, by - hw * 0.85, -0.04)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(rx + 1.8, by + 0.35, -0.02)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                    if abs(rx) > 12 {
+                        props.append(VoxelCombatProp(meshKey: "flora:riverBoulders", model: Self.translation(SIMD3(rx - 1.5, by + hw * 0.8, -0.04)) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
                     }
                 }
+                // 2 paddling ducks enjoying the crystal brook!
+                for di in 0..<2 {
+                    let dx: Float = di == 0 ? -13.5 : 13.5
+                    creatures.append(VoxelCombatCreature(
+                        motion: .swim, meshKey: "duck",
+                        anchor: SIMD3(dx, brookCenterY(dx), -0.04),
+                        radiusX: 3.4, radiusY: 1.0, bobAmp: 0.04,
+                        speed: 0.48 + Float(di) * 0.14, phase: Float(di) * 2.2,
+                        scale: 0.25, emissive: 0
+                    ))
+                }
+            }
+
+            // 5. Layered cliff bluffs & organic multi-depth forest groves (zero straight-line ruler rows!)
+            let bluffs: [(Float, Float, Float, Float)] = [
+                (-33.0, 22.5, 0.72, 0.58), (-18.0, 26.5, 0.68, 0.56), (17.5, 27.0, 0.74, 0.60), (34.0, 22.0, 0.76, 0.62)
+            ]
+            for (i, bf) in bluffs.enumerated() {
+                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(bf.0, bf.1, tz(bf.0, bf.1) - 0.8)) * Self.rotationZ(Float(i) * 1.15) * Self.scale3(bf.2, bf.3, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            }
+            let groves: [(Float, Float, String, Float)] = [
+                (-36.5, 16.5, "tree:ancientOak", 0.45), (-32.5, 19.5, "tree:alpinePine", 0.44), (-28.5, 22.0, "tree:autumnMaple", 0.36),
+                (-22.5, 21.5, "tree:birch", 0.37), (-13.5, 22.5, "tree:ancientOak", 0.43), (-7.5, 24.5, "tree:blossom", 0.36),
+                (7.8, 24.0, "tree:cypress", 0.44), (13.8, 22.2, "tree:autumnMaple", 0.38), (22.0, 22.0, "tree:ancientOak", 0.45),
+                (28.5, 20.5, "tree:blossom", 0.36), (33.5, 18.0, "tree:alpinePine", 0.43), (37.0, 14.5, "tree:oak", 0.38),
+                (-34.0, 4.5, "tree:oak", 0.40), (-33.0, -3.5, "tree:autumnMaple", 0.36),
+                (33.5, 4.8, "tree:birch", 0.38), (32.5, -3.2, "tree:oak", 0.38)
+            ]
+            for (i, tr) in groves.enumerated() {
+                let k = isFinal && i % 2 == 0 ? "tree:cypress" : tr.2
+                props.append(VoxelCombatProp(meshKey: k, model: Self.translation(SIMD3(tr.0, tr.1, tz(tr.0, tr.1))) * Self.rotationZ(Float(i) * 1.37) * Self.scale(tr.3), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+            }
+            // Foreground & side framing flora (kept completely outside battle plane!)
+            let floraSpots: [(Float, Float, String, Float)] = [
+                (-29.5, -8.5, "flora:floweringShrub", 0.28), (-26.5, -10.5, "flora:wildflowerBed", 0.24),
+                (29.5, -8.5, "flora:floweringShrub", 0.28), (26.5, -10.5, "flora:wildflowerBed", 0.24),
+                (-29.8, 5.2, "flora:mossyLogMushroom", 0.26), (29.8, 5.2, "flora:berryBush", 0.26),
+                (-19.5, 12.6, "flora:fernCluster", 0.24), (-11.8, 13.0, "flora:wildflowerBed", 0.23),
+                (11.8, 13.0, "flora:fernCluster", 0.24), (19.5, 12.6, "flora:autumnShrub", 0.25)
+            ]
+            for fl in floraSpots {
+                props.append(VoxelCombatProp(meshKey: fl.2, model: Self.translation(SIMD3(fl.0, fl.1, tz(fl.0, fl.1))) * Self.scale(fl.3), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
             }
         }
 
-        // 4. Subtle animated ambient wildlife around the arena perimeter
-        var creatures: [VoxelCombatCreature] = []
+        // Flanking warm arena braziers (extra ring for Final Boss volcanic sanctum!)
+        let brazierSpots: [(Float, Float, Float)] = isFinal
+            ? [(-24.5, 7.5, 0.30), (-12.5, 10.6, 0.28), (12.5, 10.6, 0.28), (24.5, 7.5, 0.30), (-26.0, -4.5, 0.28), (26.0, -4.5, 0.28)]
+            : [(-25.8, 7.2, 0.28), (25.8, 7.2, 0.28)]
+        for bs in brazierSpots {
+            props.append(VoxelCombatProp(meshKey: "brazier", model: Self.translation(SIMD3(bs.0, bs.1, 0)) * Self.scale(bs.2), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.85 : 0.60, castsShadow: true))
+        }
+
+        // Connected carved rune-stone / gold-marble Team Divider Walls + waving team banners for 2/3-team mode!
+        if snap.kind == .standardWave && snap.laneCount >= 2 {
+            let pKey = isSky ? "pillarSky" : "pillarMeadow"
+            let wKey = isSky ? "dividerWallSky" : "dividerWallMeadow"
+            for divIdx in 0..<(snap.laneCount - 1) {
+                let syTop: CGFloat = 342.0
+                let syBot: CGFloat = 602.0
+                let pTop = AutoChessCombatProjection.screenToWorld(CGPoint(x: AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: snap.laneCount, atY: syTop), y: syTop), z: 0)
+                let pBot = AutoChessCombatProjection.screenToWorld(CGPoint(x: AutoChessBattleChoreographer.dividerX(index: divIdx, laneCount: snap.laneCount, atY: syBot), y: syBot), z: 0)
+
+                // Continuous wall segments spanning end-to-end
+                let segCount = 5
+                for si in 0..<segCount {
+                    let t0 = (Float(si) + 0.5) / Float(segCount)
+                    let pos = pTop + (pBot - pTop) * t0
+                    let dir = pBot - pTop
+                    let yaw = atan2(dir.y, dir.x) - Float.pi * 0.5
+                    let segLen = simd_length(dir) / Float(segCount)
+                    props.append(VoxelCombatProp(
+                        meshKey: wKey,
+                        model: Self.translation(SIMD3(pos.x, pos.y, 0)) * Self.rotationZ(yaw) * Self.scale3(0.24, segLen / 11.2, 0.25),
+                        isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true
+                    ))
+                }
+                // Carved end pillars + mid brazier + team battle banners at north end!
+                for (step, tPos, sc) in [(0, Float(0.0), Float(0.29)), (1, Float(0.5), Float(0.22)), (2, Float(1.0), Float(0.29))] {
+                    let wp = pTop + (pBot - pTop) * tPos
+                    props.append(VoxelCombatProp(meshKey: pKey, model: Self.translation(SIMD3(wp.x, wp.y, 0)) * Self.scale3(sc, sc, step == 1 ? 0.26 : 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true))
+                    if step == 1 {
+                        props.append(VoxelCombatProp(meshKey: "brazier", model: Self.translation(SIMD3(wp.x, wp.y + 0.35, 0.4)) * Self.scale(0.22), isCloud: false, cloudPhase: 0, emissiveBoost: 0.65, castsShadow: true))
+                    }
+                }
+                let leftTeam = divIdx < snap.teamIndices.count ? snap.teamIndices[divIdx] : divIdx
+                let rightTeam = (divIdx + 1) < snap.teamIndices.count ? snap.teamIndices[divIdx + 1] : (divIdx + 1)
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(leftTeam), model: Self.translation(SIMD3(pTop.x - 1.2, pTop.y + 0.6, 0)) * Self.rotationZ(Float.pi) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0.18, castsShadow: true, animMode: 9, animPhase: Float(divIdx) * 1.9))
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(rightTeam), model: Self.translation(SIMD3(pTop.x + 1.2, pTop.y + 0.6, 0)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0.18, castsShadow: true, animMode: 9, animPhase: Float(divIdx) * 1.9 + 0.8))
+            }
+        }
+
+        // 4. Lively Animated Ambient Wildlife (elevated flight paths clear of stone parapet ledges!)
         let birdKey = isSky ? "birdSky" : "birdMeadow"
-        for i in 0..<4 {
+        for i in 0..<5 {
             let side: Float = i % 2 == 0 ? -1.0 : 1.0
             creatures.append(VoxelCombatCreature(
-                meshKey: birdKey,
-                anchor: SIMD3(side * 12.0, 14.0 + Float(i) * 2.5, 11.5 + Float(i % 2) * 2.5),
-                radiusX: 11.0, radiusY: 4.5, bobAmp: 0.45,
-                speed: 0.42 + Float(i) * 0.08, phase: Float(i) * 1.57,
-                scale: 0.18, emissive: 0
-            ))
-        }
-        let bKeys = ["butterflyGold", "butterflyPink", "butterflyBlue"]
-        for i in 0..<4 {
-            let fx = -20.0 + Float(i) * 13.0
-            creatures.append(VoxelCombatCreature(
-                meshKey: bKeys[i % bKeys.count],
-                anchor: SIMD3(fx, 10.5, 2.2),
-                radiusX: 2.2, radiusY: 1.5, bobAmp: 0.55,
-                speed: 1.45 + Float(i) * 0.2, phase: Float(i) * 1.9,
+                motion: .soar, meshKey: birdKey,
+                anchor: SIMD3(side * 13.0, 17.5 + Float(i) * 2.0, 14.2 + Float(i % 2) * 2.5),
+                radiusX: 11.5, radiusY: 3.8, bobAmp: 0.45,
+                speed: 0.42 + Float(i) * 0.08, phase: Float(i) * 1.35,
                 scale: 0.20, emissive: 0
             ))
         }
-        let ffKey = isSky ? "fireflyCyan" : "fireflyWarm"
+        let bKeys = ["butterflyGold", "butterflyPink", "butterflyBlue"]
         for i in 0..<5 {
-            let fx = -24.0 + Float(i) * 12.0
+            let fx = -21.0 + Float(i) * 10.5
             creatures.append(VoxelCombatCreature(
-                meshKey: ffKey,
-                anchor: SIMD3(fx, 9.0 + Float(i % 2) * 3.0, 1.8 + Float(i % 3) * 0.9),
+                motion: .flutter, meshKey: bKeys[i % bKeys.count],
+                anchor: SIMD3(fx, 13.2 + Float(i % 2) * 1.8, 3.8),
+                radiusX: 2.2, radiusY: 1.4, bobAmp: 0.62,
+                speed: 1.45 + Float(i) * 0.2, phase: Float(i) * 1.9,
+                scale: 0.22, emissive: 0
+            ))
+        }
+        if !isSky && !isFinal {
+            // 2 playful hopping bunnies outside the left & right meadow walls!
+            for (bi, bx) in ([-27.5, 27.5] as [Float]).enumerated() {
+                creatures.append(VoxelCombatCreature(
+                    motion: .hop, meshKey: "bunny",
+                    anchor: SIMD3(bx, -5.0 + Float(bi) * 1.5, 0),
+                    radiusX: 1.9, radiusY: 1.3, bobAmp: 0.35,
+                    speed: 0.95, phase: Float(bi) * 2.4,
+                    scale: 0.25, emissive: 0
+                ))
+            }
+        }
+        let ffKey = isSky ? "fireflyCyan" : "fireflyWarm"
+        for i in 0..<6 {
+            let fx = -25.0 + Float(i) * 10.0
+            creatures.append(VoxelCombatCreature(
+                motion: .glowDrift, meshKey: ffKey,
+                anchor: SIMD3(fx, 9.5 + Float(i % 2) * 3.0, 1.9 + Float(i % 3) * 0.9),
                 radiusX: 1.8, radiusY: 1.4, bobAmp: 0.45,
                 speed: 0.9 + Float(i) * 0.15, phase: Float(i) * 1.25,
                 scale: 0.18, emissive: 0.85
             ))
         }
 
-        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, 0.0), bossPoints: (.zero, .zero, .zero, .zero))
+        let arenaMode: Float = isFinal ? 2.0 : 1.0
+        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, arenaMode), bossPoints: (.zero, .zero, .zero, .zero))
 
         stateLock.lock()
         self.terrainBuffer = tBuf
         self.terrainVertexCount = verts.count
+        self.waterBuffer = wBuf
+        self.waterVertexCount = waterVerts.count
         self.terrainMaskTexture = maskTex
         self.terrainUniforms = u
         self.arenaProps = props
         self.ambientCreatures = creatures
         self.builtArenaSig = snap.arenaSignature
-        self.postProcess.settings.haze = isSky ? SIMD4(0.76, 0.89, 0.99, 0.12) : SIMD4(0.86, 0.81, 0.69, 0.10)
+        self.postProcess.settings.haze = isSky ? SIMD4(0.76, 0.89, 0.99, 0.12) : (isFinal ? SIMD4(0.46, 0.24, 0.32, 0.12) : SIMD4(0.86, 0.81, 0.69, 0.10))
         stateLock.unlock()
     }
 
@@ -614,6 +849,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         let snap = snapshot
         let tBuf = terrainBuffer
         let tCount = terrainVertexCount
+        let wBuf = waterBuffer
+        let wCount = waterVertexCount
         let maskTex = terrainMaskTexture
         var tUniforms = terrainUniforms
         let props = arenaProps
@@ -660,33 +897,70 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             guard let gpu = meshLibrary[p.meshKey] else { continue }
             var m = p.model
             if p.isCloud { m = Self.translation(SIMD3(sin(time * 0.35 + p.cloudPhase) * 1.8, 0, cos(time * 0.28 + p.cloudPhase) * 0.3)) * m }
-            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(p.emissiveBoost, 1, 0, 0)), p.castsShadow))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
+                model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1),
+                params: SIMD4(p.emissiveBoost, 1, 0, p.animPhase),
+                animParams: SIMD4(p.animMode, 0, 0, 0)
+            ), p.castsShadow))
         }
 
-        // Animated ambient wildlife
+        // Animated ambient wildlife (flapping wings, bunny hops, paddling ducks + live shadows!)
         for c in creatures {
             guard let gpu = meshLibrary[c.meshKey] else { continue }
             let ang = time * c.speed + c.phase
             let x = c.anchor.x + cos(ang) * c.radiusX
             let y = c.anchor.y + sin(ang) * c.radiusY
-            let z = c.anchor.z + sin(ang * 2.2) * c.bobAmp
+            let z: Float
+            let animP: SIMD4<Float>
+            let castShadow: Bool
+            switch c.motion {
+            case .soar:
+                z = c.anchor.z + sin(ang * 2.2) * c.bobAmp
+                animP = SIMD4(1, 7.2, 0, 1.40) // Bird hinged wing flap
+                castShadow = false
+            case .flutter:
+                z = c.anchor.z + sin(ang * 3.4) * c.bobAmp
+                animP = SIMD4(1, 15.5, 0, 0.55) // Butterfly rapid flutter
+                castShadow = false
+            case .hop:
+                z = c.anchor.z + abs(sin(time * 5.2 + c.phase)) * c.bobAmp
+                animP = SIMD4(5, 5.2, 0, 1.0) // Bunny hop & ear twitch
+                castShadow = true
+            case .swim:
+                z = c.anchor.z + sin(time * 2.4 + c.phase) * c.bobAmp
+                animP = SIMD4(8, 2.8, 0, 1.0) // Duck swim bob + tail wag
+                castShadow = true
+            case .glowDrift:
+                z = c.anchor.z + sin(ang * 2.3) * c.bobAmp
+                animP = .zero
+                castShadow = false
+            }
             let vx = -sin(ang) * c.radiusX
             let vy = cos(ang) * c.radiusY
             let yaw = atan2(vy, vx) - Float.pi * 0.5
             let m = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(yaw) * Self.scale(c.scale)
-            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(c.emissive, 1, 0, 0)), false))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
+                model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1),
+                params: SIMD4(c.emissive, 1, 0, c.phase),
+                animParams: animP
+            ), castShadow))
         }
 
-        // Live 3D sculpted Heroes (front faces -Y -> rotate ±52° so they face enemies in heroic 3/4 view!)
+        // Live 3D sculpted Heroes (Mode 2: breathe, stride, cape flutter, slash, hurt recoil, KO fall!)
         for h in snap.heroes {
             let gpu = heroGPU(h.style)
             let wp = AutoChessCombatProjection.screenToWorld(h.screenPos, z: 0)
             let yaw: Float = h.facing >= 0 ? 0.92 : -0.92
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
-            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: h.tint, params: SIMD4(0.16, 1.0, h.flashWhite, 0.0)), h.alive))
+            let heroAnim = SIMD4<Float>(2, 10.5, h.actionProgress, h.moveIntensity)
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
+                model: m, normalMatrix: m, tint: h.tint,
+                params: SIMD4(0.16, 1.0, h.flashWhite, h.animPhase),
+                animParams: heroAnim
+            ), h.alive))
         }
 
-        // Live 3D sculpted Monsters, Minions & Bosses (+ dual-ring spherical Boss Shields!)
+        // Live 3D sculpted Monsters, Minions & Bosses (full per-species GPU animation + dual-ring shields!)
         for mon in snap.monsters where !mon.dead {
             let gpu = monsterGPU(mon.species, isBoss: mon.isBoss)
             let wp = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
@@ -694,15 +968,32 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             let frontIsPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
             let yaw: Float
             if mon.isBoss {
-                // Heroic 3/4 angle toward camera so chest runes, crown, horns & eyes shine cleanly!
                 yaw = mon.facing >= 0 ? 0.62 : -0.62
             } else if frontIsPosY {
                 yaw = mon.facing >= 0 ? -2.20 : 2.20
             } else {
                 yaw = mon.facing >= 0 ? 0.95 : -0.95
             }
+            let animP: SIMD4<Float>
+            if mon.isBoss {
+                let isDragon = spLow.contains("dragon") || spLow.contains("drake") || spLow.contains("flame") || spLow.contains("fire") || spLow.contains("ember")
+                animP = SIMD4(isDragon ? 10 : 3, isDragon ? 3.2 : 2.3, mon.actionProgress, 1.0)
+            } else if spLow.contains("owl") || spLow.contains("wasp") || spLow.contains("bat") || spLow.contains("bird") || spLow.contains("fly") {
+                animP = SIMD4(1, spLow.contains("wasp") ? 16.0 : 9.5, mon.actionProgress, 2.90)
+            } else if frontIsPosY {
+                animP = SIMD4(4, 10.5, mon.actionProgress, max(0.35, mon.moveIntensity))
+            } else if spLow.contains("goblin") || spLow.contains("archer") || spLow.contains("bandit") || spLow.contains("imp")
+                   || spLow.contains("guardian") || spLow.contains("golem") || spLow.contains("stone") || spLow.contains("rock") || spLow.contains("knight") {
+                animP = SIMD4(11, 9.0, mon.actionProgress, max(0.25, mon.moveIntensity))
+            } else {
+                animP = SIMD4(7, 5.2, mon.actionProgress, 1.0) // Slime / Shroom squash-stretch bounce!
+            }
             let m = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw) * Self.scale(mon.scale)
-            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: mon.tint, params: SIMD4(mon.isBoss ? 0.22 : 0.14, 1.0, mon.flashWhite, 0.0)), true))
+            opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
+                model: m, normalMatrix: m, tint: mon.tint,
+                params: SIMD4(mon.isBoss ? 0.22 : 0.14, 1.0, mon.flashWhite, mon.animPhase),
+                animParams: animP
+            ), true))
 
             if mon.isBoss && mon.shieldActive {
                 let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + mon.scale * 11.2)
@@ -786,6 +1077,19 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(shadowMap, index: 0)
             enc.setFragmentTexture(maskTex, index: 1)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tCount)
+        }
+
+        if !isSky && snap.kind != .finalBoss, let wBuf, wCount > 0, let maskTex {
+            enc.setRenderPipelineState(waterPipeline)
+            enc.setDepthStencilState(depthStateReadOnly)
+            enc.setCullMode(.none)
+            enc.setVertexBuffer(wBuf, offset: 0, index: 0)
+            enc.setVertexBytes(&frameU, length: MemoryLayout<VoxelCombatFrameUniforms>.stride, index: 1)
+            enc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelCombatFrameUniforms>.stride, index: 1)
+            enc.setFragmentBytes(&tUniforms, length: MemoryLayout<VoxelCombatTerrainUniforms>.stride, index: 2)
+            enc.setFragmentTexture(shadowMap, index: 0)
+            enc.setFragmentTexture(maskTex, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: wCount)
         }
 
         enc.setRenderPipelineState(opaquePipeline)

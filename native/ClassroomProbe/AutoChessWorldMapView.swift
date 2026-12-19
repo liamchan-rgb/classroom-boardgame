@@ -1301,7 +1301,7 @@ struct AutoChessWorldSquadOverlay: View {
         for lane in grouped.keys.sorted() {
             let laneHeroes = grouped[lane] ?? []
             for (localIdx, entry) in laneHeroes.enumerated() {
-                let (wPos, facing, bob) = heroTransform(
+                let (wPos, facing, bob, isWalking) = heroTransform(
                     autoChess: autoChess,
                     topology: topology,
                     elevationMap: elevationMap,
@@ -1322,7 +1322,9 @@ struct AutoChessWorldSquadOverlay: View {
                     facingAngle: facing,
                     bobOffset: bob,
                     scale: scale,
-                    teamColorHex: style.bodyHex
+                    teamColorHex: style.bodyHex,
+                    isWalking: isWalking,
+                    animPhase: Float(entry.globalIndex) * 1.13
                 ))
             }
         }
@@ -1369,7 +1371,7 @@ struct AutoChessWorldSquadOverlay: View {
         globalIndex: Int,
         now: Date,
         time: Double
-    ) -> (world: SIMD3<Float>, facing: Float, bob: Float) {
+    ) -> (world: SIMD3<Float>, facing: Float, bob: Float, isWalking: Bool) {
         // Smooth hop animation along the exact 3D road/bridge polylines right after rolling!
         if !autoChess.marchActive, autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
             let hops = max(1, autoChess.mapWalkNodePath.count - 1)
@@ -1399,7 +1401,7 @@ struct AutoChessWorldSquadOverlay: View {
                     let wz = elevationMap.isSky ? roadPt.z : roadPt.z
                     let bob = Float(abs(sin(time * 13 + Double(globalIndex))) * 0.34)
                     let facing: Float = len > 0.01 ? (atan2(dy, dx) + Float.pi * 0.5) : 0
-                    return (SIMD3(wx, wy, wz), facing, bob)
+                    return (SIMD3(wx, wy, wz), facing, bob, true)
                 }
             }
         }
@@ -1428,7 +1430,7 @@ struct AutoChessWorldSquadOverlay: View {
         let rallyHop: Float = autoChess.marchActive
             ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42)
             : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
-        return (SIMD3(wx, wy, wz), Float(sin(time * 0.7 + Double(globalIndex)) * 0.14), rallyHop)
+        return (SIMD3(wx, wy, wz), Float(sin(time * 0.7 + Double(globalIndex)) * 0.14), rallyHop, autoChess.marchActive)
     }
 }
 
@@ -1954,6 +1956,12 @@ enum AutoChessVisualAudit {
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
             coord.choreographer.shieldPhases[0] = .idle(Date().addingTimeInterval(-0.5))
+            // Pose heroes mid-slash and Boss mid-cast so v6 audit visibly confirms live 3D animation!
+            for i in coord.choreographer.units.indices where i % 2 == 0 {
+                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.12)
+                coord.choreographer.units[i].isMoving = (i == 0)
+            }
+            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.22)
         }
         warmSync()
         savePNG(renderStageImage(), name: "04_combat_meadow_solo_boss_shield.png")
@@ -2005,6 +2013,11 @@ enum AutoChessVisualAudit {
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
             coord.choreographer.activeInterTeamBanner = ("⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", Date())
+            for i in coord.choreographer.units.indices where i % 2 == 0 {
+                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.14)
+                coord.choreographer.units[i].isMoving = true
+            }
+            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.24)
         }
         warmSync()
         savePNG(renderStageImage(), name: "06_combat_meadow_2team_mirror.png")
@@ -2051,6 +2064,11 @@ enum AutoChessVisualAudit {
             let updated = AutoChessEngine(state: st)
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.26)
+            for i in coord.choreographer.units.indices {
+                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.10 - Double(i % 3) * 0.05)
+                coord.choreographer.units[i].isMoving = true
+            }
         }
         warmSync()
         savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")

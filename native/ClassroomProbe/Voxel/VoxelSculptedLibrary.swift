@@ -1660,4 +1660,176 @@ enum VoxelSculptedLibrary {
         }
         return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -8, 0), voxelScale: 1.0)
     }
+
+    // MARK: - 7. Handcrafted Combat Colosseum Architecture & Camp Props
+
+    static func buildCombatParapetWall(isSky: Bool, finalBoss: Bool = false) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 6, sizeZ: 10)
+        let base = finalBoss ? obsidian : (isSky ? marbleMid : stoneDark)
+        let body = finalBoss ? violet : (isSky ? marbleLight : stoneMid)
+        let cap = finalBoss ? VoxelCell(hex: 0x3D234A) : (isSky ? gold : stoneLight)
+        let moss = VoxelCell(hex: 0x4E8E43, material: .foliage)
+        let glow = finalBoss ? VoxelCell(hex: 0xFF5A2A, material: .emissive) : (isSky ? glowCyan : glowWarm)
+
+        // Stepped base plinth
+        g.fillBox(xRange: 0...15, yRange: 0...5, zRange: 0...1, base)
+        // Carved stone/marble main wall body
+        g.fillBox(xRange: 0...15, yRange: 1...4, zRange: 2...5) { x, y, z in
+            if finalBoss && z == 3 && (x == 5 || x == 10) && (y == 1 || y == 4) { return glow }
+            if !isSky && !finalBoss && fHash(x, y, z) > 0.80 && z >= 4 { return moss }
+            return (x + z) % 3 == 0 ? base : body
+        }
+        // Ornamental trim molding
+        g.fillBox(xRange: 0...15, yRange: 1...4, zRange: 6...6, cap)
+        // Crenellations along top
+        for cx in stride(from: 0, through: 13, by: 4) {
+            g.fillBox(xRange: cx...(cx + 2), yRange: 1...4, zRange: 7...8, body)
+            g.fillBox(xRange: cx...(cx + 2), yRange: 1...4, zRange: 9...9, cap)
+        }
+        if isSky {
+            g.set(7, 1, 5, glow); g.set(8, 1, 5, glow)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -3, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatRuinedArch(isSky: Bool, finalBoss: Bool = false) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 18, sizeY: 8, sizeZ: 22)
+        let base = finalBoss ? obsidian : (isSky ? marbleMid : stoneDark)
+        let body = finalBoss ? violet : (isSky ? marbleLight : stoneMid)
+        let trim = finalBoss ? VoxelCell(hex: 0xFF5A2A, material: .emissive) : (isSky ? gold : stoneLight)
+        let vine = VoxelCell(hex: 0x3D803A, material: .foliage)
+        let vineLight = VoxelCell(hex: 0x62AB50, material: .foliage)
+        let lantern = finalBoss ? glowMagenta : (isSky ? glowCyan : glowWarm)
+
+        // Heavy plinth footings
+        g.fillBox(xRange: 1...5, yRange: 1...6, zRange: 0...2, base)
+        g.fillBox(xRange: 12...16, yRange: 1...6, zRange: 0...2, base)
+        // Fluted twin columns
+        g.fillBox(xRange: 2...4, yRange: 2...5, zRange: 3...13) { x, y, z in
+            (z == 7 || z == 12) ? (isSky ? gold : base) : ((x + z) % 2 == 0 ? body : base)
+        }
+        g.fillBox(xRange: 13...15, yRange: 2...5, zRange: 3...13) { x, y, z in
+            (z == 7 || z == 12) ? (isSky ? gold : base) : ((x + z) % 2 == 0 ? body : base)
+        }
+        // Capitals
+        g.fillBox(xRange: 1...5, yRange: 1...6, zRange: 13...14, isSky ? gold : base)
+        g.fillBox(xRange: 12...16, yRange: 1...6, zRange: 13...14, isSky ? gold : base)
+        // Sculpted arch ring
+        for x in 2...15 {
+            let dx = Float(x) - 8.5
+            let archZ = 13.0 + sqrt(max(0.0, 42.25 - dx * dx)) * 0.92
+            let zLo = Int(archZ.rounded())
+            let zHi = min(20, zLo + 2)
+            for z in zLo...zHi {
+                g.fillBox(xRange: x...x, yRange: 2...5, zRange: z...z, (z == zHi && isSky) ? gold : ((x % 2 == 0) ? body : base))
+            }
+        }
+        // Keystone crown & accent
+        g.fillBox(xRange: 7...10, yRange: 1...6, zRange: 19...21, finalBoss ? obsidian : (isSky ? gold : trim))
+        if finalBoss {
+            // Sharp volcanic altar horns + glowing magenta core
+            g.fillBox(xRange: 2...3, yRange: 3...4, zRange: 15...20, obsidian)
+            g.fillBox(xRange: 14...15, yRange: 3...4, zRange: 15...20, obsidian)
+            g.fillBox(xRange: 8...9, yRange: 2...5, zRange: 16...18, trim)
+            g.fillBox(xRange: 8...9, yRange: 3...4, zRange: 21...21, lantern)
+        } else if isSky {
+            // Celestial glowing crystal crest
+            g.fillBox(xRange: 8...9, yRange: 3...4, zRange: 20...21, glowCyanBright)
+            g.set(8, 2, 17, lantern); g.set(9, 2, 17, lantern)
+        } else {
+            // Overgrown mossy vines & hanging warm lantern under the arch!
+            for (vx, vzTop, len) in [(3, 17, 6), (5, 18, 4), (12, 18, 5), (14, 16, 5)] {
+                for i in 0..<len {
+                    g.set(vx, 1, vzTop - i, i % 2 == 0 ? vine : vineLight)
+                }
+            }
+            g.fillBox(xRange: 8...9, yRange: 3...4, zRange: 16...17, woodDark)
+            g.fillBox(xRange: 8...9, yRange: 3...4, zRange: 14...15, lantern)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-9, -4, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatBattleBanner(hex: UInt32, isSky: Bool = false) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 11, sizeY: 3, sizeZ: 20)
+        let pole = isSky ? marbleLight : woodDark
+        let cloth = VoxelCell(hex: hex)
+        let clothShade = cloth.shaded(factor: 0.78)
+        let trim = gold
+        // Stone footing & vertical spear flagpole centered at x = 1
+        g.fillBox(xRange: 0...2, yRange: 0...2, zRange: 0...1, isSky ? marbleMid : stoneDark)
+        g.fillBox(xRange: 1...1, yRange: 1...1, zRange: 2...18, pole)
+        g.set(1, 1, 19, trim)
+        // Crossbar
+        g.fillBox(xRange: 1...2, yRange: 1...1, zRange: 16...16, trim)
+        // Waving swallowtail pennant cloth extending toward +X (pivot x > 0.4 triggers Mode 9 wave!)
+        for x in 2...9 {
+            for z in 9...16 {
+                let isTailCut = (x >= 8 && (z >= 11 && z <= 14))
+                let isOuterEdge = (z == 9 || z == 16 || x == 2)
+                if isTailCut { continue }
+                if isOuterEdge {
+                    g.set(x, 1, z, trim)
+                } else if (x == 4 || x == 5) && (z == 12 || z == 13) {
+                    g.set(x, 1, z, VoxelCell(hex: 0xFFF3C4))
+                } else {
+                    g.set(x, 1, z, ((x + z) % 3 == 0) ? clothShade : cloth)
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-1.5, -1.5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatWeaponRack() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 6, sizeZ: 11)
+        let steel = VoxelCell(hex: 0xD2DEE8)
+        // A-frame wooden legs & rails
+        g.fillBox(xRange: 1...2, yRange: 1...4, zRange: 0...1, woodDark)
+        g.fillBox(xRange: 11...12, yRange: 1...4, zRange: 0...1, woodDark)
+        g.fillBox(xRange: 1...2, yRange: 2...3, zRange: 2...9, woodMid)
+        g.fillBox(xRange: 11...12, yRange: 2...3, zRange: 2...9, woodMid)
+        g.fillBox(xRange: 1...12, yRange: 2...3, zRange: 2...2, woodLight)
+        g.fillBox(xRange: 1...12, yRange: 2...3, zRange: 7...7, woodLight)
+        // Three resting swords & one painted shield
+        for sx in [4, 7, 10] {
+            g.fillBox(xRange: sx...sx, yRange: 1...1, zRange: 2...8, steel)
+            g.fillBox(xRange: (sx - 1)...(sx + 1), yRange: 1...1, zRange: 8...8, gold)
+            g.set(sx, 1, 9, woodDark); g.set(sx, 1, 10, gold)
+        }
+        g.fillBox(xRange: 2...5, yRange: 4...4, zRange: 1...5, tentRed)
+        g.fillBox(xRange: 3...4, yRange: 4...4, zRange: 2...4, gold)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -3, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatCampfire() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 9, sizeY: 9, sizeZ: 9)
+        // Riverstone ring
+        for (sx, sy) in [(1, 3), (1, 5), (2, 2), (2, 6), (4, 1), (4, 7), (6, 2), (6, 6), (7, 3), (7, 5), (3, 1), (5, 7)] {
+            g.fillBox(xRange: sx...sx, yRange: sy...sy, zRange: 0...1, (sx + sy) % 2 == 0 ? stoneDark : stoneMid)
+        }
+        // Crossed firewood logs
+        g.fillBox(xRange: 2...6, yRange: 4...4, zRange: 0...1, woodDark)
+        g.fillBox(xRange: 4...4, yRange: 2...6, zRange: 0...1, woodMid)
+        // Layered glowing flame
+        g.fillBox(xRange: 3...5, yRange: 3...5, zRange: 1...3, glowFire)
+        g.fillBox(xRange: 3...5, yRange: 3...5, zRange: 4...4, VoxelCell(hex: 0xFFB83D, material: .emissive))
+        g.fillBox(xRange: 4...4, yRange: 4...4, zRange: 2...6, glowFireCore)
+        g.set(4, 3, 5, glowFire); g.set(3, 4, 5, glowFire)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-4.5, -4.5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCombatDividerWallSegment(isSky: Bool) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 5, sizeY: 12, sizeZ: 7)
+        let base = isSky ? marbleMid : stoneDark
+        let body = isSky ? marbleLight : stoneMid
+        let trim = isSky ? gold : stoneLight
+        let rune = isSky ? glowCyan : VoxelCell(hex: 0xFFCE54, material: .emissive)
+        g.fillBox(xRange: 0...4, yRange: 0...11, zRange: 0...1, base)
+        g.fillBox(xRange: 1...3, yRange: 0...11, zRange: 2...4) { _, y, z in
+            (y + z) % 3 == 0 ? base : body
+        }
+        g.fillBox(xRange: 0...4, yRange: 0...11, zRange: 5...5, trim)
+        // Glowing central energy crystal rail
+        g.fillBox(xRange: 2...2, yRange: 1...10, zRange: 6...6, rune)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-2.5, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
 }

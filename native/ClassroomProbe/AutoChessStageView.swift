@@ -47,15 +47,23 @@ struct AutoChessStageView: View {
             let lane = laneByIdx[pose.laneIndex]
             let vital = lane?.heroVitals[pose.ownerID]
             let heroAlive = vital?.alive ?? true
+            let lungeAge: Double? = pose.lungeAt.map { now.timeIntervalSince($0) }
+            let actionAge: Double? = pose.actionAt.map { now.timeIntervalSince($0) }
             let lungeDx: CGFloat = {
-                guard let lAt = pose.lungeAt else { return 0 }
-                let age = now.timeIntervalSince(lAt)
-                guard age >= 0 && age < 0.28 else { return 0 }
+                guard let age = lungeAge, age >= 0 && age < 0.28 else { return 0 }
                 return pose.facing * CGFloat(sin((age / 0.28) * .pi)) * 24 * pose.scale
             }()
             let hop: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.45 : 0.22) * Double(pose.scale)) : 0
             let tilt: Float = pose.isMoving ? Float(pose.facing * (pose.isMelee ? 0.14 : 0.06)) : 0
             let hurtFlash: Float = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
+            let phaseSeed = Float(abs(pose.id.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }) % 97) * 0.19
+            let atkProg: Float = {
+                if let age = lungeAge, age >= 0 && age < 0.34 { return Float(age / 0.34) }
+                if let age = actionAge, age >= 0 && age < 0.38, pose.action != .ready { return Float(age / 0.38) }
+                return 0
+            }()
+            let moveW: Float = pose.isMoving ? 1.0 : 0.0
+            let actionState: Float = !heroAlive ? 2.0 : (hurtFlash > 0.05 ? -hurtFlash : atkProg)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID] {
                 let hIdx = heroIndexByID[hero.id] ?? 0
@@ -76,7 +84,10 @@ struct AutoChessStageView: View {
                     flashWhite: hurtFlash,
                     tint: tint,
                     tiltAngle: tilt,
-                    alive: heroAlive
+                    alive: heroAlive,
+                    moveIntensity: heroAlive ? moveW : 0,
+                    actionProgress: actionState,
+                    animPhase: phaseSeed
                 ))
             } else {
                 let minionUUID = UUID(uuidString: pose.id)
@@ -96,7 +107,10 @@ struct AutoChessStageView: View {
                     shieldActive: false,
                     shieldTint: SIMD4(1, 1, 1, 1),
                     shieldFlash: 0,
-                    shieldScale: 1
+                    shieldScale: 1,
+                    moveIntensity: minionAlive ? moveW : 0,
+                    actionProgress: hurtFlash > 0.05 ? -hurtFlash : atkProg,
+                    animPhase: phaseSeed
                 ))
             }
         }
@@ -104,6 +118,9 @@ struct AutoChessStageView: View {
         let mobLaneScale: Float = battle.lanes.count >= 3 ? 0.76 : (battle.lanes.count == 2 ? 0.88 : 0.96)
         for mob in choreographer.mobs where !mob.dead {
             let hurtFlash: Float = mob.hurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
+            let mobAtk: Float = mob.attackAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.36) ? Float(a / 0.36) : 0 } ?? 0
+            let mobMove: Float = abs(mob.x - mob.targetX) > 6 ? 1.0 : 0.30
+            let mobPhase = Float(mob.depthJitter * 6.0)
             voxelMonsters.append(VoxelCombatMonsterActor(
                 id: mob.id.uuidString,
                 species: mob.species,
@@ -118,7 +135,10 @@ struct AutoChessStageView: View {
                 shieldActive: false,
                 shieldTint: SIMD4(1, 1, 1, 1),
                 shieldFlash: 0,
-                shieldScale: 1
+                shieldScale: 1,
+                moveIntensity: mobMove,
+                actionProgress: hurtFlash > 0.05 ? -hurtFlash : mobAtk,
+                animPhase: mobPhase
             ))
         }
 
@@ -126,13 +146,14 @@ struct AutoChessStageView: View {
             let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
             let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
             let bossScale: Float = {
-                if battle.kind == .finalBoss { return 0.56 }
+                if battle.kind == .finalBoss { return 0.50 }
                 if battle.kind == .teamShowdown { return 0.34 }
                 if battle.lanes.count >= 3 { return 0.31 }
                 if battle.lanes.count == 2 { return 0.39 }
                 return 0.48
             }()
             let bHurt: Float = choreographer.bossHurtAt[lane.laneIndex].map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.18) ? Float(1.0 - a / 0.18) : 0 } ?? 0
+            let bCast: Float = choreographer.bossCastAt[lane.laneIndex].map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.65) ? Float(a / 0.65) : 0 } ?? 0
             let sp = lane.bossSpecies.lowercased()
             let shieldTint: SIMD4<Float> = (sp.contains("frost") || sp.contains("ice") || sp.contains("sky"))
                 ? SIMD4(0.62, 0.94, 1.0, 0.78)
@@ -155,7 +176,10 @@ struct AutoChessStageView: View {
                 shieldActive: lane.shieldActive && !lane.completed,
                 shieldTint: shieldTint,
                 shieldFlash: bHurt,
-                shieldScale: bossScale * 0.96
+                shieldScale: bossScale * 0.96,
+                moveIntensity: 1.0,
+                actionProgress: bHurt > 0.05 ? -bHurt : bCast,
+                animPhase: Float(lane.laneIndex) * 1.4
             ))
         }
 

@@ -15,6 +15,8 @@ struct VoxelMapHeroActor: Equatable {
     let bobOffset: Float
     let scale: Float
     let teamColorHex: UInt32
+    var isWalking: Bool = false
+    var animPhase: Float = 0
 }
 
 // MARK: - Uniform & Vertex Structs (Exact Match with VoxelShaders.metal)
@@ -34,6 +36,7 @@ private struct VoxelMapDrawUniforms {
     var normalMatrix: simd_float4x4
     var tint: SIMD4<Float>
     var params: SIMD4<Float>
+    var animParams: SIMD4<Float> = .zero
 }
 
 private struct VoxelTerrainVertex {
@@ -1544,7 +1547,61 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             let model = Self.translation(SIMD3(wp.x, wp.y, wp.z + actor.bobOffset))
                 * Self.rotationZ(actor.facingAngle)
                 * Self.scale(actor.scale)
-            heroDraws.append((gpu, VoxelMapDrawUniforms(model: model, normalMatrix: model, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.18, 1.0, 0.0, 0.0))))
+            let heroAnim = SIMD4<Float>(2, 10.5, 0, actor.isWalking ? 1.0 : 0.0)
+            heroDraws.append((gpu, VoxelMapDrawUniforms(
+                model: model, normalMatrix: model, tint: SIMD4(1, 1, 1, 1),
+                params: SIMD4(0.18, 1.0, 0.0, actor.animPhase),
+                animParams: heroAnim
+            )))
+        }
+
+        // Animated 3D ambient wildlife transforms (computed once so ground creatures cast live animated 3D shadows!)
+        var creatureDraws: [(VoxelMapGPUMesh, VoxelMapDrawUniforms, Bool)] = []
+        creatureDraws.reserveCapacity(curCreatures.count)
+        for c in curCreatures {
+            guard hypot(c.anchor.x - camTarget.x, c.anchor.y - camTarget.y) <= (cullLimit + 10.0),
+                  let gpu = meshLibrary[c.meshKey], gpu.opaqueBuffer != nil, gpu.opaqueCount > 0 else { continue }
+            let ang = time * c.speed + c.phase
+            let x = c.anchor.x + cos(ang) * c.orbitRadiusX
+            let y = c.anchor.y + sin(ang) * c.orbitRadiusY
+            let z: Float
+            let animP: SIMD4<Float>
+            let castShadow: Bool
+            switch c.motion {
+            case .soar:
+                z = c.anchor.z + sin(ang * 2.0) * 0.65
+                animP = SIMD4(1, 7.2, 0, 1.40) // Bird/gull hinged wing flap
+                castShadow = false
+            case .flutter:
+                z = c.anchor.z + sin(ang * 3.8) * 0.72
+                animP = SIMD4(1, 15.5, 0, 0.55) // Butterfly rapid wing flutter
+                castShadow = false
+            case .hop:
+                z = c.anchor.z + abs(sin(time * 5.2 + c.phase)) * 0.42
+                animP = SIMD4(5, 5.2, 0, 1.0) // Bunny hop & ear twitch
+                castShadow = true
+            case .graze:
+                z = c.anchor.z
+                animP = SIMD4(6, 1.05, 0, 1.0) // Sheep grazing head dip + slow step
+                castShadow = true
+            case .swim:
+                z = c.anchor.z + sin(time * 2.4 + c.phase) * 0.04
+                animP = SIMD4(8, 2.8, 0, 1.0) // Duck bob + tail wag + water dip
+                castShadow = false
+            case .glowDrift:
+                z = c.anchor.z + sin(ang * 2.3) * 0.60
+                animP = .zero
+                castShadow = false
+            }
+            let vx = -sin(ang) * c.orbitRadiusX
+            let vy = cos(ang) * c.orbitRadiusY
+            let yaw = atan2(vy, vx) - Float.pi * 0.5
+            let cm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(yaw) * Self.scale(c.scale)
+            creatureDraws.append((gpu, VoxelMapDrawUniforms(
+                model: cm, normalMatrix: cm, tint: SIMD4(1, 1, 1, 1),
+                params: SIMD4(c.emissive, 1, 0, c.phase),
+                animParams: animP
+            ), castShadow))
         }
 
         // 1. Directional Shadow Pass (2048×2048)
@@ -1576,6 +1633,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
                 shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
             }
             for (gpu, var u) in heroDraws {
+                guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                shEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+            }
+            for (gpu, var u, castShadow) in creatureDraws where castShadow {
                 guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
                 shEnc.setVertexBuffer(buf, offset: 0, index: 0)
                 shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
@@ -1678,27 +1741,9 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Animated 3D ambient wildlife (distance-culled around active camera target)
-        for c in curCreatures {
-            guard hypot(c.anchor.x - camTarget.x, c.anchor.y - camTarget.y) <= (cullLimit + 10.0),
-                  let gpu = meshLibrary[c.meshKey], let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
-            let ang = time * c.speed + c.phase
-            let x = c.anchor.x + cos(ang) * c.orbitRadiusX
-            let y = c.anchor.y + sin(ang) * c.orbitRadiusY
-            let z: Float
-            switch c.motion {
-            case .soar: z = c.anchor.z + sin(ang * 2.0) * 0.65
-            case .flutter: z = c.anchor.z + sin(ang * 3.8) * 0.72
-            case .hop: z = c.anchor.z + abs(sin(time * 5.2 + c.phase)) * 0.42
-            case .graze: z = c.anchor.z
-            case .swim: z = c.anchor.z + sin(time * 2.4 + c.phase) * 0.04
-            case .glowDrift: z = c.anchor.z + sin(ang * 2.3) * 0.60
-            }
-            let vx = -sin(ang) * c.orbitRadiusX
-            let vy = cos(ang) * c.orbitRadiusY
-            let yaw = atan2(vy, vx) - Float.pi * 0.5
-            let cm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(yaw) * Self.scale(c.scale)
-            var u = VoxelMapDrawUniforms(model: cm, normalMatrix: cm, tint: SIMD4(1, 1, 1, 1), params: SIMD4(c.emissive, 1, 0, 0))
+        // Animated 3D ambient wildlife (distance-culled, live GPU animation!)
+        for (gpu, var u, _) in creatureDraws {
+            guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)

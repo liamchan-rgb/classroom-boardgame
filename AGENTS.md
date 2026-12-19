@@ -1,3 +1,10 @@
+## 3D 体素战斗舞台建筑化重塑与全物种 GPU 实时骨骼/顶点动画升级（2026-12-19，基于 `523a874`，未改版本号、未存档）
+
+响应用户反馈（「战斗舞台太简陋，而且这个demo里面所有的生物都没用相应的动画动作」），零改动 `GameCore` 与旧存档：
+- **GPU 全物种顶点动画引擎与实时阴影联动**（`native/ClassroomProbe/Voxel/VoxelShaders.metal`，同步更新 `VoxelLabRenderer.swift`、`AutoChessVoxelWorldMap.swift`、`AutoChessWorldMapView.swift`、`AutoChessVoxelCombatStage.swift`、`AutoChessStageView.swift`）：在 `VoxelDrawUniforms` 新增 `float4 animParams`（`params.w` 为个体相位），于 `voxelApplyLocalMotion`（同时服务主通道与 `voxelShadowVertex` 阴影通道）实现 11 种程序化动作：振翅飞行（飞鸟/海鸥/彩蝶/猫头鹰/黄蜂铰链扑翼+滑翔节奏）、双足英雄（呼吸/奔跑摆腿摆臂/披风飘动/攻击劈砍/受击后仰/KO 倒地）、双足 Boss（沉重呼吸/蓄力砸地/受击）、四足猛兽（狼/野猪前后腿交替奔跑/摇尾/扑咬）、小兔蹦跳与耳朵抖动、绵羊低头吃草咀嚼、史莱姆/蘑菇保体积弹性挤压跳动、小鸭划水摆尾点水、战旗布面双谐波飘扬、巨龙 Boss 展翼咆哮与小型双足怪步态挥击。
+- **战斗舞台建筑化重塑与 6 套新精雕道具**（`VoxelSculptedLibrary.swift`、`AutoChessVoxelCombatStage.swift`）：新增阶梯矮城垛护墙、苔藓/大理石/黑曜古迹拱门、燕尾飘扬战旗（含 3 队 `红/蓝/黄` 配色）、兵器架、围石篝火与连体符文分队隔墙段；`voxelTerrainFragment` 启用竞技场同心石环与脉动魔法符文（终局战为黑曜石外缘+熔岩裂纹）。林地舞台后方雕凿弯曲小溪+动态 `waterPipeline`+3D 木拱桥+芦苇荷花与游鸭，左翼布置无遮挡英雄营地帐篷/篝火/兵器架；天空浮岛增设 3 座错落卫星浮岛、倾斜白大理石天桥、瀑布与青晶柱廊；2/3 队以连体发光符文隔墙与队色战旗划分阵地，并敞开中央桥景视野。
+- **验证与测试副本**：`validate_xcode_project.py`（114 Swift 源码）、`scripts/local-build.sh test`（`ProbeCore` 11/11、`ClassroomGameCoreTests` 73/73）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通两轮 `-autoChessVisualReview`（`autochess-voxel-audit-v6`）与 `-voxelVisualReview`（`voxel-lab-audit-v6`），经首轮审图敞开中央木拱桥/天桥视野、将 3 队第 3 队旗帜统一为 `黄队`、抬高飞鸟/彩蝶航道避免贴墙、微调终局炎龙比例（`0.56→0.50`）留出拔河条呼吸空间并露全营地帐篷，复检确认单人/2 队/3 队/终局炎龙战斗舞台、大地图生物与 `VoxelLab` 均清晰协调；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上观察连续 30/60fps 播放下的全部动作过渡手感、双屏镜像及内存峰值。
+
 ## 自走棋纯 Metal 3D 体素战斗舞台、环境生物生态、HD-2D 大地图手势对齐与直接点击控场升级（2026-12-19，基于 `f9c8053`，未改版本号、未存档）
 
 响应用户反馈（「下一步接入到战斗画面之中，同时大地图的操作逻辑要和之前hd2d地图一样能够拖拽移动视角，选人和队伍做一下优化，能够直接点击地图任务进行控制」「还要加一些环境生物」），零改动 `GameCore` 与旧存档：

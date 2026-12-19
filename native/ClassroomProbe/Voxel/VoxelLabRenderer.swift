@@ -18,7 +18,8 @@ private struct VoxelDrawUniforms {
     var model: simd_float4x4
     var normalMatrix: simd_float4x4
     var tint: SIMD4<Float>
-    var params: SIMD4<Float> // x=emissiveBoost, y=windScale, z=flashWhite, w=unused
+    var params: SIMD4<Float>     // x=emissiveBoost, y=windScale, z=flashWhite, w=animPhase
+    var animParams: SIMD4<Float> = .zero // x=mode, y=speed, z=actionProgress, w=moveIntensity/wingRoot
 }
 
 struct VoxelImportInfo: Equatable {
@@ -556,16 +557,30 @@ final class VoxelLabRenderer: NSObject, MTKViewDelegate {
         // Precompute dynamic draw calls (keep patrolling hero beside plaza when an imported .vox is displayed)
         var dynamicDraws: [(VoxelGPUMesh, VoxelDrawUniforms)] = []
         dynamicDraws.reserveCapacity(dGPUs.count + 1)
-        for item in dGPUs {
+        for (idx, item) in dGPUs.enumerated() {
             if impGPU != nil && item.part.name == "heroKnight" {
                 continue
             }
             let (m, tint) = Self.dynamicTransform(for: item.part, time: time)
+            let pName = item.part.name.lowercased()
+            let animP: SIMD4<Float>
+            if pName.contains("hero") || pName.contains("knight") || pName.contains("mage") || pName.contains("ranger") {
+                animP = SIMD4(2, 10.5, 0, pName.contains("hero") ? 1.0 : 0.0)
+            } else if pName.contains("slime") || pName.contains("shroom") {
+                animP = SIMD4(7, 5.2, 0, 1.0)
+            } else if pName.contains("boss") && !pName.contains("shield") && !pName.contains("ring") {
+                animP = SIMD4(3, 2.4, 0, 1.0)
+            } else if pName.contains("banner") || pName.contains("flag") {
+                animP = SIMD4(9, 0, 0, 0)
+            } else {
+                animP = .zero
+            }
             let u = VoxelDrawUniforms(
                 model: m,
                 normalMatrix: m,
                 tint: tint,
-                params: SIMD4(item.part.emissiveBoost, 1.0, 0.0, 0.0)
+                params: SIMD4(item.part.emissiveBoost, 1.0, 0.0, Float(idx) * 1.1),
+                animParams: animP
             )
             dynamicDraws.append((item.gpu, u))
         }

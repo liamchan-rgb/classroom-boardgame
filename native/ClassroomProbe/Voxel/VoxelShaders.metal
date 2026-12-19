@@ -25,7 +25,8 @@ struct VoxelDrawUniforms {
     float4x4 model;
     float4x4 normalMatrix;
     float4 tint;           // rgb = multiply tint (1,1,1 normal), w = opacity multiplier
-    float4 params;         // x = emissive boost, y = wind scale, z = flash white mix, w = unused
+    float4 params;         // x = emissive boost, y = wind scale, z = flash white mix, w = per-instance anim phase
+    float4 animParams;     // x = animMode (0..11), y = speed (0 = default), z = actionProgress (0..1 atk, <0 hurt, >1.5 KO), w = moveIntensity (0..1) or wingRoot (mode 1)
 };
 
 struct VoxelSkyRaster {
@@ -69,14 +70,248 @@ fragment float4 voxelSkyFragment(VoxelSkyRaster in [[stage_in]], constant VoxelF
     return float4(saturate(sky), 1.0);
 }
 
-// MARK: - Shared Vertex Displacement (Gentle Foliage Sway & Water Ripple)
+// MARK: - Shared Vertex Displacement (Foliage Sway, Water Ripple & Full-Species Procedural Animation)
+
+static float3 voxelRotX(float3 p, float3 pivot, float angle) {
+    float s = sin(angle), c = cos(angle);
+    float3 d = p - pivot;
+    return pivot + float3(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
+}
+
+static float3 voxelRotY(float3 p, float3 pivot, float angle) {
+    float s = sin(angle), c = cos(angle);
+    float3 d = p - pivot;
+    return pivot + float3(d.x * c + d.z * s, d.y, -d.x * s + d.z * c);
+}
+
+static float3 voxelRotZ(float3 p, float3 pivot, float angle) {
+    float s = sin(angle), c = cos(angle);
+    float3 d = p - pivot;
+    return pivot + float3(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
+}
 
 static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms &frame, constant VoxelDrawUniforms &draw) {
     float3 p = v.position.xyz;
     float t = frame.sunDirTime.w;
+    float phase = draw.params.w;
     float matID = v.normalMat.w;
+    float mode = draw.animParams.x;
+    float speed = draw.animParams.y;
+    float act = draw.animParams.z;
+    float moveW = draw.animParams.w;
 
-    if (matID > 0.5 && matID < 1.5 && v.uvExtra.z > 0.01) {
+    if (mode > 0.5 && mode < 1.5) {
+        // Mode 1: Hinged Wing Flap (Birds, Gulls, Butterflies, Owl, Wasp)
+        float flapSpd = speed > 0.01 ? speed : 7.5;
+        float wingRoot = moveW > 0.05 ? moveW : 1.40;
+        bool isFast = flapSpd > 11.0;
+        float wave = sin(t * flapSpd + phase);
+        // Subtle glide modulation on larger birds
+        float amp = isFast ? 0.92 : (0.68 * (0.62 + 0.38 * smoothstep(-0.2, 0.7, sin(t * 1.4 + phase * 0.7))));
+        float ang = wave * amp;
+        if (abs(p.x) > wingRoot) {
+            float sx = p.x >= 0.0 ? 1.0 : -1.0;
+            float3 pivot = float3(sx * wingRoot, 0.0, isFast ? 0.35 : 0.45);
+            // Positive flap lifts right wing (+X) up and left wing (-X) symmetrically
+            p = voxelRotY(p, pivot, -sx * ang);
+        }
+        // Subtle counter-bob on body when wings beat downward
+        p.z += -wave * (isFast ? 0.22 : 0.35);
+    } else if (mode > 1.5 && mode < 2.5) {
+        // Mode 2: Sculpted Biped Hero (18x14x22, origin (-9,-7,0), front -Y, cape +Y)
+        if (act > 1.5) {
+            // KO collapse backward
+            p = voxelRotX(p, float3(0.0, 0.0, 1.0), 1.38);
+            p.z = max(-0.2, p.z - 0.5);
+        } else {
+            float move = clamp(moveW, 0.0, 1.0);
+            float walkSpd = speed > 0.01 ? speed : 10.5;
+            float cyc = t * walkSpd + phase;
+            float sC = sin(cyc);
+            float breathe = sin(t * 2.8 + phase) * 0.22;
+            float atkSwing = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+
+            // Legs swing in opposition when moving
+            if (p.z < 5.3 && p.y < 1.8) {
+                float legSide = p.x >= 0.0 ? 1.0 : -1.0;
+                float swing = sC * legSide * 0.58 * move;
+                p = voxelRotX(p, float3(0.0, 0.0, 5.3), swing);
+                p.z += max(0.0, -cos(cyc * 2.0)) * 0.18 * move;
+            }
+            // Flowing cape on back (+Y)
+            if (p.y > 1.6 && p.z < 11.6 && p.z > 0.8) {
+                float capeW = clamp((11.6 - p.z) / 9.5, 0.0, 1.0);
+                float flutter = (0.14 + 0.34 * move + atkSwing * 0.28) * capeW;
+                p.y += flutter * (0.8 + 0.55 * sin(t * (5.2 + move * 7.5) + phase - p.z * 0.55));
+                p.x += sin(t * 3.8 + phase + p.z * 0.4) * 0.16 * capeW * (0.4 + move);
+            }
+            // Arms & weapon swing
+            bool isRightArm = p.x > 2.6 && p.z >= 2.0 && p.z <= 17.5 && p.y < 2.2;
+            bool isLeftArm = p.x < -2.6 && p.z >= 2.0 && p.z <= 12.2 && p.y < 2.2;
+            if (isRightArm) {
+                float walkArm = -sC * 0.45 * move;
+                float slash = atkSwing > 0.0 ? (-1.28 * atkSwing + 0.42 * sin(clamp(act, 0.0, 1.0) * 6.28318)) : 0.0;
+                float idleReady = sin(t * 2.2 + phase) * 0.06;
+                p = voxelRotX(p, float3(4.0, -0.5, 9.8), walkArm + slash + idleReady);
+            } else if (isLeftArm) {
+                float walkArm = sC * 0.40 * move;
+                float guard = atkSwing * 0.36;
+                p = voxelRotX(p, float3(-4.0, -0.5, 9.5), walkArm - guard);
+            }
+            // Upper body breathing, run lean, attack lunge & hurt stagger
+            if (p.z >= 5.0) {
+                float upperW = clamp((p.z - 5.0) / 8.0, 0.0, 1.0);
+                p.z += breathe * upperW + abs(sC) * 0.38 * move * upperW;
+                float lean = (-0.16 * move - 0.30 * atkSwing + 0.42 * hurt);
+                p = voxelRotX(p, float3(0.0, 0.0, 5.2), lean);
+                float twist = (sC * 0.10 * move - atkSwing * 0.22);
+                p = voxelRotZ(p, float3(0.0, 0.0, 5.2), twist);
+                if (hurt > 0.01) {
+                    p.y += hurt * 0.55;
+                }
+            }
+        }
+    } else if (mode > 2.5 && mode < 3.5) {
+        // Mode 3: Sculpted Biped Boss (22x18x24, origin (-11,-9,0), front -Y)
+        float cyc = t * (speed > 0.01 ? speed : 2.3) + phase;
+        float breathe = sin(cyc) * 0.42;
+        float slam = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+        if (abs(p.x) > 5.8 && p.z > 3.5 && p.z < 18.5) {
+            float sx = p.x >= 0.0 ? 1.0 : -1.0;
+            float idleSw = sin(cyc + sx * 0.8) * 0.14;
+            float raise = slam * (act < 0.45 ? 1.15 : -0.85);
+            p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw - raise);
+        }
+        if (p.z > 4.5) {
+            float u = clamp((p.z - 4.5) / 10.0, 0.0, 1.0);
+            p.z += breathe * u;
+            p = voxelRotX(p, float3(0.0, 0.0, 5.5), -slam * 0.26 + hurt * 0.34);
+            p.x *= (1.0 + sin(cyc) * 0.025 * u);
+        }
+    } else if (mode > 3.5 && mode < 4.5) {
+        // Mode 4: Quadruped Beast (Wolf/Boar 12x14x11, origin (-6,-7,0), front +Y)
+        float gallopSpd = speed > 0.01 ? speed : 10.0;
+        float move = max(0.35, clamp(moveW, 0.0, 1.0));
+        float cyc = t * gallopSpd + phase;
+        float sC = sin(cyc);
+        float bite = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+        if (p.z < 3.6) {
+            float fb = p.y >= 0.0 ? 1.0 : -1.0;
+            p = voxelRotX(p, float3(0.0, fb * 3.2, 3.6), sC * fb * 0.56 * move);
+        }
+        if (p.y < -4.2 && p.z > 3.8) {
+            p.x += sin(t * 11.5 + phase) * 0.85 * clamp((-4.2 - p.y) / 2.2, 0.0, 1.0);
+        }
+        if (p.y > 1.8 && p.z > 4.2) {
+            p = voxelRotX(p, float3(0.0, 2.2, 6.2), bite * 0.42 - hurt * 0.28 + sin(cyc * 0.5) * 0.06);
+        }
+        p.z += abs(sC) * 0.45 * move + bite * 0.55;
+        p.y += bite * 1.15 - hurt * 0.55;
+    } else if (mode > 4.5 && mode < 5.5) {
+        // Mode 5: Bunny Hop + Ear Twitch (7x9x9, origin (-3.5,-4.5,0), front +Y)
+        float cyc = t * (speed > 0.01 ? speed : 5.2) + phase;
+        float hop = abs(sin(cyc));
+        float stretch = 1.0 + (hop - 0.35) * 0.28;
+        float invXY = rsqrt(max(0.65, stretch));
+        p.x *= invXY;
+        p.y *= invXY;
+        p.z *= stretch;
+        p.z += hop * 0.55;
+        if (p.z > 5.4) {
+            float earTilt = -0.24 * hop + sin(t * 13.0 + phase) * 0.12;
+            p = voxelRotX(p, float3(0.0, 1.5, 5.4), earTilt);
+        }
+        p = voxelRotX(p, float3(0.0, 0.0, 2.0), (hop - 0.4) * 0.22);
+    } else if (mode > 5.5 && mode < 6.5) {
+        // Mode 6: Sheep Grazing (9x12x9, origin (-4.5,-5.5,0), front +Y)
+        float gCyc = t * (speed > 0.01 ? speed : 1.05) + phase;
+        float grazeDip = smoothstep(-0.15, 0.72, sin(gCyc));
+        float chew = grazeDip * sin(t * 14.0 + phase) * 0.20;
+        if (p.z < 2.8) {
+            float fb = p.y >= 0.0 ? 1.0 : -1.0;
+            p = voxelRotX(p, float3(0.0, fb * 2.5, 2.8), sin(t * 2.8 + phase) * fb * 0.16 * (1.0 - grazeDip * 0.6));
+        } else if (p.y > 2.0) {
+            p = voxelRotX(p, float3(0.0, 2.6, 5.2), grazeDip * 0.62 + chew * 0.18);
+            p.z += chew * 0.28;
+        } else {
+            p.z += sin(t * 2.2 + phase) * 0.12;
+        }
+    } else if (mode > 6.5 && mode < 7.5) {
+        // Mode 7: Squash & Stretch Bounce (Slime / Hop Shroom)
+        float cyc = t * (speed > 0.01 ? speed : 4.8) + phase;
+        float s = sin(cyc);
+        float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+        float sz = clamp(1.0 + s * 0.20 + atk * 0.24 - hurt * 0.26, 0.72, 1.34);
+        float sxy = rsqrt(sz);
+        p.x *= sxy;
+        p.y *= sxy;
+        p.z *= sz;
+        p.z += max(0.0, s) * 0.95 + atk * 0.85;
+        p = voxelRotX(p, float3(0.0, 0.0, 2.0), -atk * 0.35 + hurt * 0.35);
+    } else if (mode > 7.5 && mode < 8.5) {
+        // Mode 8: Duck Swim Bob + Tail Wag + Head Dip (7x10x8, origin (-3.5,-4.5,0), front +Y)
+        float rock = sin(t * 2.8 + phase) * 0.09;
+        p = voxelRotX(p, float3(0.0, 0.0, 1.2), rock);
+        p.z += sin(t * 3.2 + phase) * 0.14;
+        if (p.y < -2.0 && p.z > 1.0) {
+            p.x += sin(t * 8.2 + phase) * 0.55;
+        }
+        float dip = smoothstep(0.55, 0.98, sin(t * 0.9 + phase * 1.3));
+        if (p.y > 0.6 && p.z > 2.5) {
+            p = voxelRotX(p, float3(0.0, 0.8, 3.0), dip * 0.52);
+        }
+    } else if (mode > 8.5 && mode < 9.5) {
+        // Mode 9: Waving Battle Banner Cloth (flagpole at x <= 0.4, cloth extends to +X)
+        if (p.x > 0.4) {
+            float d = (p.x - 0.4);
+            float flutter = (sin(t * 4.8 + phase - d * 0.72) * 0.20 + sin(t * 8.3 + phase * 1.4 - d * 1.2 + p.z * 0.28) * 0.09) * d;
+            p.y += flutter;
+            p.z += sin(t * 3.6 + phase - d * 0.55) * 0.055 * d;
+        }
+    } else if (mode > 9.5 && mode < 10.5) {
+        // Mode 10: Flame Drake / Dragon Boss (22x18x24, front -Y, swept wings abs(x)>5.2, y>1.0, z>8.5)
+        float cyc = t * (speed > 0.01 ? speed : 3.2) + phase;
+        float breathe = sin(cyc * 0.85) * 0.48;
+        float roar = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+        if (abs(p.x) > 5.0 && p.y > 0.8 && p.z > 8.0) {
+            float sx = p.x >= 0.0 ? 1.0 : -1.0;
+            float wingAng = sin(cyc * 1.65) * 0.46 + roar * 0.42;
+            p = voxelRotY(p, float3(sx * 5.2, 2.5, 13.5), -sx * wingAng);
+        }
+        if (p.z > 4.0) {
+            float u = clamp((p.z - 4.0) / 10.0, 0.0, 1.0);
+            p.z += breathe * u + roar * 0.55 * u;
+            p = voxelRotX(p, float3(0.0, 0.0, 5.5), -roar * 0.28 + hurt * 0.30);
+        }
+    } else if (mode > 10.5 && mode < 11.5) {
+        // Mode 11: Small Biped Mob (Goblin / Stone Guardian, front -Y)
+        float move = clamp(moveW, 0.0, 1.0);
+        float walkSpd = speed > 0.01 ? speed : 9.2;
+        float cyc = t * walkSpd + phase;
+        float sC = sin(cyc);
+        float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+        if (p.z < 3.6) {
+            float legSide = p.x >= 0.0 ? 1.0 : -1.0;
+            p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.52 * move);
+        }
+        if (abs(p.x) > 3.2 && p.z > 3.2 && p.z < 11.5) {
+            float sx = p.x >= 0.0 ? 1.0 : -1.0;
+            float swing = -sC * sx * 0.42 * move - (sx > 0.0 ? atk * 1.15 : atk * 0.45);
+            p = voxelRotX(p, float3(sx * 3.5, 0.0, 8.8), swing);
+        }
+        if (p.z >= 3.6) {
+            p.z += sin(t * 3.1 + phase) * 0.20 + abs(sC) * 0.28 * move;
+            p = voxelRotX(p, float3(0.0, 0.0, 3.6), -atk * 0.28 + hurt * 0.36);
+        }
+    }
+
+    if (matID > 0.5 && matID < 1.5 && v.uvExtra.z > 0.01 && mode < 0.5) {
         // Gentle breeze sway on foliage voxels
         float gust = 0.72 + 0.28 * sin(t * 0.85 + p.x * 0.18 + p.y * 0.14);
         float sway = (sin(t * 1.9 + v.uvExtra.w + p.x * 0.25) + 0.35 * sin(t * 3.1 + p.y * 0.2)) * 0.045 * gust * draw.params.y;
@@ -584,6 +819,41 @@ fragment float4 voxelTerrainFragment(
     float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(vis * 0.55 + 0.45, 0.0, 1.0))
                     + sunCol * (ndl * vis * 0.64);
     col *= lightSum;
+
+    // Combat Arena Colosseum carved rings & glowing arcane circle (active only when tu.biomeParams.w > 0.5!)
+    if (tu.biomeParams.w > 0.5) {
+        bool isFinal = tu.biomeParams.w > 1.5;
+        float ct = tu.biomeParams.z;
+        float2 ac = wp - float2(0.0, -2.0);
+        float dEll = length(float2(ac.x / 27.5, ac.y / 11.8));
+        float ang = atan2(ac.y, ac.x);
+
+        // Outer carved colosseum curb ring & inner fighting circle
+        float outerRing = smoothstep(0.035, 0.0, abs(dEll - 0.95));
+        float innerRing = smoothstep(0.028, 0.0, abs(dEll - 0.47));
+        float radialSpokes = smoothstep(0.035, 0.0, abs(fract(ang * 1.90986 + 0.5) - 0.5)) * smoothstep(0.42, 0.48, dEll) * (1.0 - smoothstep(0.91, 0.96, dEll));
+        float3 curbTint = isFinal ? float3(0.18, 0.14, 0.22) : (isSky ? float3(0.88, 0.82, 0.62) : float3(0.56, 0.52, 0.44));
+        col = mix(col, curbTint, max(outerRing * 0.78, max(innerRing * 0.48, radialSpokes * 0.26)));
+
+        // Subtle glowing arcane battle runes
+        float pulse = 0.62 + 0.38 * sin(ct * 2.2 - dEll * 5.0);
+        float runeDash = smoothstep(0.28, 0.68, sin(ang * 24.0 + ct * (isFinal ? 0.55 : -0.35)));
+        float runeBand = smoothstep(0.022, 0.0, abs(dEll - 0.47)) * runeDash;
+        float outerRune = smoothstep(0.018, 0.0, abs(dEll - 0.88)) * smoothstep(0.35, 0.75, sin(ang * 32.0 - ct * 0.22));
+        float3 runeCol = isFinal
+            ? float3(1.0, 0.36, 0.18)
+            : (isSky ? float3(0.36, 0.92, 1.0) : float3(1.0, 0.84, 0.40));
+        col += runeCol * ((runeBand * 0.42 + outerRune * 0.26) * pulse);
+
+        if (isFinal) {
+            // Dramatic obsidian perimeter & warm volcanic magma cracks around Final Boss sanctum!
+            float obsRim = smoothstep(0.72, 1.05, dEll) * (1.0 - smoothstep(1.18, 1.48, dEll));
+            col = mix(col, float3(0.15, 0.11, 0.17) * max(lightSum.r, 0.55), obsRim * 0.78);
+            float crack = smoothstep(0.84, 0.97, abs(sin(wp.x * 0.55 + vtNoise(wp * 0.38) * 3.8)));
+            float magmaMask = smoothstep(0.76, 1.04, dEll) * (1.0 - smoothstep(1.10, 1.32, dEll)) * crack;
+            col += float3(1.0, 0.34, 0.08) * (magmaMask * (0.45 + 0.30 * sin(ct * 3.4)));
+        }
+    }
 
     // Warm/cool aerial perspective fog scaled to active camera distance
     float dist = length(frame.cameraPos.xyz - in.worldPos);
