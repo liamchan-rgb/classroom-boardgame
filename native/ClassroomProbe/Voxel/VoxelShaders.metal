@@ -269,3 +269,308 @@ fragment float4 voxelMainFragment(
 
     return float4(saturate(col), alpha);
 }
+
+// =============================================================================
+// MARK: - Smooth 3D Biome Terrain & Water Shaders (Auto-Chess 3D World Map)
+// =============================================================================
+
+struct VoxelTerrainVertexIn {
+    float4 position; // xyz = world pos (z includes gentle hill / sunken riverbed relief), w = slope/normal hint
+    float4 uvExtra;  // xy = maskUV (0...1), zw = worldXY
+};
+
+struct VoxelTerrainUniforms {
+    float4 biomeParams;   // x = biomePhase, y = isSky (>0.5), z = time, w = unused
+    float4 bossPoints[4]; // xy = boss worldXY, z = active (>0.5), w = unused
+};
+
+struct VoxelTerrainRaster {
+    float4 position [[position]];
+    float3 worldPos;
+    float2 maskUV;
+    float2 worldXY;
+};
+
+static float vtHash(float2 p) {
+    float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+static float vtNoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(vtHash(i), vtHash(i + float2(1.0, 0.0)), f.x),
+               mix(vtHash(i + float2(0.0, 1.0)), vtHash(i + float2(1.0, 1.0)), f.x), f.y);
+}
+
+static float vtVoronoi(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float d1 = 8.0, d2 = 8.0;
+    for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+            float2 g = float2(float(ox), float(oy));
+            float2 o = float2(vtHash(i + g + 1.3), vtHash(i + g + 19.7));
+            float2 r = g + o - f;
+            float d = dot(r, r);
+            if (d < d1) { d2 = d1; d1 = d; }
+            else if (d < d2) { d2 = d; }
+        }
+    }
+    return smoothstep(0.02, 0.24, sqrt(d2) - sqrt(d1));
+}
+
+vertex VoxelTerrainRaster voxelTerrainVertex(
+    uint id [[vertex_id]],
+    device const VoxelTerrainVertexIn *verts [[buffer(0)]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]]
+) {
+    VoxelTerrainVertexIn v = verts[id];
+    VoxelTerrainRaster out;
+    out.worldPos = v.position.xyz;
+    out.position = frame.viewProj * float4(v.position.xyz, 1.0);
+    out.maskUV = v.uvExtra.xy;
+    out.worldXY = v.uvExtra.zw;
+    return out;
+}
+
+fragment float4 voxelTerrainFragment(
+    VoxelTerrainRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelTerrainUniforms &tu [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]],
+    texture2d<float> terrainMask [[texture(1)]]
+) {
+    constexpr sampler maskSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float4 mask = terrainMask.sample(maskSamp, in.maskUV);
+    float roadCov = mask.r;
+    float plazaCov = mask.g;
+    float waterDepth = mask.b;
+    float islandA = mask.a;
+    bool isSky = tu.biomeParams.y > 0.5;
+    float phase = tu.biomeParams.x;
+    float2 wp = in.worldXY;
+
+    if (isSky && islandA < 0.08) {
+        discard_fragment();
+    }
+
+    float3 col;
+    float3 surfNormal = float3(0.0, 0.0, 1.0);
+
+    // Subtle procedural hillslope normal variation from fBM height field
+    float hC = vtNoise(wp * 0.095 + phase) * 0.65 + vtNoise(wp * 0.23 - phase) * 0.35;
+    float hX = vtNoise((wp + float2(0.45, 0.0)) * 0.095 + phase) * 0.65 + vtNoise((wp + float2(0.45, 0.0)) * 0.23 - phase) * 0.35;
+    float hY = vtNoise((wp + float2(0.0, 0.45)) * 0.095 + phase) * 0.65 + vtNoise((wp + float2(0.0, 0.45)) * 0.23 - phase) * 0.35;
+    surfNormal = normalize(float3(-(hX - hC) * 0.42, -(hY - hC) * 0.42, 1.0));
+
+    if (isSky) {
+        // Zelda TotK-inspired sunlit golden-emerald highland turf
+        float3 baseGreen = float3(0.44, 0.72, 0.31);
+        float3 goldenTurf = float3(0.72, 0.74, 0.33);
+        float3 mintBlossom = float3(0.46, 0.74, 0.54);
+        float goldNoise = vtNoise(wp * 0.085 + phase) * 0.62 + vtNoise(wp * 0.24 - phase) * 0.38;
+        col = mix(baseGreen, goldenTurf, smoothstep(0.44, 0.80, goldNoise) * 0.62);
+        col = mix(col, mintBlossom, (1.0 - smoothstep(0.18, 0.46, goldNoise)) * 0.34);
+
+        // Pale celestia sanctum glow around Boss island
+        float sanctumW = 0.0;
+        for (int bi = 0; bi < 4; bi++) {
+            if (tu.bossPoints[bi].z > 0.5) {
+                float d = length(wp - tu.bossPoints[bi].xy) + (vtNoise(wp * 0.22) - 0.5) * 3.0;
+                sanctumW = max(sanctumW, (1.0 - smoothstep(5.0, 12.5, d)) * 0.65);
+            }
+        }
+        col = mix(col, float3(0.84, 0.83, 0.69), sanctumW);
+
+        // Micro grass blades & tiny gold/sky/white flower flecks
+        float micro = vtNoise(wp * float2(3.4, 2.2));
+        col *= (0.93 + micro * 0.14);
+        float2 flCell = floor(wp * 2.2), flFrac = fract(wp * 2.2) - 0.5;
+        float flPick = vtHash(flCell + 17.3);
+        float flDot = step(0.93, flPick) * (1.0 - smoothstep(0.12, 0.32, length(flFrac)));
+        float3 flCol = flPick > 0.975 ? float3(1.0, 0.90, 0.44) : (flPick > 0.955 ? float3(0.98, 0.99, 0.96) : float3(0.60, 0.88, 1.0));
+        col = mix(col, flCol, flDot * 0.68);
+
+        // Crisp carved white-stone cliff rim right along island perimeter
+        float rimBand = (1.0 - smoothstep(0.08, 0.32, islandA));
+        col = mix(col, float3(0.83, 0.80, 0.72), rimBand * 0.85);
+
+        // Carved ancient white-marble flagstones with tarnished-gold & turquoise mortar (roads & plazas)
+        float edgeN = vtNoise(wp * 1.45) * 0.62 + vtNoise(wp * 3.8) * 0.38;
+        float pavedMask = max(smoothstep(0.18 + edgeN * 0.14, 0.56 + edgeN * 0.10, roadCov),
+                              smoothstep(0.20, 0.56, plazaCov));
+        if (pavedMask > 0.01) {
+            float2 cuv = wp * float2(1.05, 1.25);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 cid = floor(tileP), cf = fract(tileP);
+            float2 wobble = (float2(vtNoise(wp * 1.9), vtNoise(wp * 1.9 + 9.7)) - 0.5) * 0.07;
+            float2 cfw = clamp(cf + wobble, 0.0, 1.0);
+            float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
+            float mortar = 1.0 - smoothstep(0.035, 0.095, edgeD);
+            float tone = vtHash(cid * 1.9 + 5.1);
+            float3 marble = mix(float3(0.77, 0.76, 0.71), float3(0.89, 0.87, 0.80), tone);
+            float goldAccent = step(0.62, vtHash(cid + 12.4));
+            float3 mortarCol = mix(float3(0.46, 0.58, 0.49), float3(0.78, 0.62, 0.25), goldAccent * 0.75);
+            float3 paved = mix(marble, mortarCol, mortar * 0.78);
+            float kerb = smoothstep(0.05, 0.26, pavedMask) * (1.0 - smoothstep(0.32, 0.64, pavedMask));
+            paved = mix(paved, float3(0.62, 0.63, 0.52), kerb * 0.52);
+            col = mix(col, paved, pavedMask * 0.94);
+        }
+    } else {
+        // LivingWorld 4-Biome Meadow Ground Blending (matches ShadowLabShaders.metal:545!)
+        float n1 = sin(wp.x * 0.068 + phase) * cos(wp.y * 0.072 - phase * 0.7);
+        float n2 = sin((wp.x * 0.042 - wp.y * 0.050) + phase * 1.3);
+        float edgeJitter = (vtNoise(wp * 0.28) - 0.5) * 0.16;
+        float bVal = clamp(0.5 + 0.34 * n1 + 0.22 * n2 + edgeJitter, 0.0, 1.0);
+        float autumnW = smoothstep(0.55, 0.74, bVal) * 0.82;
+        float blossomW = (1.0 - smoothstep(0.24, 0.43, bVal)) * 0.74;
+        float sanctumW = 0.0;
+        for (int bi = 0; bi < 4; bi++) {
+            if (tu.bossPoints[bi].z > 0.5) {
+                float dist = length(wp - tu.bossPoints[bi].xy) + edgeJitter * 8.0;
+                sanctumW = max(sanctumW, (1.0 - smoothstep(5.5, 14.5, dist)) * 0.84);
+            }
+        }
+
+        float3 meadowCol  = mix(float3(0.29, 0.52, 0.21), float3(0.41, 0.64, 0.26), vtNoise(wp * 0.14));
+        float3 autumnCol  = mix(float3(0.56, 0.46, 0.20), float3(0.68, 0.52, 0.22), vtNoise(wp * 0.16 + 3.1));
+        float3 blossomCol = mix(float3(0.32, 0.58, 0.28), float3(0.46, 0.68, 0.34), vtNoise(wp * 0.18 + 7.4));
+        float3 sanctumCol = mix(float3(0.20, 0.33, 0.24), float3(0.27, 0.40, 0.30), vtNoise(wp * 0.15 + 11.2));
+
+        col = meadowCol;
+        col = mix(col, autumnCol, autumnW);
+        col = mix(col, blossomCol, blossomW);
+        col = mix(col, sanctumCol, sanctumW);
+
+        // Rich clover cushions, micro grass-blade texture & biome petals/wildflowers
+        float cloverPatch = smoothstep(0.45, 0.78, vtNoise(wp * 0.48 + 4.1));
+        float microBlade = vtNoise(wp * float2(3.6, 2.3));
+        col = mix(col, float3(0.18, 0.31, 0.12), cloverPatch * 0.16 * (1.0 - autumnW * 0.5));
+        col *= (0.91 + microBlade * 0.18);
+
+        float2 flCell = floor(wp * 2.1), flFrac = fract(wp * 2.1) - 0.5;
+        float flPick = vtHash(flCell + 13.7);
+        float flDot = step(0.925, flPick) * (1.0 - smoothstep(0.10, 0.32, length(flFrac)));
+        float3 flHue = autumnW > 0.35
+            ? (flPick > 0.96 ? float3(0.96, 0.62, 0.22) : float3(0.86, 0.32, 0.18))
+            : (blossomW > 0.35
+                ? (flPick > 0.96 ? float3(1.0, 0.80, 0.88) : float3(0.98, 0.92, 0.96))
+                : (flPick > 0.975 ? float3(0.98, 0.88, 0.44) : (flPick > 0.95 ? float3(0.94, 0.96, 0.90) : float3(0.70, 0.82, 0.98))));
+        col = mix(col, flHue, flDot * 0.64);
+
+        // Smooth organic cobblestone roads & warm flagstone landmark plazas (zero blocky steps!)
+        float edgeN = vtNoise(wp * 1.5) * 0.62 + vtNoise(wp * 3.8) * 0.38;
+        float roadMask = smoothstep(0.16 + edgeN * 0.15, 0.56 + edgeN * 0.11, roadCov);
+        float plazaMask = smoothstep(0.18, 0.56, plazaCov);
+        float pavedMask = max(roadMask, plazaMask);
+        if (pavedMask > 0.01) {
+            float2 cuv = wp * float2(1.18, 1.38);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 cid = floor(tileP), cf = fract(tileP);
+            float2 wobble = (float2(vtNoise(wp * 2.2), vtNoise(wp * 2.2 + 7.3)) - 0.5) * 0.09;
+            float2 cfw = clamp(cf + wobble, 0.0, 1.0);
+            float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
+            float mortar = 1.0 - smoothstep(0.05, 0.13, edgeD);
+            float tone = vtHash(cid * 2.1 + 3.7);
+            float3 stone = plazaMask > roadMask
+                ? mix(float3(0.68, 0.66, 0.59), float3(0.80, 0.77, 0.69), tone)
+                : mix(float3(0.73, 0.62, 0.44), float3(0.85, 0.75, 0.56), tone);
+            float3 mortarCol = plazaMask > roadMask
+                ? float3(0.42, 0.46, 0.36)
+                : float3(0.49, 0.39, 0.25);
+            float3 paved = mix(stone, mortarCol, mortar * 0.72);
+            // Soft damp soil kerb along grass transition
+            float kerb = smoothstep(0.04, 0.26, pavedMask) * (1.0 - smoothstep(0.32, 0.68, pavedMask));
+            paved = mix(paved, float3(0.46, 0.37, 0.22), kerb * 0.45);
+            col = mix(col, paved, pavedMask * 0.94);
+        }
+
+        // Submerged river pebbles & damp shoreline banks
+        if (waterDepth > 0.015) {
+            float pebble = vtVoronoi(wp * 2.3);
+            float3 bedCol = mix(float3(0.26, 0.30, 0.26), float3(0.44, 0.42, 0.34), pebble);
+            float damp = smoothstep(0.015, 0.12, waterDepth);
+            col = mix(col, bedCol, damp * 0.85);
+            col *= mix(1.0, 0.62, smoothstep(0.10, 0.85, waterDepth));
+        }
+    }
+
+    // Receive real 2048×2048 9-tap Gaussian PCF shadows from all 3D trees, buildings, mountains & heroes!
+    float vis = voxelShadowVisibility(in.worldPos, float3(0.0, 0.0, 1.0), frame, shadowMap);
+    float3 sunDir = normalize(frame.sunDirTime.xyz);
+    float ndl = max(dot(surfNormal, sunDir), 0.0);
+    float3 ambient = float3(0.43, 0.48, 0.52);
+    float3 sunCol = float3(1.10, 1.01, 0.84);
+    float3 shadowTint = float3(0.70, 0.80, 0.94);
+    float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(vis * 0.55 + 0.45, 0.0, 1.0))
+                    + sunCol * (ndl * vis * 0.60);
+    col *= lightSum;
+
+    // Warm/cool aerial perspective fog toward horizon
+    float dist = length(frame.cameraPos.xyz - in.worldPos);
+    float fogT = 1.0 - exp(-pow(max(0.0, dist - 72.0) * frame.cameraPos.w * 2.1, 2.0));
+    col = mix(col, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.48));
+
+    return float4(saturate(col), 1.0);
+}
+
+fragment float4 voxelWaterFragment(
+    VoxelTerrainRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelTerrainUniforms &tu [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]],
+    texture2d<float> terrainMask [[texture(1)]]
+) {
+    constexpr sampler maskSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float4 mask = terrainMask.sample(maskSamp, in.maskUV);
+    float depth = mask.b;
+    if (tu.biomeParams.y > 0.5 || depth < 0.04) {
+        discard_fragment();
+    }
+
+    float t = tu.biomeParams.z;
+    float2 wp = in.worldXY;
+    float3 viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    float3 sunDir = normalize(frame.sunDirTime.xyz);
+
+    // Multi-octave animated flowing waves + calm lake ripples
+    float w1 = vtNoise(wp * float2(0.55, 0.85) + float2(-t * 0.62, t * 0.18));
+    float w2 = vtNoise(wp * float2(1.25, 0.95) + float2(-t * 0.95, -t * 0.34) + 5.7);
+    float w3 = vtNoise(wp * float2(2.40, 2.10) + float2(t * 0.48, -t * 0.72) + 13.4);
+    float wave = w1 * 0.46 + w2 * 0.34 + w3 * 0.20;
+    float3 waveN = normalize(float3((w2 - 0.5) * 0.22, (w3 - 0.5) * 0.22, 1.0));
+
+    // Crystal-teal shallow shoreline -> rich serene turquoise deep water
+    float3 shallowCol = float3(0.32, 0.77, 0.80);
+    float3 deepCol = float3(0.11, 0.44, 0.58);
+    float3 waterCol = mix(shallowCol, deepCol, smoothstep(0.12, 0.78, depth));
+
+    // Sky reflection & Fresnel shimmer
+    float fresnel = pow(1.0 - max(dot(waveN, viewDir), 0.0), 3.0);
+    float3 skyRefl = mix(frame.skyHorizon.rgb, float3(0.68, 0.89, 0.98), 0.55);
+    waterCol = mix(waterCol, skyRefl, fresnel * 0.44);
+
+    // Soft animated shoreline foam ribbon & sunlit crest glints
+    float foamEdge = (1.0 - smoothstep(0.05, 0.21, depth)) * smoothstep(0.03, 0.09, depth);
+    float foamBreak = smoothstep(0.32, 0.68, wave + foamEdge * 0.25);
+    float vis = voxelShadowVisibility(in.worldPos, float3(0.0, 0.0, 1.0), frame, shadowMap);
+    float3 halfVec = normalize(sunDir + viewDir);
+    float sparkle = pow(max(dot(waveN, halfVec), 0.0), 48.0) * vis;
+    float crest = smoothstep(0.68, 0.92, wave) * 0.16 * vis;
+
+    waterCol = mix(waterCol, float3(0.92, 0.98, 1.0), clamp(foamEdge * foamBreak * 0.82 + crest, 0.0, 0.92));
+    waterCol *= mix(0.62, 1.04, vis);
+    waterCol += float3(1.0, 0.97, 0.88) * (sparkle * 0.85);
+
+    float alpha = smoothstep(0.04, 0.16, depth) * clamp(0.62 + depth * 0.28 + foamEdge * 0.22, 0.0, 0.94);
+
+    // Subtle horizon fog
+    float dist = length(frame.cameraPos.xyz - in.worldPos);
+    float fogT = 1.0 - exp(-pow(max(0.0, dist - 72.0) * frame.cameraPos.w * 2.1, 2.0));
+    waterCol = mix(waterCol, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.48));
+
+    return float4(saturate(waterCol), alpha);
+}

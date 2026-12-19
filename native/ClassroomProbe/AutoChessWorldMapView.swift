@@ -1035,6 +1035,7 @@ private struct AutoChessExpeditionNodeBadges: View {
                 } else if node.kind != .camp {
                     let isSanctum = node.kind == .showdownGate || node.kind == .finalBoss
                     let isOutpost = node.kind == .battleGate
+                    let badgeLift: CGFloat = isSanctum ? -66 : (isOutpost ? -58 : -46)
                     Text(visited ? "✓" : node.kind.icon)
                         .font(.system(size: visited ? 11 : 12.5, weight: .black))
                         .foregroundStyle(visited ? Color.white.opacity(0.72) : .white)
@@ -1058,7 +1059,7 @@ private struct AutoChessExpeditionNodeBadges: View {
                             )
                         )
                         .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
-                        .position(x: min(1240, max(40, pt.x)), y: max(104, pt.y - 44))
+                        .position(x: min(1240, max(40, pt.x)), y: max(104, pt.y + badgeLift))
                 }
             }
         }
@@ -1184,7 +1185,7 @@ struct AutoChessWorldSquadOverlay: View {
                     time: time
                 )
                 let style = VoxelHeroStyle.from(hero: entry.hero, index: entry.globalIndex, isTeamMode: isTeam)
-                let scale: Float = laneHeroes.count >= 5 ? 0.145 : 0.165
+                let scale: Float = laneHeroes.count >= 5 ? 0.110 : 0.122
                 actors.append(VoxelMapHeroActor(
                     id: entry.hero.id,
                     style: style,
@@ -1307,10 +1308,10 @@ struct AutoChessWorldSquadOverlay: View {
         let row = localIndex / max(1, perRow)
         let col = localIndex % max(1, perRow)
         let colsInRow = min(perRow, laneCount - row * perRow)
-        let spacingX: CGFloat = laneCount <= 4 ? 56 : 48
-        let spacingY: CGFloat = 40
+        let spacingX: CGFloat = laneCount <= 4 ? 44 : 38
+        let spacingY: CGFloat = 30
         let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
-        let offsetY: CGFloat = 12 + CGFloat(row) * spacingY
+        let offsetY: CGFloat = 8 + CGFloat(row) * spacingY
         let rallyHop: Float = autoChess.marchActive ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42) : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
         let sway = sin(time * 1.4 + Double(globalIndex)) * 1.4
         return (

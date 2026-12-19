@@ -1,3 +1,12 @@
+## 自走棋 3D 大地图质感大升级：丝滑道路水体着色器、真长焦透视移轴镜头、写实建筑比例与 4 生物群系高密度植被（2026-12-19，基于 `ddab790`，未改版本号、未存档）
+
+响应用户反馈（「大地图的水和道路太粗糙，建筑大小不合适，尽量贴近现实尺寸」「轴移镜头的空间感不够强，环境植物太摆烂了，想点办法复刻一下之前那一版的生物群系」），零改动 `GameCore` 与旧存档：
+- **平滑道路/动态水体着色器与 `512×384` 距离场遮罩**（`VoxelShaders.metal`、`AutoChessVoxelWorldMap.swift`）：新增 `voxelTerrainVertex/Fragment` 与 `voxelWaterFragment`，用平滑 `terrainMask`（`R` 弯曲道路、`G` 地标石砖广场、`B` 河湖水深、`A` 天空浮岛轮廓）彻底替换粗方块路面与水体；林地渲染交错暖沙石板路 + Voronoi 鹅卵石河床 + 多层波浪/岸边浪花/菲涅尔反光动态水体；天空岛渲染金边白大理石地砖与翠金高地草坪，并接收 `2048×2048` 9-tap PCF 柔和阴影。
+- **真长焦 26° 3D 透视移轴镜头与 0 像素对齐**（`AutoChessVoxelWorldMap.swift`、`AutoChessWorldMapView.swift`）：由正交视角升级为 `fovY = 26°`、`pitch = 0.68 rad`（~39°）低角度真透视微缩镜头，通过 `invViewProj` 射线-地面求交保持 SwiftUI 地标徽章、弯曲虚线轨迹、黄圈与英雄名牌 **0 像素对齐**；强化 `MeadowPostProcess` 移轴虚化带与暖光光柱/远雾，纵深感大幅提升。
+- **写实建筑比例与 3D 拱桥/雪顶群山**（`VoxelSculptedLibrary.swift`、`AutoChessVoxelWorldMap.swift`）：拉大建筑与人物高差（圣殿 `0.38` > 哨塔 `0.34` > 小屋/凉亭 `0.31` > 营地 `0.29` > 灯柱 `0.13` > 英雄 `0.110–0.122`），并同步上调徽章高度（`-66 / -58 / -46`）与紧凑营地站位；新增 3D 弧形木拱桥/金边大理石天桥、北侧雪顶群山、瀑布峡谷、天空岛倒锥岩根与悬崖瀑布丝带。
+- **复刻 `LivingWorld` 四大生物群系与 20 种精雕生态植物**（`VoxelSculptedLibrary.swift`、`AutoChessVoxelWorldMap.swift`）：树种扩至 **11 种**（古橡、橡树、白桦、垂柳、秋橡、红枫、樱花、高山松、柏树、金叶天树、天樱），林下/水岸植物扩至 **9 种**（绣球花丛、秋灌木、浆果丛、蕨类、芦苇香蒲、野花床、苔藓原木蘑菇、荷花睡莲、溪石）；按圣殿冷杉柏、金秋红枫白桦、粉樱垂柳、繁花林地与天空岛分群系多层排布（大树根部伴生灌木/蕨类/野花，水岸垂柳/香蒲/荷花睡莲，开阔地补齐林下花草）。
+- **验证与测试副本**：`validate_xcode_project.py`（113 Swift 源码）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通 `-autoChessVisualReview`（`autochess-voxel-audit-v2`），经审图修复 `smoothstep` 反向区间钳位 bug 并提升森林密度/山峰入画后，目视确认单人/双队林地与天空岛道路水体丝滑、透视移轴空间感鲜明、建筑与英雄比例写实、四群系植被丰富且 UI 0 像素对齐；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上交互实测 3D 透视下连续掷骰行走帧率、双屏镜像开销与内存峰值；实时战斗舞台（`AutoChessStageView`）尚未迁至纯 Metal 3D 体素引擎。
+
 ## 自走棋大地图正式接入纯 Metal 3D 体素引擎与全场景/角色 2× 精雕升级（2026-12-19，基于 `0dd6621`，未改版本号、未存档）
 
 响应用户反馈（「接到大地图，但是场景和其他人物也要按 boss 这种感觉进行精雕」），零改动 `GameCore` 与旧存档：

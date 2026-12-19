@@ -96,15 +96,32 @@ struct VoxelHeroStyle: Hashable {
     }
 }
 
-// MARK: - 2× Micro-Voxel Tree Kind
+// MARK: - 2× Micro-Voxel Tree & Biome Flora Kinds
 
 enum VoxelTreeKind: CaseIterable {
+    case ancientOak
     case oak
+    case birch
+    case willow
+    case autumnOak
     case autumnMaple
     case blossom
-    case pine
+    case alpinePine
+    case cypress
     case skyGold
     case skySakura
+}
+
+enum VoxelFloraKind: CaseIterable {
+    case floweringShrub
+    case autumnShrub
+    case berryBush
+    case fernCluster
+    case cattailReeds
+    case wildflowerBed
+    case mossyLogMushroom
+    case lilyPadLotus
+    case riverBoulders
 }
 
 // MARK: - Shared 2× Sculpted Asset Factory (Matching 22×18×24 Boss Craft)
@@ -333,85 +350,418 @@ enum VoxelSculptedLibrary {
         return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, 0), voxelScale: 1.0)
     }
 
-    // MARK: 3. 2× Sculpted Trees & Natural Props
+    // MARK: 3. 2× Sculpted Trees (11 Biome Species) & Rich Undergrowth Flora (9 Species)
+
+    private static func fHash(_ x: Int, _ y: Int, _ z: Int) -> Float {
+        var h = UInt32(bitPattern: Int32(truncatingIfNeeded: x &* 374761393 &+ y &* 668265263 &+ z &* 2147483647))
+        h = (h ^ (h >> 13)) &* 1274126177
+        h = h ^ (h >> 16)
+        return Float(h & 0xFFFF) / 65535.0
+    }
 
     static func buildTree(kind: VoxelTreeKind) -> VoxelMeshData {
-        var g = VoxelGrid(sizeX: 16, sizeY: 16, sizeZ: 22)
-
-        func noise(_ x: Int, _ y: Int, _ z: Int) -> Float {
-            var h = UInt32(bitPattern: Int32(truncatingIfNeeded: x &* 374761393 &+ y &* 668265263 &+ z &* 2147483647))
-            h = (h ^ (h >> 13)) &* 1274126177
-            h = h ^ (h >> 16)
-            return Float(h & 0xFFFF) / 65535.0
-        }
-
-        let leaves: [UInt32]
-        let isPine: Bool
         switch kind {
-        case .oak:
-            leaves = [0x78BE4A, 0x5EA33A, 0x457E2B, 0x356421]
-            isPine = false
+        case .ancientOak: return buildAncientOak()
+        case .birch: return buildBirch()
+        case .willow: return buildWillow()
+        case .cypress: return buildCypress()
+        case .alpinePine: return buildAlpinePine()
+        default: return buildBroadleafTree(kind: kind)
+        }
+    }
+
+    private static func buildAncientOak() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 20, sizeY: 20, sizeZ: 24)
+        let leaves: [UInt32] = [0x6FA83E, 0x528B32, 0x3A6B24, 0x29501B]
+        // Sprawling gnarled roots & thick ancient trunk
+        g.fillBox(xRange: 8...11, yRange: 8...11, zRange: 0...10, woodDark)
+        g.fillBox(xRange: 7...12, yRange: 9...10, zRange: 0...2, woodDark)
+        g.fillBox(xRange: 9...10, yRange: 6...13, zRange: 0...2, woodDark)
+        g.fillBox(xRange: 6...6, yRange: 9...10, zRange: 0...0, woodMid)
+        g.fillBox(xRange: 13...13, yRange: 9...10, zRange: 0...0, woodMid)
+        g.fillBox(xRange: 9...10, yRange: 8...8, zRange: 3...9, woodMid)
+        // Mossy collar near roots
+        g.set(7, 8, 1, VoxelCell(hex: 0x5C8F34))
+        g.set(12, 11, 1, VoxelCell(hex: 0x5C8F34))
+        // Broad towering multi-tier canopy
+        let lobes: [(Float, Float, Float, Float, Float)] = [
+            (10, 10, 15, 7.6, 5.2),
+            (5.8, 9.0, 13.0, 4.8, 3.6),
+            (14.2, 10.5, 13.5, 4.8, 3.6),
+            (10.0, 6.2, 13.5, 4.6, 3.5),
+            (10.0, 13.8, 14.0, 4.6, 3.5),
+            (10.0, 9.5, 18.5, 5.2, 3.8),
+        ]
+        for (cx, cy, cz, rx, rz) in lobes {
+            g.fillSphere(cx: cx, cy: cy, cz: cz, rx: rx, ry: rx, rz: rz) { x, y, z, d in
+                if d > 0.87 && fHash(x, y, z) > 0.56 { return nil }
+                let ci = z >= 18 ? 0 : (z >= 15 ? (fHash(x, y, z) > 0.45 ? 0 : 1) : (z >= 12 ? (fHash(x, y, z) > 0.45 ? 1 : 2) : 3))
+                return VoxelCell(hex: leaves[ci], material: .foliage)
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-10, -10, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    private static func buildBirch() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 14, sizeZ: 24)
+        let bark = VoxelCell(hex: 0xE6E0D3)
+        let barkDark = VoxelCell(hex: 0x56524B)
+        let leaves: [UInt32] = [0xBCE058, 0x97C441, 0x76A12E, 0x5C8024]
+        for z in 0...13 {
+            let speck = (z == 2 || z == 5 || z == 8 || z == 11)
+            g.fillBox(xRange: 6...7, yRange: 6...7, zRange: z...z, speck ? barkDark : bark)
+        }
+        let lobes: [(Float, Float, Float, Float, Float)] = [
+            (7.0, 7.0, 16.5, 4.8, 4.4),
+            (5.0, 6.5, 14.2, 3.0, 2.8),
+            (9.2, 7.5, 15.0, 3.0, 2.8),
+            (7.0, 7.0, 19.6, 3.2, 2.6),
+        ]
+        for (cx, cy, cz, rx, rz) in lobes {
+            g.fillSphere(cx: cx, cy: cy, cz: cz, rx: rx, ry: rx, rz: rz) { x, y, z, d in
+                if d > 0.86 && fHash(x, y, z) > 0.50 { return nil }
+                let ci = z >= 18 ? 0 : (z >= 15 ? 1 : (fHash(x, y, z) > 0.45 ? 2 : 3))
+                return VoxelCell(hex: leaves[ci], material: .foliage)
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    private static func buildWillow() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 18, sizeY: 18, sizeZ: 22)
+        let frondColors: [UInt32] = [0x8EC462, 0x6EA850, 0x528840]
+        // Slightly curved lakeside trunk
+        g.fillBox(xRange: 7...9, yRange: 8...10, zRange: 0...4, woodDark)
+        g.fillBox(xRange: 8...10, yRange: 8...10, zRange: 5...10, woodMid)
+        g.fillBox(xRange: 8...10, yRange: 7...9, zRange: 10...13, woodDark)
+        // Broad weeping dome crown
+        g.fillSphere(cx: 9, cy: 9, cz: 15.5, rx: 6.8, ry: 6.6, rz: 4.5) { x, y, z, d in
+            if z < 13 || (d > 0.90 && fHash(x, y, z) > 0.6) { return nil }
+            let ci = z >= 17 ? 0 : (fHash(x, y, z) > 0.45 ? 1 : 2)
+            return VoxelCell(hex: frondColors[ci], material: .foliage)
+        }
+        // Gracefully draping weeping willow curtains hanging down around perimeter!
+        for angIdx in 0..<20 {
+            let ang = Float(angIdx) / 20.0 * Float.pi * 2.0
+            let rad = Float(5.2 + fHash(angIdx, 3, 7) * 1.4)
+            let fx = Int((9.0 + cos(ang) * rad).rounded())
+            let fy = Int((9.0 + sin(ang) * rad).rounded())
+            let drop = 5 + Int(fHash(angIdx, 11, 2) * 5.0)
+            for dz in 0..<drop {
+                let z = 14 - dz
+                if z >= 3 {
+                    let c = frondColors[min(2, dz / 3)]
+                    g.set(fx, fy, z, VoxelCell(hex: c, material: .foliage))
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-9, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    private static func buildCypress() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 26)
+        let cols: [UInt32] = [0x3D755C, 0x2C5B47, 0x1E4234]
+        g.fillBox(xRange: 4...5, yRange: 4...5, zRange: 0...4, woodDark)
+        for z in 4...24 {
+            let t = Float(z - 4) / 20.0
+            let r: Float = t < 0.25 ? (2.2 + t * 2.8) : max(0.6, 2.9 * (1.0 - (t - 0.25) / 0.80))
+            g.fillCylinder(cx: 5.0, cy: 5.0, z0: z, z1: z, radius: r) { x, y, zz, d in
+                if d > 0.82 && fHash(x, y, zz) > 0.65 { return nil }
+                let ci = t > 0.7 ? 0 : (fHash(x, y, zz) > 0.5 ? 1 : 2)
+                return VoxelCell(hex: cols[ci], material: .foliage)
+            }
+        }
+        g.set(4, 4, 25, VoxelCell(hex: cols[0], material: .foliage))
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    private static func buildAlpinePine() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 14, sizeZ: 26)
+        let cols: [UInt32] = [0x4E8D63, 0x35694B, 0x234A36, 0x183426]
+        g.fillBox(xRange: 6...7, yRange: 6...7, zRange: 0...5, woodDark)
+        let tiers: [(Float, Float, Int, Int)] = [(6.0, 3.2, 4, 5), (5.2, 2.4, 8, 5), (4.2, 1.4, 12, 5), (3.0, 0.5, 16, 5), (1.8, 0.2, 20, 4)]
+        for (idx, sp) in tiers.enumerated() {
+            g.fillCone(cx: 7.0, cy: 7.0, zBase: sp.2, height: sp.3, baseRadius: sp.0, topRadius: sp.1) { x, y, z, t in
+                if t < 0.25 && fHash(x, y, z) > 0.70 { return nil }
+                let ci = min(3, max(0, (t > 0.65 ? 0 : 1) + (idx < 2 ? 1 : 0)))
+                return VoxelCell(hex: cols[ci], material: .foliage)
+            }
+        }
+        g.set(6, 6, 24, VoxelCell(hex: cols[0], material: .foliage))
+        g.set(7, 7, 25, VoxelCell(hex: cols[0], material: .foliage))
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    private static func buildBroadleafTree(kind: VoxelTreeKind) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 16, sizeZ: 22)
+        let leaves: [UInt32]
+        let trunkCol: VoxelCell
+        switch kind {
+        case .autumnOak:
+            leaves = [0xF5B63B, 0xDF8624, 0xB8591C, 0x8F3F14]
+            trunkCol = woodMid
         case .autumnMaple:
-            leaves = [0xF7B23B, 0xE27926, 0xC44A23, 0x993419]
-            isPine = false
+            leaves = [0xFF7B33, 0xE64B24, 0xBD2B1E, 0x8C1E17]
+            trunkCol = woodDark
         case .blossom:
-            leaves = [0xFFD0E0, 0xF5A4C2, 0xE47DA6, 0xCC5E89]
-            isPine = false
-        case .pine:
-            leaves = [0x5B9F6E, 0x3F7A53, 0x2B5B3E, 0x1E422C]
-            isPine = true
+            leaves = [0xFFD6E5, 0xF7A8C6, 0xE47DA6, 0xC95A88]
+            trunkCol = VoxelCell(hex: 0x52372F)
         case .skyGold:
-            leaves = [0xFFE066, 0xF2B538, 0xD68F1E, 0xB57012]
-            isPine = false
+            leaves = [0xFFE36B, 0xF5B836, 0xD6911C, 0xB07010]
+            trunkCol = VoxelCell(hex: 0x9C784E)
         case .skySakura:
-            leaves = [0xFFD9E6, 0xF7B0CA, 0xE688AD, 0xCF658E]
-            isPine = false
+            leaves = [0xFFE0EC, 0xF7B2CD, 0xE88BB0, 0xCC648F]
+            trunkCol = VoxelCell(hex: 0x6E514A)
+        default:
+            leaves = [0x78BE4A, 0x5EA33A, 0x457E2B, 0x356421]
+            trunkCol = woodMid
         }
 
-        // Flared textured trunk
-        g.fillBox(xRange: 6...9, yRange: 6...9, zRange: 0...1, woodDark)
-        g.fillBox(xRange: 7...8, yRange: 5...10, zRange: 0...0, woodDark)
-        g.fillBox(xRange: 5...10, yRange: 7...8, zRange: 0...0, woodDark)
-        g.fillBox(xRange: 7...8, yRange: 7...8, zRange: 1...8, woodMid)
-        g.set(7, 6, 4, woodLight)
-        g.set(8, 8, 6, woodDark)
+        g.fillBox(xRange: 6...9, yRange: 6...9, zRange: 0...1, trunkCol.shaded(factor: 0.85))
+        g.fillBox(xRange: 7...8, yRange: 5...10, zRange: 0...0, trunkCol.shaded(factor: 0.80))
+        g.fillBox(xRange: 5...10, yRange: 7...8, zRange: 0...0, trunkCol.shaded(factor: 0.80))
+        g.fillBox(xRange: 7...8, yRange: 7...8, zRange: 1...8, trunkCol)
+        g.set(7, 6, 4, trunkCol.shaded(factor: 1.15))
 
-        if isPine {
-            var z = 5
-            let tiers: [(Float, Float, Int)] = [(6.2, 3.8, 5), (5.0, 2.6, 5), (3.8, 1.4, 4), (2.4, 0.3, 4)]
-            for (tierIdx, spec) in tiers.enumerated() {
-                g.fillCone(cx: 8.0, cy: 8.0, zBase: z, height: spec.2, baseRadius: spec.0, topRadius: spec.1) { x, y, zz, t in
-                    if t < 0.25 && noise(x, y, zz) > 0.72 { return nil }
-                    let ci = min(leaves.count - 1, max(0, (t > 0.62 ? 0 : 1) + (tierIdx == 0 ? 1 : 0)))
-                    return VoxelCell(hex: leaves[ci], material: .foliage)
-                }
-                z += 4
-            }
-            g.set(7, 7, z, VoxelCell(hex: leaves[0], material: .foliage))
-            g.set(8, 8, z, VoxelCell(hex: leaves[0], material: .foliage))
-        } else {
-            // Multi-lobed organic rounded canopy
-            let lobes: [(Float, Float, Float, Float, Float)] = [
-                (8.0, 8.0, 13.0, 5.8, 4.6),
-                (5.2, 7.2, 11.2, 4.0, 3.4),
-                (10.8, 7.8, 11.6, 4.0, 3.4),
-                (8.0, 10.6, 12.2, 3.8, 3.2),
-                (8.0, 6.2, 15.2, 3.8, 3.0),
-            ]
-            for (cx, cy, cz, rx, rz) in lobes {
-                g.fillSphere(cx: cx, cy: cy, cz: cz, rx: rx, ry: rx, rz: rz) { x, y, z, d in
-                    if d > 0.88 && noise(x, y, z) > 0.58 { return nil }
-                    let ci: Int
-                    if z >= 15 { ci = 0 }
-                    else if z >= 12 { ci = noise(x, y, z) > 0.45 ? 0 : 1 }
-                    else if z >= 10 { ci = noise(x, y, z) > 0.45 ? 1 : 2 }
-                    else { ci = 3 }
-                    return VoxelCell(hex: leaves[ci], material: .foliage)
-                }
+        let lobes: [(Float, Float, Float, Float, Float)] = [
+            (8.0, 8.0, 13.0, 5.8, 4.6),
+            (5.2, 7.2, 11.2, 4.0, 3.4),
+            (10.8, 7.8, 11.6, 4.0, 3.4),
+            (8.0, 10.6, 12.2, 3.8, 3.2),
+            (8.0, 6.2, 15.2, 3.8, 3.0),
+        ]
+        for (cx, cy, cz, rx, rz) in lobes {
+            g.fillSphere(cx: cx, cy: cy, cz: cz, rx: rx, ry: rx, rz: rz) { x, y, z, d in
+                if d > 0.88 && fHash(x, y, z) > 0.58 { return nil }
+                let ci = z >= 15 ? 0 : (z >= 12 ? (fHash(x, y, z) > 0.45 ? 0 : 1) : (z >= 10 ? (fHash(x, y, z) > 0.45 ? 1 : 2) : 3))
+                return VoxelCell(hex: leaves[ci], material: .foliage)
             }
         }
-
         return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -8, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildFlora(kind: VoxelFloraKind) -> VoxelMeshData {
+        switch kind {
+        case .floweringShrub:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 8)
+            g.fillSphere(cx: 5, cy: 5, cz: 3, rx: 4.3, ry: 4.0, rz: 3.2) { x, y, z, d in
+                if z < 0 || (d > 0.88 && fHash(x, y, z) > 0.6) { return nil }
+                let n = fHash(x + 3, y, z + 5)
+                if d > 0.72 && n > 0.74 {
+                    return VoxelCell(hex: n > 0.89 ? 0xFFA6C9 : (n > 0.81 ? 0x99CEFF : 0xFFF5FA), material: .foliage)
+                }
+                return VoxelCell(hex: z >= 4 ? 0x62A642 : 0x427A2C, material: .foliage)
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .autumnShrub:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 8)
+            g.fillSphere(cx: 5, cy: 5, cz: 3, rx: 4.2, ry: 3.9, rz: 3.0) { x, y, z, d in
+                if z < 0 || (d > 0.86 && fHash(x, y, z) > 0.58) { return nil }
+                let n = fHash(x, y + 7, z)
+                return VoxelCell(hex: z >= 4 ? (n > 0.5 ? 0xF29F2E : 0xD96126) : 0x963B1B, material: .foliage)
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .berryBush:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 8)
+            g.fillSphere(cx: 5, cy: 5, cz: 3, rx: 4.0, ry: 3.8, rz: 3.0) { x, y, z, d in
+                if z < 0 || (d > 0.88 && fHash(x, y, z) > 0.6) { return nil }
+                if d > 0.74 && fHash(x + 19, y, z) > 0.80 {
+                    return VoxelCell(hex: 0xE8354C, material: .foliage)
+                }
+                return VoxelCell(hex: z >= 4 ? 0x4C8F38 : 0x316626, material: .foliage)
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .fernCluster:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 6)
+            let cols: [UInt32] = [0x74BD48, 0x4F9133, 0x356B24]
+            for i in 0..<6 {
+                let ang = Float(i) / 6.0 * Float.pi * 2.0
+                for step in 0...3 {
+                    let r = Float(step) * 1.15
+                    let x = max(0, min(9, Int((5.0 + cos(ang) * r).rounded())))
+                    let y = max(0, min(9, Int((5.0 + sin(ang) * r).rounded())))
+                    let z = step <= 2 ? step + 1 : 2
+                    g.set(x, y, z, VoxelCell(hex: cols[min(2, step / 2)], material: .foliage))
+                }
+            }
+            g.set(5, 5, 1, VoxelCell(hex: cols[2], material: .foliage))
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .cattailReeds:
+            var g = VoxelGrid(sizeX: 8, sizeY: 8, sizeZ: 13)
+            let stalk = VoxelCell(hex: 0x629642, material: .foliage)
+            let reed = VoxelCell(hex: 0x6E3E22)
+            let positions: [(Int, Int, Int)] = [(2, 3, 10), (5, 4, 12), (4, 2, 9), (3, 5, 11), (6, 2, 8)]
+            for (rx, ry, h) in positions {
+                g.fillBox(xRange: rx...rx, yRange: ry...ry, zRange: 0...h, stalk)
+                if h >= 10 {
+                    g.fillBox(xRange: rx...rx, yRange: ry...ry, zRange: (h - 2)...(h - 1), reed)
+                }
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-4, -4, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .wildflowerBed:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 5)
+            let grass = VoxelCell(hex: 0x5B9C38, material: .foliage)
+            let blooms: [UInt32] = [0xFFE05C, 0xFF84A8, 0x89C6FF, 0xFFFFFF, 0xCFA6FF]
+            let spots: [(Int, Int, Int)] = [(2, 2, 2), (4, 6, 3), (7, 3, 2), (6, 7, 3), (3, 4, 1), (8, 5, 2), (5, 2, 2)]
+            for (i, sp) in spots.enumerated() {
+                g.fillBox(xRange: sp.0...sp.0, yRange: sp.1...sp.1, zRange: 0...max(0, sp.2 - 1), grass)
+                g.set(sp.0, sp.1, sp.2, VoxelCell(hex: blooms[i % blooms.count], material: .foliage))
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .mossyLogMushroom:
+            var g = VoxelGrid(sizeX: 12, sizeY: 8, sizeZ: 7)
+            g.fillBox(xRange: 1...10, yRange: 3...5, zRange: 0...2, woodDark)
+            g.fillBox(xRange: 2...9, yRange: 3...5, zRange: 2...2, woodMid)
+            g.fillBox(xRange: 3...6, yRange: 3...5, zRange: 3...3, VoxelCell(hex: 0x5EA33A))
+            // Red-spotted toadstools
+            g.set(8, 2, 0, VoxelCell(hex: 0xF2EBD9)); g.set(8, 2, 1, VoxelCell(hex: 0xE53935))
+            g.set(5, 4, 4, VoxelCell(hex: 0xF2EBD9)); g.fillBox(xRange: 4...6, yRange: 3...5, zRange: 5...5, VoxelCell(hex: 0xE53935))
+            g.set(5, 4, 6, VoxelCell(hex: 0xFFFFFF))
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -4, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .lilyPadLotus:
+            var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 3)
+            let pad = VoxelCell(hex: 0x42994A)
+            let padLight = VoxelCell(hex: 0x5BB85E)
+            g.fillCylinder(cx: 3.5, cy: 4.0, z0: 0, z1: 0, radius: 2.8) { x, y, _, _ in (x == 3 && y == 1) ? nil : pad }
+            g.fillCylinder(cx: 7.0, cy: 6.5, z0: 0, z1: 0, radius: 2.1) { _, _, _, _ in padLight }
+            // Pink lotus blossom
+            g.fillBox(xRange: 3...4, yRange: 3...4, zRange: 1...1, VoxelCell(hex: 0xFFA6C9))
+            g.set(3, 3, 2, VoxelCell(hex: 0xFFE3F0))
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        case .riverBoulders:
+            return buildRockCluster()
+        }
+    }
+
+    // MARK: 3b. Sculpted 3D Bridges, Alpine Massif, Waterfall Gorge & Sky Island Undersides
+
+    static func buildWoodArchBridge() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 20, sizeY: 12, sizeZ: 10)
+        for x in 0...19 {
+            let t = (Float(x) - 9.5) / 9.5
+            let archZ = Int((max(0, 1.0 - t * t) * 3.2).rounded())
+            for y in 1...10 {
+                let isEdge = (y == 1 || y == 10)
+                if isEdge {
+                    g.set(x, y, archZ + 1, woodDark)
+                    if x % 4 == 0 || x == 19 {
+                        g.fillBox(xRange: x...x, yRange: y...y, zRange: (archZ + 1)...(archZ + 4), woodDark)
+                        g.set(x, y, archZ + 5, woodLight)
+                    } else {
+                        g.set(x, y, archZ + 3, woodMid)
+                    }
+                } else {
+                    g.set(x, y, archZ, (x % 2 == 0) ? woodLight : woodMid)
+                    if x == 0 || x == 19 { g.set(x, y, max(0, archZ - 1), stoneDark) }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-10, -6, 0), voxelScale: 1.0)
+    }
+
+    static func buildSkyMarbleBridge() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 20, sizeY: 12, sizeZ: 10)
+        for x in 0...19 {
+            let t = (Float(x) - 9.5) / 9.5
+            let archZ = Int((max(0, 1.0 - t * t) * 2.6).rounded())
+            for y in 1...10 {
+                let isEdge = (y == 1 || y == 10)
+                if isEdge {
+                    g.set(x, y, archZ, gold)
+                    if x % 5 == 0 || x == 19 {
+                        g.fillBox(xRange: x...x, yRange: y...y, zRange: (archZ + 1)...(archZ + 4), marbleLight)
+                        g.set(x, y, archZ + 5, glowCyan)
+                    } else {
+                        g.set(x, y, archZ + 2, marbleMid)
+                    }
+                } else {
+                    g.set(x, y, archZ, (x % 3 == 0) ? marbleMid : marbleLight)
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-10, -6, 0), voxelScale: 1.0)
+    }
+
+    static func buildMountainPeak() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 26, sizeY: 22, sizeZ: 28)
+        g.fillCone(cx: 13, cy: 11, zBase: 0, height: 26, baseRadius: 12.0, topRadius: 1.6) { x, y, z, t in
+            let jitter = (fHash(x, y, z) - 0.5) * 1.4
+            let ht = t + jitter * 0.08
+            if ht > 0.78 { return VoxelCell(hex: 0xEFF5FA) } // sunlit snow ridge tip
+            if ht > 0.62 { return VoxelCell(hex: 0x99A4AE) }
+            if ht > 0.25 { return (x + z) % 3 == 0 ? stoneMid : stoneDark }
+            return (y < 10 && fHash(x, y, z) > 0.45) ? VoxelCell(hex: 0x4A7E3B) : stoneDark
+        }
+        g.fillCone(cx: 6.5, cy: 13, zBase: 0, height: 15, baseRadius: 6.0, topRadius: 1.0) { x, y, z, t in
+            t > 0.78 ? VoxelCell(hex: 0xDCE5EE) : (fHash(x, y, z) > 0.4 ? stoneMid : stoneDark)
+        }
+        g.fillCone(cx: 19.5, cy: 12, zBase: 0, height: 18, baseRadius: 6.8, topRadius: 1.2) { x, y, z, t in
+            t > 0.75 ? VoxelCell(hex: 0xE6EEF5) : (fHash(x, y, z) > 0.4 ? stoneDark : stoneMid)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-13, -11, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildWaterfallGorge() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+        let wfCyan = VoxelCell(hex: 0x62DFF2, material: .emissive)
+        let wfFoam = VoxelCell(hex: 0xE8FCFF, material: .emissive)
+        // Left & right craggy wet granite gorge shoulders
+        g.fillCone(cx: 5.5, cy: 10, zBase: 0, height: 22, baseRadius: 6.5, topRadius: 2.0) { x, y, z, t in
+            t > 0.75 ? VoxelCell(hex: 0x528A42) : ((x + z) % 2 == 0 ? stoneDark : stoneMid)
+        }
+        g.fillCone(cx: 16.5, cy: 10, zBase: 0, height: 22, baseRadius: 6.5, topRadius: 2.0) { x, y, z, t in
+            t > 0.75 ? VoxelCell(hex: 0x528A42) : ((x + z) % 2 == 0 ? stoneMid : stoneDark)
+        }
+        // Central gorge back wall
+        g.fillBox(xRange: 8...13, yRange: 10...15, zRange: 0...17, stoneDark)
+        // Cascading glowing cyan & white waterfall chute pouring down!
+        for z in 0...18 {
+            for x in 9...12 {
+                let foam = (z <= 3 || z >= 16 || ((x + z) % 3 == 0))
+                g.set(x, 8, z, foam ? wfFoam : wfCyan)
+                g.set(x, 9, z, wfCyan)
+            }
+        }
+        // Foaming plunge pool cushion at base
+        g.fillCylinder(cx: 11, cy: 6, z0: 0, z1: 1, radius: 4.5) { _, _, z, d in
+            (z == 1 && d < 0.72) ? wfFoam : wfCyan
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildFloatingIslandBase() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 24, sizeY: 24, sizeZ: 16)
+        let lime = VoxelCell(hex: 0xC8BEA7)
+        let limeDark = VoxelCell(hex: 0x998C75)
+        for z in 0...15 {
+            let t = Float(z) / 15.0
+            let r = 1.6 + pow(t, 0.72) * 10.2
+            g.fillCylinder(cx: 12, cy: 12, z0: z, z1: z, radius: r) { x, y, zz, d in
+                if d > 0.85 && fHash(x, y, zz) > 0.55 { return nil }
+                return (zz >= 13) ? VoxelCell(hex: 0x8F6B48) : ((x + y + zz) % 2 == 0 ? lime : limeDark)
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-12, -12, -16), voxelScale: 1.0)
+    }
+
+    static func buildSkyWaterfallRibbon() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 6, sizeY: 4, sizeZ: 20)
+        let wf = VoxelCell(hex: 0x7DEAFF, alpha: 205, material: .translucent)
+        let foam = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        for z in 0...19 {
+            for x in 1...4 {
+                g.set(x, 2, z, (z <= 2 || z >= 18) ? foam : wf)
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-3, -2, -20), voxelScale: 1.0)
     }
 
     static func buildRockCluster() -> VoxelMeshData {
