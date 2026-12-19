@@ -670,6 +670,10 @@ final class AutoChessWorldMapController: UIViewController {
         voxelRenderer?.updateHeroes(actors)
     }
 
+    func updateCamera(_ camera: AutoChessVoxelCamera) {
+        voxelRenderer?.updateCamera(camera)
+    }
+
     func setPaused(_ paused: Bool) {
         isMapPaused = paused
         voxelRenderer?.setPaused(paused)
@@ -690,6 +694,7 @@ final class AutoChessWorldMapController: UIViewController {
         clearedStages: Int = 0,
         currentStage: Int = 1,
         heroes: [VoxelMapHeroActor] = [],
+        camera: AutoChessVoxelCamera? = nil,
         completion: @escaping (UIImage?) -> Void
     ) {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -699,7 +704,7 @@ final class AutoChessWorldMapController: UIViewController {
         }
         vr.configure(topology: topology, clearedStages: clearedStages, async: false)
         vr.updateHeroes(heroes)
-        let img = try? vr.renderOffscreenSnapshot(width: 1280, height: 720, time: 1.6)
+        let img = try? vr.renderOffscreenSnapshot(width: 1280, height: 720, time: 1.6, camera: camera)
         completion(img)
     }
 }
@@ -712,6 +717,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
     let clearedStages: Int
     let currentStage: Int
     let heroes: [VoxelMapHeroActor]
+    let camera: AutoChessVoxelCamera
 
     func makeUIViewController(context: Context) -> AutoChessMetalMapContainer {
         AutoChessMetalMapContainer()
@@ -720,6 +726,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
     func updateUIViewController(_ container: AutoChessMetalMapContainer, context: Context) {
         controller.configure(topology: topology, clearedStages: clearedStages, currentStage: currentStage)
         controller.updateHeroes(heroes)
+        controller.updateCamera(camera)
         controller.setPaused(false)
         container.install(controller)
     }
@@ -835,30 +842,128 @@ struct AutoChessWorldMapView: View {
     /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
     var staticBackdropOverride: UIImage? = nil
 
+    @State private var dragStartPan: SIMD2<Float>? = nil
+    @State private var smoothCamTarget: SIMD2<Float>? = nil
+    @State private var smoothCamDistance: Float? = nil
+
+    /// Single source of truth for both live rendering and offscreen visual audits (0.00px alignment).
+    static func desiredCamera(
+        autoChess: AutoChessCoordinator,
+        topology: AutoChessWorldTopology,
+        elevationMap: AutoChessVoxelElevationMap,
+        state: AutoChessState,
+        now: Date
+    ) -> AutoChessVoxelCamera {
+        let pan = autoChess.mapCameraPanOffset
+        let centroid = elevationMap.mapCentroidXY()
+
+        if autoChess.mapCameraOverview {
+            return AutoChessVoxelCamera(target: centroid, distance: AutoChessVoxelCamera.overviewDistance)
+        }
+
+        if autoChess.marchActive {
+            let elapsed = max(0, now.timeIntervalSince(autoChess.marchStartedAt))
+            let p = min(1.0, elapsed / 1.25)
+            let eased = p * p * (3.0 - 2.0 * p)
+            let focusXY: SIMD2<Float> = {
+                if let sanctum = topology.nodes.first(where: { $0.role == .showdown || $0.role == .finalBoss }),
+                   let nw = elevationMap.nodeByID[sanctum.id] {
+                    return nw.pos
+                }
+                return centroid
+            }()
+            let dist = AutoChessVoxelCamera.defaultCloseDistance
+                + (AutoChessVoxelCamera.marchZoomDistance - AutoChessVoxelCamera.defaultCloseDistance) * Float(eased)
+            return AutoChessVoxelCamera(target: focusXY, distance: dist)
+        }
+
+        // Actively walking along a rolled road path -> smoothly track the walking team!
+        if autoChess.mapWalkNodePath.count >= 2 {
+            let hops = max(1, autoChess.mapWalkNodePath.count - 1)
+            let walkDur = Double(hops) * 0.78
+            let walkElapsed = now.timeIntervalSince(autoChess.mapWalkStartedAt)
+            if walkElapsed >= 0 && walkElapsed < walkDur + 0.6 {
+                let rawLead = min(1.0, max(0.0, walkElapsed / walkDur))
+                let eased = rawLead * rawLead * (3.0 - 2.0 * rawLead)
+                let pts = elevationMap.roadPolylineWorldPoints(nodeIDs: autoChess.mapWalkNodePath, topology: topology)
+                if pts.count >= 2 {
+                    let exact = eased * Double(pts.count - 1)
+                    let i0 = min(pts.count - 2, max(0, Int(floor(exact))))
+                    let f = Float(exact - Double(i0))
+                    let p = pts[i0] + (pts[i0 + 1] - pts[i0]) * f
+                    return AutoChessVoxelCamera(target: SIMD2(p.x, p.y) + pan, distance: AutoChessVoxelCamera.walkDistance)
+                }
+            }
+        }
+
+        // Fork choice active -> frame current node + branch targets together!
+        if let board = state.mapBoard,
+           let forkTeam = board.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 }) {
+            var sum = SIMD2<Float>.zero
+            var count: Float = 0
+            if let cur = elevationMap.nodeByID[forkTeam.currentNodeID] {
+                sum += cur.pos; count += 1
+            }
+            for cid in forkTeam.pendingBranchChoices {
+                if let cn = elevationMap.nodeByID[cid] {
+                    sum += cn.pos; count += 1
+                }
+            }
+            if count > 0 {
+                return AutoChessVoxelCamera(target: (sum / count) + pan, distance: AutoChessVoxelCamera.forkDistance)
+            }
+        }
+
+        // Idle: frame the active team's current node (spacious intimate diorama framing!).
+        let activeLane: Int = {
+            if let wt = autoChess.mapWalkTeamIndex, state.mapBoard?.teamProgress[wt] != nil { return wt }
+            if state.mapBoard?.teamProgress[autoChess.mapDiceTeamIndex] != nil { return autoChess.mapDiceTeamIndex }
+            return 0
+        }()
+        if let nid = state.mapBoard?.teamProgress[activeLane]?.currentNodeID,
+           let nw = elevationMap.nodeByID[nid] {
+            return AutoChessVoxelCamera(target: nw.pos + SIMD2(0, 2.5) + pan, distance: AutoChessVoxelCamera.defaultCloseDistance)
+        }
+        return AutoChessVoxelCamera(target: centroid + pan, distance: AutoChessVoxelCamera.defaultCloseDistance)
+    }
+
     var body: some View {
         if let eng = autoChess.engine {
             let state = eng.state
             let topology = AutoChessWorldTopology.build(config: state.config, board: state.mapBoard)
+            let elevationMap = AutoChessVoxelElevationMap.cached(for: topology)
 
             TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
                 let now = ctx.date
-                let marchElapsed = autoChess.marchActive ? now.timeIntervalSince(autoChess.marchStartedAt) : 0
-                let marchProgress = autoChess.marchActive ? min(1.0, max(0.0, marchElapsed / 1.25)) : 0
-                // Smooth 1.0 -> 1.22 battle-entry zoom straight into the active scene (zero cross-river flying!)
-                let easedZoom = marchProgress * marchProgress * (3 - 2 * marchProgress)
-                let zoomScale: CGFloat = autoChess.marchActive ? 1.0 + 0.22 * CGFloat(easedZoom) : 1.0
-                let focusPt = focusPoint(topology: topology, state: state, marchProgress: marchProgress)
-                let offsetX = (640 - focusPt.x) * (zoomScale - 1.0)
-                let offsetY = (360 - focusPt.y) * (zoomScale - 1.0)
+                let desiredCam = Self.desiredCamera(
+                    autoChess: autoChess,
+                    topology: topology,
+                    elevationMap: elevationMap,
+                    state: state,
+                    now: now
+                )
+                // Instant exact match for static audit frames & active dragging; silky damping for live auto-follow!
+                let liveCam: AutoChessVoxelCamera = {
+                    if staticBackdropOverride != nil || dragStartPan != nil {
+                        return desiredCam
+                    }
+                    let curT = smoothCamTarget ?? desiredCam.target
+                    let curD = smoothCamDistance ?? desiredCam.distance
+                    let nextT = curT + (desiredCam.target - curT) * 0.16
+                    let nextD = curD + (desiredCam.distance - curD) * 0.16
+                    return AutoChessVoxelCamera(target: nextT, distance: nextD)
+                }()
+
+                let liveActors = AutoChessWorldSquadOverlay.computeHeroActors(
+                    autoChess: autoChess,
+                    topology: topology,
+                    elevationMap: elevationMap,
+                    state: state,
+                    now: now
+                )
 
                 ZStack {
-                    // 1. REAL Pure-Metal 3D Voxel World Map (`AutoChessVoxelMapRenderer`) with 2× sculpted landmarks, trees & heroes!
-                    let liveActors = AutoChessWorldSquadOverlay.computeHeroActors(
-                        autoChess: autoChess,
-                        topology: topology,
-                        state: state,
-                        now: now
-                    )
+                    // 1. REAL Pure-Metal 3D Voxel World Map with native 3D camera pan/zoom (zero SwiftUI stretching!)
                     if let staticImg = staticBackdropOverride {
                         Image(uiImage: staticImg)
                             .resizable()
@@ -872,23 +977,30 @@ struct AutoChessWorldMapView: View {
                             topology: topology,
                             clearedStages: state.clearedStages,
                             currentStage: state.currentStage,
-                            heroes: liveActors
+                            heroes: liveActors,
+                            camera: liveCam
                         )
                         .frame(width: 1280, height: 720)
                     }
 
-                    // 1b. Crisp Wonder Node Micro-Badges & Pulsing Junction Choice Rings projected onto the Random Map
+                    // 1b. Crisp Wonder Node Micro-Badges & Pulsing Junction Choice Rings projected in 3D
                     if let board = state.mapBoard, !autoChess.marchActive {
-                        AutoChessExpeditionNodeBadges(board: board, topology: topology, time: now.timeIntervalSinceReferenceDate)
+                        AutoChessExpeditionNodeBadges(
+                            board: board,
+                            elevationMap: elevationMap,
+                            camera: liveCam,
+                            time: now.timeIntervalSinceReferenceDate
+                        )
                     }
 
-                    // 1c. Glowing road trail during dice-roll walking so every hop along curved roads is crystal clear!
+                    // 1c. Glowing 3D road trail hugging terrain & sloping sky bridges
                     if !autoChess.marchActive, autoChess.mapWalkNodePath.count >= 2 {
                         let walkDur = Double(max(1, autoChess.mapWalkNodePath.count - 1)) * 0.78
                         let walkAge = now.timeIntervalSince(autoChess.mapWalkStartedAt)
                         if walkAge >= 0 && walkAge < walkDur + 0.55 {
+                            let worldPts = elevationMap.roadPolylineWorldPoints(nodeIDs: autoChess.mapWalkNodePath, topology: topology)
                             AutoChessMapWalkTrail(
-                                points: topology.polyline(nodeIDs: autoChess.mapWalkNodePath),
+                                points: worldPts.map { liveCam.worldToScreen($0) },
                                 tint: state.config.mode.isTeamMode
                                     ? AutoChessTeamTheme.color(for: autoChess.mapWalkTeamIndex ?? 0)
                                     : Color(red: 1.0, green: 0.84, blue: 0.28),
@@ -898,27 +1010,58 @@ struct AutoChessWorldMapView: View {
                         }
                     }
 
-                    // 2. Cleanly Spaced Heroes Camped Around Current Landmark or Walking Along Curved Random-Map Roads
+                    // 2. Clean 3D-projected hero name pills (0.00px locked to Metal 3D voxel heroes!)
                     AutoChessWorldSquadOverlay(
-                        autoChess: autoChess,
-                        topology: topology,
+                        actors: liveActors,
                         state: state,
-                        marchProgress: marchProgress,
-                        now: now
+                        camera: liveCam
                     )
                 }
                 .frame(width: 1280, height: 720)
-                .scaleEffect(zoomScale)
-                .offset(x: offsetX, y: offsetY)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { value in
+                            guard !autoChess.marchActive, !autoChess.mapCameraOverview else { return }
+                            if dragStartPan == nil { dragStartPan = autoChess.mapCameraPanOffset }
+                            let base = dragStartPan ?? .zero
+                            let scale = liveCam.worldSpanPerScreenPixel
+                            // Dragging right moves camera target left; dragging down moves camera target up (+Y north)
+                            let dx = -Float(value.translation.width) * scale
+                            let dy = Float(value.translation.height) * scale * 1.15
+                            let next = SIMD2<Float>(
+                                max(-AutoChessVoxelCamera.maxPanX, min(AutoChessVoxelCamera.maxPanX, base.x + dx)),
+                                max(AutoChessVoxelCamera.minPanY, min(AutoChessVoxelCamera.maxPanY, base.y + dy))
+                            )
+                            autoChess.mapCameraPanOffset = next
+                            smoothCamTarget = nil
+                        }
+                        .onEnded { _ in
+                            dragStartPan = nil
+                        }
+                )
+                .onChange(of: desiredCam.target) { _ in
+                    if smoothCamTarget == nil { smoothCamTarget = desiredCam.target }
+                }
+                .onAppear {
+                    smoothCamTarget = desiredCam.target
+                    smoothCamDistance = desiredCam.distance
+                }
+                .task(id: "\(Int(desiredCam.target.x * 2)):\(Int(desiredCam.target.y * 2)):\(Int(desiredCam.distance)):\(autoChess.marchActive)") {
+                    guard staticBackdropOverride == nil else { return }
+                    let curT = smoothCamTarget ?? desiredCam.target
+                    let curD = smoothCamDistance ?? desiredCam.distance
+                    smoothCamTarget = curT + (desiredCam.target - curT) * 0.22
+                    smoothCamDistance = curD + (desiredCam.distance - curD) * 0.22
+                }
                 .overlay(alignment: .top) {
                     VStack(spacing: 8) {
-                        // Top Combined Roll Counter + Team Action Points & Milestone Strip (right under top HUD)
                         if let board = state.mapBoard, !autoChess.marchActive {
                             AutoChessExpeditionMilestoneStrip(engine: eng, board: board)
                                 .padding(.top, 64)
                         }
 
-                        // 3. Screen-Fixed Battle-Entry Banner During Zoom
                         if autoChess.marchActive {
                             HStack(spacing: 8) {
                                 Text("⚔️")
@@ -935,9 +1078,44 @@ struct AutoChessWorldMapView: View {
                     }
                     .allowsHitTesting(false)
                 }
+                .overlay(alignment: .topTrailing) {
+                    // Unobtrusive icon-only Overview & Re-center camera toggles (no clutter!)
+                    if !autoChess.marchActive && staticBackdropOverride == nil {
+                        HStack(spacing: 6) {
+                            if simd_length(autoChess.mapCameraPanOffset) > 1.0 && !autoChess.mapCameraOverview {
+                                Button {
+                                    autoChess.mapCameraPanOffset = .zero
+                                } label: {
+                                    Image(systemName: "scope")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 30, height: 30)
+                                        .background(Color.black.opacity(0.64), in: Circle())
+                                        .overlay(Circle().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Button {
+                                autoChess.mapCameraOverview.toggle()
+                                if !autoChess.mapCameraOverview {
+                                    autoChess.mapCameraPanOffset = .zero
+                                }
+                            } label: {
+                                Image(systemName: autoChess.mapCameraOverview ? "location.fill" : "map.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundStyle(autoChess.mapCameraOverview ? Color.yellow : .white)
+                                    .frame(width: 30, height: 30)
+                                    .background(Color.black.opacity(0.64), in: Circle())
+                                    .overlay(Circle().stroke(autoChess.mapCameraOverview ? Color.yellow.opacity(0.85) : Color.white.opacity(0.32), lineWidth: 1.2))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.top, 64)
+                        .padding(.trailing, 16)
+                    }
+                }
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 6) {
-                        // Compact single-line Dice Result Pill floating cleanly ABOVE the Hero Roster Strip
                         if !autoChess.marchActive,
                            let face = autoChess.mapDiceDisplayFace,
                            let rolledAt = autoChess.mapDiceRollAt,
@@ -967,7 +1145,6 @@ struct AutoChessWorldMapView: View {
                             .opacity(age > 2.8 ? max(0, 1.0 - (age - 2.8) / 0.6) : 1.0)
                         }
 
-                        // Persistent Live Hero Roster Strip: Star-Up XP bar, Egg-Hatch bar, Real 3-Slot Gear & Real 3-Slot Minions!
                         if !autoChess.marchActive {
                             AutoChessHeroRosterStrip(engine: eng, catalog: autoChess.catalog)
                                 .padding(.horizontal, 12)
@@ -979,26 +1156,13 @@ struct AutoChessWorldMapView: View {
             }
         }
     }
-
-    private func focusPoint(topology: AutoChessWorldTopology, state: AutoChessState, marchProgress: Double) -> CGPoint {
-        if autoChess.marchActive {
-            // Zoom cleanly toward map center (or boss sanctum) when all teams rally into combat.
-            if let sanctum = topology.nodes.first(where: { $0.role == .showdown || $0.role == .finalBoss }) {
-                return sanctum.position
-            }
-            return CGPoint(x: 640, y: 340)
-        }
-        if let id = state.mapBoard?.teamProgress[0]?.currentNodeID, let pt = topology.position(nodeID: id) {
-            return pt
-        }
-        return CGPoint(x: 640, y: 340)
-    }
 }
 
-/// Renders crisp icon-only landmark markers & pulsing `① ② ③` junction badges projected onto the random map.
+/// Renders crisp icon-only landmark markers & pulsing `① ② ③` junction badges projected via the live 3D camera.
 private struct AutoChessExpeditionNodeBadges: View {
     let board: AutoChessMapBoard
-    let topology: AutoChessWorldTopology
+    let elevationMap: AutoChessVoxelElevationMap
+    let camera: AutoChessVoxelCamera
     let time: Double
 
     var body: some View {
@@ -1010,56 +1174,64 @@ private struct AutoChessExpeditionNodeBadges: View {
 
         ZStack {
             ForEach(board.nodes) { node in
-                let pt = topology.position(nodeID: node.id) ?? CGPoint(x: node.x, y: node.y)
-                let visited = allVisited.contains(node.id)
-                let forkIdx = forkChoices.firstIndex(of: node.id)
-                if let forkIdx {
-                    let tint = choiceTints[forkIdx % choiceTints.count]
-                    let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
-                    Circle()
-                        .stroke(Color.yellow.opacity(0.70 + 0.30 * pulse), lineWidth: 4)
-                        .frame(width: 66 + CGFloat(pulse * 8), height: 66 + CGFloat(pulse * 8))
-                        .position(x: pt.x, y: pt.y - 14)
-                    HStack(spacing: 4) {
-                        Text(num)
-                            .font(.system(size: 13, weight: .black, design: .rounded))
-                            .foregroundStyle(.yellow)
-                        Text(node.kind.icon)
-                            .font(.system(size: 13))
+                if let wp = elevationMap.nodeWorldPoint(nodeID: node.id) {
+                    let pt = camera.worldToScreen(wp)
+                    if pt.x >= -36 && pt.x <= 1316 && pt.y >= -36 && pt.y <= 756 {
+                        let visited = allVisited.contains(node.id)
+                        let forkIdx = forkChoices.firstIndex(of: node.id)
+                        if let forkIdx {
+                            let tint = choiceTints[forkIdx % choiceTints.count]
+                            let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
+                            let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
+                            Circle()
+                                .stroke(Color.yellow.opacity(0.70 + 0.30 * pulse), lineWidth: 4)
+                                .frame(width: 66 + CGFloat(pulse * 8), height: 66 + CGFloat(pulse * 8))
+                                .position(x: pt.x, y: pt.y - 6)
+                            HStack(spacing: 4) {
+                                Text(num)
+                                    .font(.system(size: 13, weight: .black, design: .rounded))
+                                    .foregroundStyle(.yellow)
+                                Text(node.kind.icon)
+                                    .font(.system(size: 13))
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(tint.opacity(0.94), in: Capsule())
+                            .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.6))
+                            .shadow(color: .black.opacity(0.38), radius: 5, y: 2)
+                            .position(x: badgePt.x, y: badgePt.y)
+                        } else if node.kind != .camp {
+                            let isSanctum = node.kind == .showdownGate || node.kind == .finalBoss
+                            let isOutpost = node.kind == .battleGate
+                            let liftZ: Float = isSanctum ? 6.2 : (isOutpost ? 5.2 : 3.6)
+                            let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, liftZ))
+                            if badgePt.x >= -24 && badgePt.x <= 1304 && badgePt.y >= -24 && badgePt.y <= 744 {
+                                Text(visited ? "✓" : node.kind.icon)
+                                    .font(.system(size: visited ? 11 : 12.5, weight: .black))
+                                    .foregroundStyle(visited ? Color.white.opacity(0.72) : .white)
+                                    .frame(width: 24, height: 24)
+                                    .background(
+                                        visited
+                                            ? Color.black.opacity(0.48)
+                                            : (isSanctum
+                                                ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
+                                                : (isOutpost
+                                                    ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
+                                                    : Color(red: 0.14, green: 0.22, blue: 0.26).opacity(0.84))),
+                                        in: Circle()
+                                    )
+                                    .overlay(
+                                        Circle().stroke(
+                                            visited
+                                                ? Color.white.opacity(0.26)
+                                                : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.96, green: 0.84, blue: 0.48).opacity(0.85)),
+                                            lineWidth: 1.2
+                                        )
+                                    )
+                                    .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
+                                    .position(x: badgePt.x, y: badgePt.y)
+                            }
+                        }
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(tint.opacity(0.94), in: Capsule())
-                    .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.6))
-                    .shadow(color: .black.opacity(0.38), radius: 5, y: 2)
-                    .position(x: min(1210, max(70, pt.x)), y: max(108, pt.y - 48))
-                } else if node.kind != .camp {
-                    let isSanctum = node.kind == .showdownGate || node.kind == .finalBoss
-                    let isOutpost = node.kind == .battleGate
-                    let badgeLift: CGFloat = isSanctum ? -66 : (isOutpost ? -58 : -46)
-                    Text(visited ? "✓" : node.kind.icon)
-                        .font(.system(size: visited ? 11 : 12.5, weight: .black))
-                        .foregroundStyle(visited ? Color.white.opacity(0.72) : .white)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            visited
-                                ? Color.black.opacity(0.48)
-                                : (isSanctum
-                                    ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
-                                    : (isOutpost
-                                        ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
-                                        : Color(red: 0.14, green: 0.22, blue: 0.26).opacity(0.84))),
-                            in: Circle()
-                        )
-                        .overlay(
-                            Circle().stroke(
-                                visited
-                                    ? Color.white.opacity(0.26)
-                                    : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.96, green: 0.84, blue: 0.48).opacity(0.85)),
-                                lineWidth: 1.2
-                            )
-                        )
-                        .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
-                        .position(x: min(1240, max(40, pt.x)), y: max(104, pt.y + badgeLift))
                 }
             }
         }
@@ -1147,17 +1319,14 @@ private struct AutoChessExpeditionMilestoneStrip: View {
 /// Renders the Auto-Chess heroes (and their leading star minion) cleanly around the active landmark
 /// or marching in staggered RPG column formation along the sampled road — ZERO overlapping sprites or labels!
 struct AutoChessWorldSquadOverlay: View {
-    @ObservedObject var autoChess: AutoChessCoordinator
-    let topology: AutoChessWorldTopology
+    let actors: [VoxelMapHeroActor]
     let state: AutoChessState
-    let marchProgress: Double
-    let now: Date
-
-    private var time: Double { now.timeIntervalSinceReferenceDate }
+    let camera: AutoChessVoxelCamera
 
     static func computeHeroActors(
         autoChess: AutoChessCoordinator,
         topology: AutoChessWorldTopology,
+        elevationMap: AutoChessVoxelElevationMap,
         state: AutoChessState,
         now: Date
     ) -> [VoxelMapHeroActor] {
@@ -1173,9 +1342,10 @@ struct AutoChessWorldSquadOverlay: View {
         for lane in grouped.keys.sorted() {
             let laneHeroes = grouped[lane] ?? []
             for (localIdx, entry) in laneHeroes.enumerated() {
-                let (pt, facing, bob) = heroTransform(
+                let (wPos, facing, bob) = heroTransform(
                     autoChess: autoChess,
                     topology: topology,
+                    elevationMap: elevationMap,
                     state: state,
                     localIndex: localIdx,
                     laneCount: laneHeroes.count,
@@ -1185,11 +1355,11 @@ struct AutoChessWorldSquadOverlay: View {
                     time: time
                 )
                 let style = VoxelHeroStyle.from(hero: entry.hero, index: entry.globalIndex, isTeamMode: isTeam)
-                let scale: Float = laneHeroes.count >= 5 ? 0.110 : 0.122
+                let scale: Float = laneHeroes.count >= 5 ? 0.112 : 0.125
                 actors.append(VoxelMapHeroActor(
                     id: entry.hero.id,
                     style: style,
-                    screenPosition: pt,
+                    worldPosition: wPos,
                     facingAngle: facing,
                     bobOffset: bob,
                     scale: scale,
@@ -1201,33 +1371,27 @@ struct AutoChessWorldSquadOverlay: View {
     }
 
     var body: some View {
-        let grouped = groupedByLane()
+        let isTeam = state.config.mode.isTeamMode
         ZStack {
-            ForEach(Array(grouped.keys.sorted()), id: \.self) { lane in
-                let laneHeroes = grouped[lane] ?? []
-                ForEach(Array(laneHeroes.enumerated()), id: \.element.hero.id) { localIdx, entry in
-                    let pos = heroPosition(
-                        localIndex: localIdx,
-                        laneCount: laneHeroes.count,
-                        lane: lane,
-                        globalIndex: entry.globalIndex
-                    )
-                    let teamColor = state.config.mode.isTeamMode
-                        ? AutoChessTeamTheme.color(for: lane)
-                        : MiniGamePalette.side(entry.globalIndex)
-
-                    // 3D micro-voxel sculpted hero renders directly inside AutoChessVoxelMapRenderer;
-                    // keep only the crisp name pill cleanly below the hero's feet!
-                    Text(entry.hero.star >= 4 ? "★\(entry.hero.name)" : entry.hero.name)
-                        .font(.system(size: 10, weight: .heavy, design: .rounded))
-                        .lineLimit(1)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 1.5)
-                        .background(Color.black.opacity(0.76), in: Capsule())
-                        .overlay(Capsule().stroke(entry.hero.star >= 5 ? Color.yellow : teamColor.opacity(0.90), lineWidth: 1.1))
-                        .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                        .position(x: pos.x, y: pos.y + 10)
-                        .zIndex(Double(pos.y))
+            ForEach(Array(state.heroes.enumerated()), id: \.element.id) { idx, hero in
+                if let actor = actors.first(where: { $0.id == hero.id }) {
+                    let pos = camera.worldToScreen(actor.worldPosition)
+                    if pos.x >= -40 && pos.x <= 1320 && pos.y >= -40 && pos.y <= 760 {
+                        let lane = isTeam ? hero.teamIndex : 0
+                        let teamColor = isTeam
+                            ? AutoChessTeamTheme.color(for: lane)
+                            : MiniGamePalette.side(idx)
+                        Text(hero.star >= 4 ? "★\(hero.name)" : hero.name)
+                            .font(.system(size: 10, weight: .heavy, design: .rounded))
+                            .lineLimit(1)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(Color.black.opacity(0.76), in: Capsule())
+                            .overlay(Capsule().stroke(hero.star >= 5 ? Color.yellow : teamColor.opacity(0.90), lineWidth: 1.1))
+                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                            .position(x: pos.x, y: pos.y + 10)
+                            .zIndex(Double(pos.y))
+                    }
                 }
             }
         }
@@ -1235,32 +1399,10 @@ struct AutoChessWorldSquadOverlay: View {
         .allowsHitTesting(false)
     }
 
-    private func groupedByLane() -> [Int: [(globalIndex: Int, hero: AutoChessHero)]] {
-        var dict: [Int: [(Int, AutoChessHero)]] = [:]
-        for (idx, h) in state.heroes.enumerated() {
-            let lane = state.config.mode.isTeamMode ? h.teamIndex : 0
-            dict[lane, default: []].append((idx, h))
-        }
-        return dict
-    }
-
-    private func heroPosition(localIndex: Int, laneCount: Int, lane: Int, globalIndex: Int) -> CGPoint {
-        Self.heroTransform(
-            autoChess: autoChess,
-            topology: topology,
-            state: state,
-            localIndex: localIndex,
-            laneCount: laneCount,
-            lane: lane,
-            globalIndex: globalIndex,
-            now: now,
-            time: time
-        ).point
-    }
-
     private static func heroTransform(
         autoChess: AutoChessCoordinator,
         topology: AutoChessWorldTopology,
+        elevationMap: AutoChessVoxelElevationMap,
         state: AutoChessState,
         localIndex: Int,
         laneCount: Int,
@@ -1268,60 +1410,66 @@ struct AutoChessWorldSquadOverlay: View {
         globalIndex: Int,
         now: Date,
         time: Double
-    ) -> (point: CGPoint, facing: Float, bob: Float) {
-        // Smooth hop animation right after rolling the expedition die (0.78s per hop along the real curved roads!)
+    ) -> (world: SIMD3<Float>, facing: Float, bob: Float) {
+        // Smooth hop animation along the exact 3D road/bridge polylines right after rolling!
         if !autoChess.marchActive, autoChess.mapWalkTeamIndex == lane, autoChess.mapWalkNodePath.count >= 2 {
             let hops = max(1, autoChess.mapWalkNodePath.count - 1)
             let walkDuration = Double(hops) * 0.78
             let walkElapsed = now.timeIntervalSince(autoChess.mapWalkStartedAt)
             if walkElapsed >= 0 && walkElapsed < walkDuration {
-                let rawLead = CGFloat(walkElapsed / walkDuration)
-                let leadProgress = rawLead * rawLead * (3 - 2 * rawLead)
-                let progress = max(0, min(1, leadProgress - CGFloat(localIndex) * 0.08))
-                let roadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: progress)
-                let aheadPt = topology.samplePathPoint(nodeIDs: autoChess.mapWalkNodePath, progress: min(1, progress + 0.03))
-                let lateral: CGFloat = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 12 : 0)
-                let bob = Float(abs(sin(time * 13 + Double(globalIndex))) * 0.32)
-                let dx = Float(aheadPt.x - roadPt.x)
-                let dy = Float(-(aheadPt.y - roadPt.y))
-                let facing: Float = hypot(dx, dy) > 0.01 ? (atan2(dy, dx) + Float.pi * 0.5) : 0
-                return (
-                    CGPoint(
-                        x: min(1224, max(56, roadPt.x)),
-                        y: min(566, max(108, roadPt.y + lateral))
-                    ),
-                    facing,
-                    bob
-                )
+                let rawLead = walkElapsed / walkDuration
+                let leadProgress = rawLead * rawLead * (3.0 - 2.0 * rawLead)
+                let progress = max(0.0, min(1.0, leadProgress - Double(localIndex) * 0.08))
+                let pts = elevationMap.roadPolylineWorldPoints(nodeIDs: autoChess.mapWalkNodePath, topology: topology)
+                if pts.count >= 2 {
+                    func sample(_ t: Double) -> SIMD3<Float> {
+                        let exact = t * Double(pts.count - 1)
+                        let i0 = min(pts.count - 2, max(0, Int(floor(exact))))
+                        let f = Float(exact - Double(i0))
+                        return pts[i0] + (pts[i0 + 1] - pts[i0]) * f
+                    }
+                    let roadPt = sample(progress)
+                    let aheadPt = sample(min(1.0, progress + 0.03))
+                    let dx = aheadPt.x - roadPt.x
+                    let dy = aheadPt.y - roadPt.y
+                    let len = max(0.01, hypot(dx, dy))
+                    let sideX = -dy / len, sideY = dx / len
+                    let lateral: Float = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 0.95 : 0)
+                    let wx = roadPt.x + sideX * lateral
+                    let wy = roadPt.y + sideY * lateral
+                    let wz = elevationMap.isSky ? roadPt.z : roadPt.z
+                    let bob = Float(abs(sin(time * 13 + Double(globalIndex))) * 0.34)
+                    let facing: Float = len > 0.01 ? (atan2(dy, dx) + Float.pi * 0.5) : 0
+                    return (SIMD3(wx, wy, wz), facing, bob)
+                }
             }
         }
 
-        // Camped cleanly around this team's current random-map landmark (during battle zoom, heroes rally in place with a battle bounce!)
-        let base: CGPoint = {
+        // Cozy party formation in world units right inside the node plateau terrace!
+        let base: SIMD3<Float> = {
             if let id = state.mapBoard?.teamProgress[lane]?.currentNodeID,
-               let pt = topology.position(nodeID: id) {
-                return pt
+               let wp = elevationMap.nodeWorldPoint(nodeID: id) {
+                return wp
             }
-            return topology.position(stage: max(0, state.clearedStages), lane: lane)
+            let fallback = topology.position(stage: max(0, state.clearedStages), lane: lane)
+            return elevationMap.worldPoint(forLogical: fallback)
         }()
         let perRow = min(laneCount, laneCount <= 3 ? laneCount : (laneCount == 4 ? 2 : 3))
         let row = localIndex / max(1, perRow)
         let col = localIndex % max(1, perRow)
         let colsInRow = min(perRow, laneCount - row * perRow)
-        let spacingX: CGFloat = laneCount <= 4 ? 44 : 38
-        let spacingY: CGFloat = 30
-        let offsetX = (CGFloat(col) - CGFloat(colsInRow - 1) * 0.5) * spacingX
-        let offsetY: CGFloat = 8 + CGFloat(row) * spacingY
-        let rallyHop: Float = autoChess.marchActive ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42) : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
-        let sway = sin(time * 1.4 + Double(globalIndex)) * 1.4
-        return (
-            CGPoint(
-                x: min(1210, max(70, base.x + offsetX + CGFloat(sway))),
-                y: min(566, max(112, base.y + offsetY))
-            ),
-            Float(sin(time * 0.7 + Double(globalIndex)) * 0.14),
-            rallyHop
-        )
+        let spacingX: Float = laneCount <= 4 ? 2.6 : 2.2
+        let spacingY: Float = 2.0
+        let offsetX = (Float(col) - Float(colsInRow - 1) * 0.5) * spacingX
+        let offsetY: Float = -0.3 - Float(row) * spacingY
+        let sway = Float(sin(time * 1.4 + Double(globalIndex)) * 0.12)
+        let wx = base.x + offsetX + sway
+        let wy = base.y + offsetY
+        let wz = elevationMap.isSky ? base.z : elevationMap.sampleHeight(wx, wy)
+        let rallyHop: Float = autoChess.marchActive
+            ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42)
+            : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
+        return (SIMD3(wx, wy, wz), Float(sin(time * 0.7 + Double(globalIndex)) * 0.14), rallyHop)
     }
 }
 
@@ -1693,22 +1841,37 @@ enum AutoChessVisualAudit {
             }
         }
 
-        func waitMetalSnapshot(topology: AutoChessWorldTopology, cleared: Int, current: Int) -> UIImage? {
+        func waitMetalSnapshot(topology: AutoChessWorldTopology, cleared: Int, current: Int, overview: Bool = false) -> UIImage? {
             var done = false
             var result: UIImage?
+            let elevMap = AutoChessVoxelElevationMap.cached(for: topology)
+            let now = Date()
             let heroes = coord.engine.map {
                 AutoChessWorldSquadOverlay.computeHeroActors(
                     autoChess: coord,
                     topology: topology,
+                    elevationMap: elevMap,
                     state: $0.state,
-                    now: Date()
+                    now: now
                 )
             } ?? []
-            AutoChessWorldMapController.renderOffscreenSnapshot(topology: topology, clearedStages: cleared, currentStage: current, heroes: heroes) { img in
+            let cam: AutoChessVoxelCamera? = coord.engine.map { eng in
+                if overview {
+                    return AutoChessVoxelCamera(target: elevMap.mapCentroidXY(), distance: AutoChessVoxelCamera.overviewDistance)
+                }
+                return AutoChessWorldMapView.desiredCamera(
+                    autoChess: coord,
+                    topology: topology,
+                    elevationMap: elevMap,
+                    state: eng.state,
+                    now: now
+                )
+            }
+            AutoChessWorldMapController.renderOffscreenSnapshot(topology: topology, clearedStages: cleared, currentStage: current, heroes: heroes, camera: cam) { img in
                 result = img
                 done = true
             }
-            let deadline = Date().addingTimeInterval(25)
+            let deadline = Date().addingTimeInterval(35)
             while !done && Date() < deadline {
                 RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.03))
             }
@@ -1761,6 +1924,7 @@ enum AutoChessVisualAudit {
         let topo1 = AutoChessWorldTopology.build(config: cfg1, board: coord.engine?.state.mapBoard)
         let snap1 = waitMetalSnapshot(topology: topo1, cleared: 0, current: 1)
         savePNG(snap1, name: "00_raw_metal_meadow.png")
+        savePNG(waitMetalSnapshot(topology: topo1, cleared: 0, current: 1, overview: true), name: "00_raw_metal_meadow_overview.png")
         savePNG(renderStageImage(staticBackdrop: snap1), name: "01_world_meadow_solo.png")
 
         // 2. Sky Island World Map (Solo, cleared 2 stages)
@@ -1776,6 +1940,7 @@ enum AutoChessVisualAudit {
         let topo2 = AutoChessWorldTopology.build(config: cfg2, board: coord.engine?.state.mapBoard)
         let snap2 = waitMetalSnapshot(topology: topo2, cleared: 2, current: 3)
         savePNG(snap2, name: "00_raw_metal_sky.png")
+        savePNG(waitMetalSnapshot(topology: topo2, cleared: 2, current: 3, overview: true), name: "00_raw_metal_sky_overview.png")
         savePNG(renderStageImage(staticBackdrop: snap2), name: "02_world_sky_solo.png")
 
         // 3. Meadow World Map (2-team parallel converging, mid-march!)

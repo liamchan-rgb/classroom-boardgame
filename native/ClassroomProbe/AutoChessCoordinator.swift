@@ -147,6 +147,9 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var mapWalkTeamIndex: Int?
     @Published var mapWalkNodePath: [Int] = []
     @Published var mapWalkStartedAt = Date()
+    /// Transient 3D camera state (pan offset in world XY & overview toggle; never persisted).
+    @Published var mapCameraPanOffset: SIMD2<Float> = .zero
+    @Published var mapCameraOverview: Bool = false
     /// Host callback to pop the right-side `QuizDock` picker when a dice skill / waystone triggers.
     var onOpenMapSkillQuizDock: ((Int, AutoChessDiceSkillKind) -> Void)?
 
@@ -328,6 +331,8 @@ final class AutoChessCoordinator: ObservableObject {
         showSettlement = false
         active = false
         pendingBattleSummary = nil
+        mapCameraPanOffset = .zero
+        mapCameraOverview = false
         worldMapController.reset()
         statusMessage = "已保存并退出自走棋测试模式"
     }
@@ -627,6 +632,8 @@ final class AutoChessCoordinator: ObservableObject {
         mapWalkNodePath = []
         mapWalkTeamIndex = nil
         mapDiceDisplayFace = nil
+        mapCameraPanOffset = .zero
+        mapCameraOverview = false
         let msg = "🗺️ 已重新生成一张全新随机大地图（各队行动点与本轮掷骰计数已保留）！"
         statusMessage = msg
         showToast(msg, tint: .teal)
@@ -686,6 +693,8 @@ final class AutoChessCoordinator: ObservableObject {
             mapWalkNodePath = result.pathNodeIDs
             mapWalkStartedAt = Date()
         }
+        mapCameraPanOffset = .zero
+        mapCameraOverview = false
         let bannerText: String
         if !result.awaitingBranchChoices.isEmpty {
             let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"

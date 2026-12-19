@@ -1,3 +1,11 @@
+## 自走棋 3D 大地图去扭曲三平面悬崖、体素护壁岩台与 1.95× 漫游跟随镜头升级（2026-12-19，基于 `f1b2ec8`，未改版本号、未存档）
+
+响应用户反馈（「高低差边缘的纹理太扭曲了，地图整体太挤太局促，不要追求一屏显示所有的内容」），零改动 `GameCore` 与旧存档：
+- **三平面岩石投影与平滑沙岸、零扭曲悬崖**（`VoxelShaders.metal`、`VoxelSculptedLibrary.swift`）：将陡坡悬崖纹理改为世界空间三平面投影（`XZ` / `YZ` 各向同性采样），消除垂直拉伸；抑制河岸/湖岸陡崖遮罩并改铺平滑沙砾浅滩与鹅卵石河床；新增 `buildPlateauRetainingPlinth`（八角斜切石砌/金边白大理石护壁基座）与 `buildVoxelCliffBluff`（分层体素崖壁岩台），并在 `buildSkyMarbleBridge` 两端补齐实体石墩桥台。
+- **1.95× 宽广世界空间 + 共享高程场与无重叠天空浮岛**（`AutoChessVoxelWorldMap.swift`）：抽离 `AutoChessVoxelElevationMap`（`worldPerPixel = 0.095`、`224×152` 宽缓坡高程场、`1024×768` 高清距离场遮罩），林地采用平顶台地 + 宽缓坡脚（`4.3 → 13.5`）与自然宽河道 + 3D 木拱桥；天空岛为每座浮岛计算自适应不重叠半径（`5.2–7.6`）、移除空中地形桥带，严格保持各岛平顶错落并由等长斜接 3D 白大理石天桥跨越悬空云隙。
+- **动态 3D 自动跟随、拖拽漫游与全景总览镜头**（`AutoChessVoxelWorldMap.swift`、`AutoChessCoordinator.swift`、`AutoChessWorldMapView.swift`）：新增 `AutoChessVoxelCamera`（默认近景 `84`、分叉框景 `92`、行进跟随 `82`、开战原生 3D 拉近 `64`、全景总览 `152`）及视距裁剪与阴影贴图 texel-snap 居中跟随；支持鼠标/触控 `DragGesture` 自由平移及右上角纯图标「总览 / 回中」按钮（不持久化）；所有地标徽章、弯曲虚线轨迹、岔路黄圈与英雄名牌统一经共享 3D 世界坐标与 `camera.worldToScreen` 投影，出屏自然裁切不堆边、跨平移缩放保持 **0 像素对齐**。
+- **验证与测试副本**：`validate_xcode_project.py`（113 Swift 源码）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通两轮 `-autoChessVisualReview`（`autochess-voxel-audit-v4`，新增林地/天空岛全景总览快照），经首轮审图收窄归正 `plinthMeadow`、控制 `cliffBluffMeadow` 为 `12` 座并微沉天空岛 `islandBase`（`-0.30`），复检确认河岸零扭曲、天空岛与斜接大理石天桥完全干净、近景舒展通透且 UI 0 像素对齐；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上手势实测拖拽漫游/总览切换帧率、双屏镜像开销与内存峰值；`03_world_meadow_2team_march.png` 极近开战视角下 `plinthMeadow` 前沿石板仍微露于草坡交界（不影响可读性）；实时战斗舞台（`AutoChessStageView`）尚未迁至纯 Metal 3D 体素引擎。
+
 ## 自走棋 3D 大地图多层级错落地形、自动分层断崖阴影与现实比例植物升级（2026-12-19，基于 `ad81ece`，未改版本号、未存档）
 
 响应用户反馈（「植物也可以适当搞到现实尺寸，现在地形的高低现在更好实现了，把错落感搞出来」），零改动 `GameCore` 与旧存档：

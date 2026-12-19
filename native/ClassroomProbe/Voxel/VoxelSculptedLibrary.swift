@@ -671,12 +671,16 @@ enum VoxelSculptedLibrary {
         var g = VoxelGrid(sizeX: 20, sizeY: 12, sizeZ: 10)
         for x in 0...19 {
             let t = (Float(x) - 9.5) / 9.5
-            let archZ = Int((max(0, 1.0 - t * t) * 2.6).rounded())
+            let archZ = Int((max(0, 1.0 - t * t) * 2.2).rounded())
             for y in 1...10 {
                 let isEdge = (y == 1 || y == 10)
                 if isEdge {
                     g.set(x, y, archZ, gold)
-                    if x % 5 == 0 || x == 19 {
+                    if x == 0 || x == 19 {
+                        // Solid stone abutment pillars seat cleanly into floating island rims
+                        g.fillBox(xRange: x...x, yRange: y...y, zRange: 0...(archZ + 4), marbleMid)
+                        g.set(x, y, archZ + 5, glowCyan)
+                    } else if x % 5 == 0 {
                         g.fillBox(xRange: x...x, yRange: y...y, zRange: (archZ + 1)...(archZ + 4), marbleLight)
                         g.set(x, y, archZ + 5, glowCyan)
                     } else {
@@ -684,6 +688,9 @@ enum VoxelSculptedLibrary {
                     }
                 } else {
                     g.set(x, y, archZ, (x % 3 == 0) ? marbleMid : marbleLight)
+                    if x == 0 || x == 19 {
+                        g.set(x, y, max(0, archZ - 1), marbleMid)
+                    }
                 }
             }
         }
@@ -762,6 +769,92 @@ enum VoxelSculptedLibrary {
             }
         }
         return VoxelMesher.mesh(g, originOffset: SIMD3(-3, -2, -20), voxelScale: 1.0)
+    }
+
+    /// Razor-sharp beveled 3D voxel retaining plinth supporting elevated plateaus cleanly into sloping hillsides.
+    static func buildPlateauRetainingPlinth(isSky: Bool) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 28, sizeY: 28, sizeZ: 10)
+        let moss = VoxelCell(hex: 0x4C8038)
+        let mossDark = VoxelCell(hex: 0x3A642B)
+        let capMain = isSky ? marbleLight : stoneLight
+        let capAlt = isSky ? gold : stoneMid
+        let wallLight = isSky ? marbleLight : stoneMid
+        let wallDark = isSky ? marbleMid : stoneDark
+        let trim = isSky ? gold : VoxelCell(hex: 0x676258)
+
+        let cx = 13.5, cy = 13.5
+        for z in 0...9 {
+            // Subtle stepped outward corbel rim at the top (z = 8...9)
+            let radius: Float = z >= 9 ? 13.2 : (z >= 8 ? 12.8 : 12.4)
+            for y in 0...27 {
+                for x in 0...27 {
+                    let dx = abs(Float(x) - Float(cx))
+                    let dy = abs(Float(y) - Float(cy))
+                    // Chamfered octagon silhouette reads crisp & architectural from any angle
+                    let oct = max(max(dx, dy), (dx + dy) * 0.72)
+                    if oct > radius { continue }
+                    // Hollow interior below z == 8 keeps triangle count tiny
+                    if z < 8 && oct < radius - 2.2 { continue }
+                    let onEdge = oct > radius - 1.3
+                    if z == 9 {
+                        if onEdge {
+                            let corner = (dx > 8.5 && dy > 8.5)
+                            g.set(x, y, z, corner ? capAlt : capMain)
+                        } else {
+                            g.set(x, y, z, isSky ? marbleMid : ((x + y) % 3 == 0 ? stoneMid : stoneLight))
+                        }
+                    } else if z == 8 {
+                        let mossBit = !isSky && fHash(x, y, z) > 0.72
+                        g.set(x, y, z, mossBit ? moss : (onEdge ? trim : wallLight))
+                    } else {
+                        // Pilaster ribs around corners and cardinals give rich architectural relief
+                        let isRib = (dx > 8.5 && dy > 8.5) || (min(dx, dy) < 1.2 && oct > radius - 1.4)
+                        if isRib {
+                            g.set(x, y, z, z % 3 == 0 ? trim : wallLight)
+                        } else if !isSky && z >= 6 && fHash(x, y, z) > 0.78 {
+                            g.set(x, y, z, mossDark)
+                        } else {
+                            g.set(x, y, z, ((x + y + z) % 3 == 0 || z <= 1) ? wallDark : wallLight)
+                        }
+                    }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-14, -14, -9), voxelScale: 1.0)
+    }
+
+    /// Stepped layered voxel cliff bluff with a lush mossy cap for valley ridges & gorge shoulders.
+    static func buildVoxelCliffBluff(isSky: Bool) -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 22, sizeY: 16, sizeZ: 16)
+        let grassTop = isSky ? VoxelCell(hex: 0x73B84F) : VoxelCell(hex: 0x528C3C)
+        let grassEdge = isSky ? VoxelCell(hex: 0xA8BE54) : VoxelCell(hex: 0x417430)
+        let rockA = isSky ? VoxelCell(hex: 0xDFD9C8) : stoneMid
+        let rockB = isSky ? VoxelCell(hex: 0xBFB7A2) : stoneDark
+        let rockC = isSky ? VoxelCell(hex: 0xEEEBE2) : stoneLight
+
+        for z in 0...15 {
+            let t = Float(z) / 15.0
+            let stepT = floor(t * 4.0) / 4.0
+            let rx = 10.2 - stepT * 2.2
+            let ry = 7.0 - stepT * 1.4
+            for y in 0...15 {
+                for x in 0...21 {
+                    let dx = (Float(x) - 10.5) / max(1.0, rx)
+                    let dy = (Float(y) - 7.5) / max(1.0, ry)
+                    let wobble = (fHash(x / 2, y / 2, z / 3) - 0.5) * 0.16
+                    if dx * dx + dy * dy > 1.0 + wobble { continue }
+                    if z >= 14 {
+                        g.set(x, y, z, (dx * dx + dy * dy > 0.72) ? grassEdge : grassTop)
+                    } else if z == 13 && fHash(x, y, z) > 0.45 {
+                        g.set(x, y, z, grassEdge)
+                    } else {
+                        let strata = (z / 3 + (x + y) / 7) % 3
+                        g.set(x, y, z, strata == 0 ? rockA : (strata == 1 ? rockB : rockC))
+                    }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -8, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
     }
 
     static func buildRockCluster() -> VoxelMeshData {

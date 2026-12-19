@@ -16,7 +16,7 @@ struct VoxelFrameUniforms {
     float4x4 lightViewProj;
     float4 sunDirTime;     // xyz = sun unit direction (toward sun), w = elapsed time
     float4 cameraPos;      // xyz = eye position, w = fog density
-    float4 skyTop;         // rgb = zenith sky color, w = unused
+    float4 skyTop;         // rgb = zenith sky color, w = fogStart distance (dynamic camera scale!)
     float4 skyHorizon;     // rgb = horizon sky / fog color, w = unused
     float4 options;        // x = shadows on, y = 1/shadowSize, z = AO strength (0...1), w = bevel highlight (0...1)
 };
@@ -501,54 +501,74 @@ fragment float4 voxelTerrainFragment(
             col = mix(col, paved, pavedMask * 0.94);
         }
 
-        // Submerged river pebbles & damp shoreline banks
-        if (waterDepth > 0.015) {
-            float pebble = vtVoronoi(wp * 2.3);
-            float3 bedCol = mix(float3(0.26, 0.30, 0.26), float3(0.44, 0.42, 0.34), pebble);
-            float damp = smoothstep(0.015, 0.12, waterDepth);
-            col = mix(col, bedCol, damp * 0.85);
-            col *= mix(1.0, 0.62, smoothstep(0.10, 0.85, waterDepth));
+        // Gentle sandy-pebble wet shoreline -> submerged river pebbles (no stretched dark rock!)
+        if (waterDepth > 0.008) {
+            float pebble = vtVoronoi(wp * 2.1);
+            float3 sandBank = mix(float3(0.62, 0.54, 0.38), float3(0.74, 0.66, 0.48), vtNoise(wp * 2.4));
+            float3 bedCol = mix(float3(0.28, 0.32, 0.27), float3(0.46, 0.44, 0.35), pebble);
+            float shoreBand = smoothstep(0.008, 0.075, waterDepth) * (1.0 - smoothstep(0.095, 0.22, waterDepth));
+            col = mix(col, sandBank, shoreBand * 0.72);
+            float submerge = smoothstep(0.09, 0.26, waterDepth);
+            col = mix(col, bedCol, submerge * 0.86);
+            col *= mix(1.0, 0.66, smoothstep(0.14, 0.85, waterDepth));
         }
 
         // Subtle sunlit warmth on higher terraced plateaus so elevation reads unmistakably
         float highTint = smoothstep(1.2, 3.8, in.worldPos.z);
-        col = mix(col, col * float3(1.06, 1.04, 0.94), highTint * 0.42);
+        col = mix(col, col * float3(1.06, 1.04, 0.94), highTint * 0.38);
     }
 
-    // Automatic 3D Layered Cliff Walls on steep terrace slopes (granite for Meadow, limestone for Sky Island)
-    float cliffSlope = smoothstep(0.90, 0.60, geomN.z);
-    float roadOrPlaza = max(smoothstep(0.24, 0.64, roadCov), smoothstep(0.24, 0.64, plazaCov));
-    float cliffMask = cliffSlope * (1.0 - roadOrPlaza * 0.86);
+    // Distortion-free 3D World-Space Triplanar Layered Cliff Walls on dry steep slopes
+    // Suppressed along water shorelines so riverbanks stay smooth sandy/mossy slopes!
+    float cliffSlope = smoothstep(0.88, 0.64, geomN.z);
+    float roadOrPlaza = max(smoothstep(0.22, 0.60, roadCov), smoothstep(0.22, 0.60, plazaCov));
+    float shoreSuppress = isSky ? 1.0 : (1.0 - smoothstep(0.01, 0.14, waterDepth));
+    float cliffMask = cliffSlope * (1.0 - roadOrPlaza * 0.90) * shoreSuppress;
     if (cliffMask > 0.01) {
-        float strataWave = sin(in.worldPos.z * 2.6 + vtNoise(wp * 0.55) * 2.4) * 0.5 + 0.5;
-        float strataFine = vtNoise(float2((wp.x + wp.y) * 0.85, in.worldPos.z * 3.9));
-        float crackN = vtNoise(float2(wp.x * 1.45 - wp.y * 1.15, in.worldPos.z * 1.05) * 1.75);
-        float crevice = smoothstep(0.18, 0.52, crackN);
+        float3 triW = pow(abs(geomN), float3(4.0));
+        triW /= max(triW.x + triW.y + triW.z, 1e-4);
+
+        // True isotropic 1:1 world-space triplanar sampling on XZ (north/south faces) and YZ (east/west faces)
+        float2 xzUV = float2(in.worldPos.x, in.worldPos.z);
+        float2 yzUV = float2(in.worldPos.y, in.worldPos.z);
+        float strataXZ = sin(xzUV.y * 2.7 + vtNoise(xzUV * float2(0.45, 0.9)) * 1.9) * 0.5 + 0.5;
+        float strataYZ = sin(yzUV.y * 2.7 + vtNoise(yzUV * float2(0.45, 0.9) + 7.3) * 1.9) * 0.5 + 0.5;
+        float fineXZ = vtNoise(xzUV * float2(0.85, 3.1));
+        float fineYZ = vtNoise(yzUV * float2(0.85, 3.1) + 11.7);
+        float crackXZ = vtNoise(xzUV * float2(1.45, 0.95));
+        float crackYZ = vtNoise(yzUV * float2(1.45, 0.95) + 5.1);
+
+        float sideSum = max(triW.x + triW.y, 1e-4);
+        float wx = triW.x / sideSum;
+        float wy = triW.y / sideSum;
+        float strataWave = strataXZ * wy + strataYZ * wx;
+        float strataFine = fineXZ * wy + fineYZ * wx;
+        float crevice = smoothstep(0.18, 0.54, crackXZ * wy + crackYZ * wx);
 
         float3 rockDark, rockMid, rockLight, lipMoss;
         if (isSky) {
-            rockDark  = float3(0.54, 0.55, 0.53);
-            rockMid   = float3(0.75, 0.74, 0.69);
-            rockLight = float3(0.89, 0.86, 0.78);
+            rockDark  = float3(0.58, 0.59, 0.56);
+            rockMid   = float3(0.77, 0.76, 0.70);
+            rockLight = float3(0.90, 0.87, 0.79);
             lipMoss   = float3(0.50, 0.70, 0.36);
         } else {
-            rockDark  = float3(0.30, 0.31, 0.33);
-            rockMid   = float3(0.49, 0.45, 0.39);
-            rockLight = float3(0.62, 0.56, 0.46);
-            lipMoss   = float3(0.26, 0.44, 0.19);
+            rockDark  = float3(0.34, 0.34, 0.35);
+            rockMid   = float3(0.52, 0.48, 0.41);
+            rockLight = float3(0.64, 0.58, 0.48);
+            lipMoss   = float3(0.28, 0.47, 0.20);
         }
 
         float3 rockCol = mix(rockDark, rockMid, strataWave * 0.65 + strataFine * 0.35);
-        rockCol = mix(rockCol, rockLight, smoothstep(0.58, 0.92, strataWave) * 0.52);
-        rockCol *= mix(0.68, 1.04, crevice);
+        rockCol = mix(rockCol, rockLight, smoothstep(0.58, 0.92, strataWave) * 0.50);
+        rockCol *= mix(0.72, 1.04, crevice);
 
         // Directional cliff-face contrast (south/west warm sunlit, north/east cool shade)
-        float faceBias = geomN.y < -0.15 ? 1.08 : (geomN.x > 0.25 ? 0.95 : 0.80);
+        float faceBias = geomN.y < -0.15 ? 1.06 : (geomN.x > 0.25 ? 0.95 : 0.84);
         rockCol *= faceBias;
 
         // Crisp overhanging mossy grass lip right at the upper terrace edge
-        float lipBand = smoothstep(0.06, 0.26, cliffSlope) * (1.0 - smoothstep(0.34, 0.62, cliffSlope));
-        float lipBreak = smoothstep(0.25, 0.75, vtNoise(wp * 1.9 + 4.3));
+        float lipBand = smoothstep(0.05, 0.24, cliffSlope) * (1.0 - smoothstep(0.32, 0.58, cliffSlope));
+        float lipBreak = smoothstep(0.25, 0.75, vtNoise(wp * 1.4 + 4.3));
         rockCol = mix(rockCol, lipMoss, lipBand * (0.45 + 0.45 * lipBreak));
 
         col = mix(col, rockCol, cliffMask);
@@ -565,10 +585,11 @@ fragment float4 voxelTerrainFragment(
                     + sunCol * (ndl * vis * 0.64);
     col *= lightSum;
 
-    // Warm/cool aerial perspective fog toward horizon
+    // Warm/cool aerial perspective fog scaled to active camera distance
     float dist = length(frame.cameraPos.xyz - in.worldPos);
-    float fogT = 1.0 - exp(-pow(max(0.0, dist - 72.0) * frame.cameraPos.w * 2.1, 2.0));
-    col = mix(col, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.48));
+    float fogStart = frame.skyTop.w > 1.0 ? frame.skyTop.w : 76.0;
+    float fogT = 1.0 - exp(-pow(max(0.0, dist - fogStart) * frame.cameraPos.w * 2.0, 2.0));
+    col = mix(col, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.46));
 
     return float4(saturate(col), 1.0);
 }
@@ -623,10 +644,11 @@ fragment float4 voxelWaterFragment(
 
     float alpha = smoothstep(0.04, 0.16, depth) * clamp(0.62 + depth * 0.28 + foamEdge * 0.22, 0.0, 0.94);
 
-    // Subtle horizon fog
+    // Subtle horizon fog scaled to active camera distance
     float dist = length(frame.cameraPos.xyz - in.worldPos);
-    float fogT = 1.0 - exp(-pow(max(0.0, dist - 72.0) * frame.cameraPos.w * 2.1, 2.0));
-    waterCol = mix(waterCol, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.48));
+    float fogStart = frame.skyTop.w > 1.0 ? frame.skyTop.w : 76.0;
+    float fogT = 1.0 - exp(-pow(max(0.0, dist - fogStart) * frame.cameraPos.w * 2.0, 2.0));
+    waterCol = mix(waterCol, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.46));
 
     return float4(saturate(waterCol), alpha);
 }
