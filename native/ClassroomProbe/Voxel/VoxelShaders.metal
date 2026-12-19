@@ -138,62 +138,108 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             float walkSpd = speed > 0.01 ? speed : 10.5;
             float cyc = t * walkSpd + phase;
             float sC = sin(cyc);
-            float breathe = sin(t * 2.8 + phase) * 0.22;
-            float atkSwing = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float breathe = sin(t * 2.8 + phase) * 0.24;
+            bool isAtk = (act > 0.01 && act <= 1.2);
+            float a = clamp(act, 0.0, 1.0);
+            float wind = isAtk ? (smoothstep(0.0, 0.30, a) * (1.0 - smoothstep(0.30, 0.44, a))) : 0.0;
+            float strike = isAtk ? (smoothstep(0.28, 0.46, a) * (1.0 - smoothstep(0.58, 1.0, a))) : 0.0;
+            float follow = isAtk ? smoothstep(0.38, 0.62, a) * (1.0 - smoothstep(0.70, 1.0, a)) : 0.0;
+            float atkEnv = isAtk ? sin(a * 3.14159265) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
             bool isRanger = (speed >= 11.5);
             bool isMage = (speed > 0.01 && speed <= 9.5);
 
-            // Legs swing in opposition when moving
+            // Legs swing boldly in opposition when moving
             if (p.z < 5.3 && p.y < 1.8) {
                 float legSide = p.x >= 0.0 ? 1.0 : -1.0;
-                float swing = sC * legSide * 0.58 * move;
+                float swing = sC * legSide * 0.88 * move;
+                if (isAtk && !isMage) {
+                    swing += legSide * (wind * 0.24 - strike * 0.38);
+                }
                 p = voxelRotX(p, float3(0.0, 0.0, 5.3), swing);
-                p.z += max(0.0, -cos(cyc * 2.0)) * 0.18 * move;
+                p.z += max(0.0, -cos(cyc * 2.0)) * 0.26 * move;
             }
             // Flowing cape on back (+Y)
             if (p.y > 1.6 && p.z < 11.6 && p.z > 0.8) {
                 float capeW = clamp((11.6 - p.z) / 9.5, 0.0, 1.0);
-                float flutter = (0.14 + 0.34 * move + atkSwing * 0.28) * capeW;
-                p.y += flutter * (0.8 + 0.55 * sin(t * (5.2 + move * 7.5) + phase - p.z * 0.55));
-                p.x += sin(t * 3.8 + phase + p.z * 0.4) * 0.16 * capeW * (0.4 + move);
+                float flutter = (0.18 + 0.56 * move + atkEnv * 0.42) * capeW;
+                p.y += flutter * (0.8 + 0.65 * sin(t * (5.8 + move * 8.5) + phase - p.z * 0.55));
+                if (isMage && isAtk) {
+                    p.y += 1.2 * strike * capeW;
+                }
+                p.x += sin(t * 4.2 + phase + p.z * 0.4) * 0.22 * capeW * (0.45 + move + atkEnv * 0.5);
             }
-            // Archetype-distinct arms & weapon animations (Knight cleave / Ranger draw-recoil / Mage staff-raise!)
+            // Archetype-distinct arms & weapon animations (correct right-handed signs: negative voxelRotX swings hanging limbs FORWARD & UP)
             bool isRightArm = p.x > 2.6 && p.z >= 2.0 && p.z <= 17.5 && p.y < 2.2;
             bool isLeftArm = p.x < -2.6 && p.z >= 2.0 && p.z <= 12.2 && p.y < 2.2;
             if (isRightArm) {
-                float walkArm = -sC * 0.45 * move;
+                float walkArm = -sC * 0.72 * move;
                 float slash = 0.0;
-                if (atkSwing > 0.0) {
+                if (isAtk) {
                     if (isRanger) {
-                        // Steady bow raise + crisp bowstring release recoil
-                        slash = -0.82 * atkSwing + (act > 0.65 ? 0.32 * (act - 0.65) : 0.0);
+                        // Raise bow straight out (-1.62) then crisp snap-recoil kick (+0.36)
+                        slash = -1.62 * wind + (-0.42 + 0.36) * strike;
                     } else if (isMage) {
-                        // High arcane staff lift channeling mana overhead
-                        slash = 1.15 * atkSwing;
+                        // Raise staff high overhead (-2.25) then thrust forward (-1.25)
+                        slash = -2.25 * wind - 1.25 * strike;
                     } else {
-                        // Heavy knight/paladin greatsword cleave
-                        slash = -1.28 * atkSwing + 0.42 * sin(clamp(act, 0.0, 1.0) * 6.28318);
+                        // Knight/Paladin violent overhead greatsword windup (-2.35) -> cleave downward (-0.55) + follow-through
+                        slash = -2.35 * wind - 0.55 * strike + 0.35 * follow;
                     }
                 }
-                float idleReady = sin(t * 2.2 + phase) * 0.06;
+                float idleReady = sin(t * 2.4 + phase) * 0.08;
                 p = voxelRotX(p, float3(4.0, -0.5, 9.8), walkArm + slash + idleReady);
             } else if (isLeftArm) {
-                float walkArm = sC * 0.40 * move;
-                float guard = atkSwing * (isMage ? 0.85 : (isRanger ? -0.45 : 0.36));
-                p = voxelRotX(p, float3(-4.0, -0.5, 9.5), walkArm - guard);
+                float walkArm = sC * 0.64 * move;
+                float offHand = 0.0;
+                if (isAtk) {
+                    if (isRanger) {
+                        // Pull bowstring back (+0.78) then snap forward
+                        offHand = 0.78 * wind - 0.25 * strike;
+                    } else if (isMage) {
+                        // Raise both arms overhead (-1.85) then channel forward
+                        offHand = -1.85 * wind - 0.85 * strike;
+                    } else {
+                        // Shield brace / counterbalance during cleave
+                        offHand = 0.42 * wind - 0.58 * strike;
+                    }
+                }
+                p = voxelRotX(p, float3(-4.0, -0.5, 9.5), walkArm + offHand);
             }
-            // Upper body breathing, run lean, archetype attack lean & hurt stagger
+            // Upper body breathing, forward sprint lean (+angle leans forward -Y), 3-phase attack lean & hurt stagger
             if (p.z >= 5.0) {
                 float upperW = clamp((p.z - 5.0) / 8.0, 0.0, 1.0);
-                p.z += breathe * upperW + abs(sC) * 0.38 * move * upperW + (isMage ? atkSwing * 0.48 * upperW : 0.0);
-                float atkLean = isRanger ? 0.16 * atkSwing : (isMage ? 0.22 * atkSwing : -0.30 * atkSwing);
-                float lean = (-0.16 * move + atkLean + 0.42 * hurt);
+                p.z += breathe * upperW + abs(sC) * 0.72 * move * upperW;
+                float atkLean = 0.0;
+                float atkTwist = 0.0;
+                if (isAtk) {
+                    if (isRanger) {
+                        atkLean = -0.22 * wind - 0.30 * strike;
+                        atkTwist = -0.68 * wind + 0.28 * strike;
+                    } else if (isMage) {
+                        atkLean = -0.24 * wind + 0.40 * strike;
+                        atkTwist = 0.22 * wind - 0.36 * strike;
+                    } else {
+                        atkLean = -0.28 * wind + 0.48 * strike;
+                        atkTwist = 0.48 * wind - 0.78 * strike;
+                    }
+                }
+                float lean = (0.26 * move + atkLean - 0.46 * hurt);
                 p = voxelRotX(p, float3(0.0, 0.0, 5.2), lean);
-                float twist = (sC * 0.10 * move - atkSwing * (isRanger ? 0.34 : 0.22));
+                float twist = (sC * 0.14 * move + atkTwist + sin(t * 48.0 + phase) * 0.22 * hurt);
                 p = voxelRotZ(p, float3(0.0, 0.0, 5.2), twist);
                 if (hurt > 0.01) {
-                    p.y += hurt * 0.55;
+                    p.y += hurt * 0.95;
+                }
+            }
+            // Whole-body lunge hop / Mage levitation!
+            if (isAtk) {
+                if (isMage) {
+                    p.z += 1.65 * (wind * 0.7 + strike);
+                } else if (isRanger) {
+                    p.z += 0.55 * strike;
+                } else {
+                    p.z += 1.15 * atkEnv;
                 }
             }
         }
@@ -205,21 +251,27 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             p.z = max(-0.4, p.z - 0.8 * drop);
         } else {
             float cyc = t * (speed > 0.01 ? speed : 2.3) + phase;
-            float breathe = sin(cyc) * 0.42;
-            float slam = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float breathe = sin(cyc) * 0.48;
+            bool isAtk = (act > 0.01 && act <= 1.2);
+            float a = clamp(act, 0.0, 1.0);
+            float wind = isAtk ? (smoothstep(0.0, 0.42, a) * (1.0 - smoothstep(0.42, 0.56, a))) : 0.0;
+            float slam = isAtk ? (smoothstep(0.40, 0.56, a) * (1.0 - smoothstep(0.68, 1.0, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
             if (abs(p.x) > 5.8 && p.z > 3.5 && p.z < 18.5) {
                 float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float idleSw = sin(cyc + sx * 0.8) * 0.14;
-                float raise = slam * (act < 0.45 ? 1.15 : -0.85);
-                p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw - raise);
+                float idleSw = sin(cyc + sx * 0.8) * 0.18;
+                float armAng = -2.25 * wind - 0.68 * slam + sx * 0.32 * hurt;
+                p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw + armAng);
             }
             if (p.z > 4.5) {
                 float u = clamp((p.z - 4.5) / 10.0, 0.0, 1.0);
                 p.z += breathe * u;
-                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -slam * 0.26 + hurt * 0.34);
-                p.x *= (1.0 + sin(cyc) * 0.025 * u);
+                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -0.36 * wind + 0.52 * slam - 0.48 * hurt);
+                p = voxelRotZ(p, float3(0.0, 0.0, 5.5), sin(t * 52.0 + phase) * 0.26 * hurt);
+                p.x *= (1.0 + sin(cyc) * 0.030 * u);
             }
+            p.z += 1.35 * wind - 0.45 * slam;
+            p.y += -1.65 * slam + 1.25 * hurt;
         }
     } else if (mode > 3.5 && mode < 4.5) {
         // Mode 4: Quadruped Beast (Wolf/Boar 12x14x11, origin (-6,-7,0), front +Y)
@@ -236,16 +288,16 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
             if (p.z < 3.6) {
                 float fb = p.y >= 0.0 ? 1.0 : -1.0;
-                p = voxelRotX(p, float3(0.0, fb * 3.2, 3.6), sC * fb * 0.56 * move);
+                p = voxelRotX(p, float3(0.0, fb * 3.2, 3.6), sC * fb * 0.72 * move);
             }
             if (p.y < -4.2 && p.z > 3.8) {
-                p.x += sin(t * 11.5 + phase) * 0.85 * clamp((-4.2 - p.y) / 2.2, 0.0, 1.0);
+                p.x += sin(t * 11.5 + phase) * 0.95 * clamp((-4.2 - p.y) / 2.2, 0.0, 1.0);
             }
             if (p.y > 1.8 && p.z > 4.2) {
-                p = voxelRotX(p, float3(0.0, 2.2, 6.2), bite * 0.42 - hurt * 0.28 + sin(cyc * 0.5) * 0.06);
+                p = voxelRotX(p, float3(0.0, 2.2, 6.2), bite * 0.58 - hurt * 0.42 + sin(cyc * 0.5) * 0.08);
             }
-            p.z += abs(sC) * 0.45 * move + bite * 0.55;
-            p.y += bite * 1.15 - hurt * 0.55;
+            p.z += abs(sC) * 0.62 * move + bite * 0.95;
+            p.y += bite * 1.55 - hurt * 0.85;
         }
     } else if (mode > 4.5 && mode < 5.5) {
         // Mode 5: Bunny Hop + Ear Twitch (7x9x9, origin (-3.5,-4.5,0), front +Y)
@@ -324,19 +376,24 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             p.z = max(-0.4, p.z - 0.9 * drop);
         } else {
             float cyc = t * (speed > 0.01 ? speed : 3.2) + phase;
-            float breathe = sin(cyc * 0.85) * 0.48;
-            float roar = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float breathe = sin(cyc * 0.85) * 0.52;
+            bool isAtk = (act > 0.01 && act <= 1.2);
+            float a = clamp(act, 0.0, 1.0);
+            float wind = isAtk ? (smoothstep(0.0, 0.38, a) * (1.0 - smoothstep(0.38, 0.52, a))) : 0.0;
+            float slam = isAtk ? (smoothstep(0.38, 0.56, a) * (1.0 - smoothstep(0.75, 1.0, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
             if (abs(p.x) > 5.0 && p.y > 0.8 && p.z > 8.0) {
                 float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float wingAng = sin(cyc * 1.65) * 0.46 + roar * 0.42;
+                float wingAng = sin(cyc * 1.65) * 0.52 + 0.88 * wind - 0.35 * slam;
                 p = voxelRotY(p, float3(sx * 5.2, 2.5, 13.5), -sx * wingAng);
             }
             if (p.z > 4.0) {
                 float u = clamp((p.z - 4.0) / 10.0, 0.0, 1.0);
-                p.z += breathe * u + roar * 0.55 * u;
-                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -roar * 0.28 + hurt * 0.30);
+                p.z += breathe * u + 1.2 * wind;
+                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -0.44 * wind + 0.42 * slam - 0.42 * hurt);
+                p = voxelRotZ(p, float3(0.0, 0.0, 5.5), sin(t * 46.0 + phase) * 0.20 * hurt);
             }
+            p.y += -1.4 * slam + 1.1 * hurt;
         }
     } else if (mode > 10.5 && mode < 11.5) {
         // Mode 11: Small Biped Mob (Goblin / Stone Guardian, front -Y)
@@ -353,16 +410,16 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
             if (p.z < 3.6) {
                 float legSide = p.x >= 0.0 ? 1.0 : -1.0;
-                p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.52 * move);
+                p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.72 * move);
             }
             if (abs(p.x) > 3.2 && p.z > 3.2 && p.z < 11.5) {
                 float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float swing = -sC * sx * 0.42 * move - (sx > 0.0 ? atk * 1.15 : atk * 0.45);
+                float swing = -sC * sx * 0.58 * move - (sx > 0.0 ? atk * 1.65 : atk * 0.75);
                 p = voxelRotX(p, float3(sx * 3.5, 0.0, 8.8), swing);
             }
             if (p.z >= 3.6) {
-                p.z += sin(t * 3.1 + phase) * 0.20 + abs(sC) * 0.28 * move;
-                p = voxelRotX(p, float3(0.0, 0.0, 3.6), -atk * 0.28 + hurt * 0.36);
+                p.z += sin(t * 3.1 + phase) * 0.24 + abs(sC) * 0.46 * move + atk * 0.52;
+                p = voxelRotX(p, float3(0.0, 0.0, 3.6), 0.20 * move + atk * 0.36 - hurt * 0.42);
             }
         }
     }

@@ -48,6 +48,7 @@ struct AutoChessStageFX: Identifiable, Equatable {
     let pixelScale: CGFloat
     let direction: CGFloat
     let ownerUnitID: String?
+    let target: CGPoint?
 
     init(
         id: UUID = UUID(),
@@ -56,7 +57,8 @@ struct AutoChessStageFX: Identifiable, Equatable {
         anchor: CGPoint,
         pixelScale: CGFloat = 2.0,
         direction: CGFloat = 1,
-        ownerUnitID: String? = nil
+        ownerUnitID: String? = nil,
+        target: CGPoint? = nil
     ) {
         self.id = id
         self.clipID = clipID
@@ -65,6 +67,7 @@ struct AutoChessStageFX: Identifiable, Equatable {
         self.pixelScale = pixelScale
         self.direction = direction
         self.ownerUnitID = ownerUnitID
+        self.target = target
     }
 }
 

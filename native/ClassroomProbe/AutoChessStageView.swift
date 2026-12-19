@@ -14,6 +14,8 @@ struct AutoChessStageView: View {
     var staticWorldBackdropOverride: UIImage? = nil
     /// Optional pre-rendered Metal 3D voxel combat image used by silent offscreen visual audit snapshots.
     var staticCombatBackdropOverride: UIImage? = nil
+    /// Optional locked dynamic camera matching `staticCombatBackdropOverride` for 0px audit HUD alignment.
+    var staticCombatCameraOverride: VoxelCombatCamera? = nil
 
     var body: some View {
         AutoChessStageObservedCanvas(
@@ -22,7 +24,8 @@ struct AutoChessStageView: View {
             teacherPreview: teacherPreview,
             externalConnected: externalConnected,
             staticWorldBackdropOverride: staticWorldBackdropOverride,
-            staticCombatBackdropOverride: staticCombatBackdropOverride
+            staticCombatBackdropOverride: staticCombatBackdropOverride,
+            staticCombatCameraOverride: staticCombatCameraOverride
         )
     }
 
@@ -98,6 +101,149 @@ struct AutoChessStageView: View {
         }
     }
 
+    /// Computes world-space target-tracking 3D yaw angle so characters visibly turn toward their target while keeping 3/4 readability.
+    private static func computeCombatYaw(
+        from: CGPoint,
+        toward: CGPoint?,
+        defaultFacing: Float,
+        isPosYFront: Bool = false,
+        isBoss: Bool = false,
+        allowCrossSide: Bool = false
+    ) -> Float {
+        let fallback: Float
+        if isPosYFront {
+            fallback = defaultFacing >= 0 ? -2.18 : 2.18
+        } else if isBoss {
+            fallback = defaultFacing >= 0 ? 0.78 : -0.78
+        } else {
+            fallback = defaultFacing >= 0 ? 0.90 : -0.90
+        }
+        guard let toward else { return fallback }
+        let wpFrom = AutoChessCombatProjection.screenToWorld(from, z: 0)
+        let wpTo = AutoChessCombatProjection.screenToWorld(toward, z: 0)
+        let dx = wpTo.x - wpFrom.x
+        let dy = wpTo.y - wpFrom.y
+        guard hypot(dx, dy) > 0.4 else { return fallback }
+        let exactYaw = isPosYFront ? atan2(-dx, dy) : atan2(dx, -dy)
+        let diff = atan2(sin(exactYaw - fallback), cos(exactYaw - fallback))
+        let weight: Float = isBoss ? 0.55 : 0.62
+        var blended = fallback + diff * weight
+        if !isPosYFront {
+            if allowCrossSide {
+                blended = max(-1.24, min(1.24, blended))
+            } else if isBoss {
+                if defaultFacing < 0 {
+                    blended = max(-1.08, min(-0.46, blended))
+                } else {
+                    blended = max(0.46, min(1.08, blended))
+                }
+            } else if defaultFacing < 0 {
+                blended = max(-1.22, min(-0.52, blended))
+            } else {
+                blended = max(0.52, min(1.22, blended))
+            }
+        }
+        return blended
+    }
+
+    private static func smoothstep01(_ x: Double) -> Double {
+        let t = max(0.0, min(1.0, x))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Cinematic dynamic 3D combat camera: heroic framing, breathing diorama sway, event zoom punches & real 3D trauma shake!
+    static func buildCombatCamera(
+        engine eng: AutoChessEngine,
+        battle: AutoChessBattleState,
+        choreographer: AutoChessBattleChoreographer,
+        now: Date
+    ) -> VoxelCombatCamera {
+        let t = now.timeIntervalSinceReferenceDate
+        var target = AutoChessCombatProjection.target
+        var distance = AutoChessCombatProjection.distance
+        var pitch = AutoChessCombatProjection.pitch
+        var yaw: Float = 0
+        var roll: Float = 0
+
+        if battle.kind == .finalBoss {
+            target = SIMD3(0.8, 2.2, 0)
+            distance = 64.5
+            pitch = 0.50
+        } else if battle.lanes.count == 1, let lane = battle.lanes.first {
+            if lane.mobHP <= 0 && !lane.completed {
+                let bAge = choreographer.bossEnteredAt[0].map { max(0.0, now.timeIntervalSince($0)) } ?? 2.0
+                let blend = Float(smoothstep01(bAge / 1.2))
+                let bPos = choreographer.bossPositions[0] ?? CGPoint(x: 960, y: 565)
+                let aliveHeroes = choreographer.units.filter { $0.laneIndex == 0 && $0.isHero }
+                let hAvgX = aliveHeroes.isEmpty ? 360.0 : Double(aliveHeroes.reduce(CGFloat(0)) { $0 + $1.x } / CGFloat(aliveHeroes.count))
+                let clashLogical = CGPoint(x: (CGFloat(hAvgX) + bPos.x) * 0.5, y: 500)
+                let clashWP = AutoChessCombatProjection.screenToWorld(clashLogical, z: 0)
+                let duelTarget = SIMD3<Float>(max(-3.5, min(3.8, clashWP.x * 0.25)), 2.2, 0)
+                target = target + (duelTarget - target) * blend
+                distance = distance + (65.5 - distance) * blend
+                pitch = pitch + (0.535 - pitch) * blend
+            }
+        } else {
+            target = SIMD3(0, 2.0, 0)
+            distance = 69.0
+            pitch = 0.555
+        }
+
+        // Subtle continuous breathing diorama sway for living 3D depth parallax
+        yaw += Float(sin(t * 0.55) * 0.032)
+        pitch += Float(cos(t * 0.42) * 0.010)
+        target.x += Float(sin(t * 0.38) * 0.45)
+
+        // Boss entrance zoom-in boom
+        for lane in battle.lanes where !lane.completed {
+            if let ent = choreographer.bossEnteredAt[lane.laneIndex] {
+                let age = now.timeIntervalSince(ent)
+                if age >= 0 && age < 0.75 {
+                    let punch = Float(sin((age / 0.75) * Double.pi) * exp(-age * 2.2))
+                    distance -= 5.0 * punch
+                    target.z -= 0.45 * punch
+                }
+            }
+        }
+
+        // Shield break dramatic punch & micro roll
+        let sbAge = now.timeIntervalSince(choreographer.lastShieldBreakAt)
+        if sbAge >= 0 && sbAge < 0.95 {
+            let env = Float(exp(-sbAge * 3.5) * sin(sbAge * 12.0))
+            distance -= 6.5 * Float(exp(-sbAge * 3.2)) * Float(min(1.0, sbAge / 0.08))
+            roll += 0.025 * env
+        }
+
+        // Generic event camera punch (crit / slam / charge / boss skill)
+        let pAge = now.timeIntervalSince(choreographer.lastCameraPunchAt)
+        if pAge >= 0 && pAge < 0.40 && choreographer.lastCameraPunchStrength > 0.05 {
+            let k = Float(exp(-pAge * 7.5) * sin(min(1.0, pAge / 0.06) * Double.pi * 0.5))
+            distance -= 2.4 * choreographer.lastCameraPunchStrength * k
+            roll += 0.012 * choreographer.lastCameraPunchStrength * Float(sin(pAge * 42.0)) * k
+        }
+
+        // Real 3D camera trauma shake (zero black borders!)
+        let shAge = now.timeIntervalSince(choreographer.shakeStartedAt)
+        if shAge >= 0 && shAge < 0.45 && choreographer.shakeAmplitude > 0.2 {
+            let decay = Float(1.0 - shAge / 0.45)
+            let power = Float(min(8.0, choreographer.shakeAmplitude)) * decay * decay
+            target.x += Float(sin(shAge * 92.0)) * 0.16 * power
+            target.y += Float(cos(shAge * 108.0)) * 0.12 * power
+            target.z += Float(sin(shAge * 125.0)) * 0.10 * power
+            roll += Float(sin(shAge * 76.0)) * 0.0028 * power
+            pitch += Float(cos(shAge * 84.0)) * 0.0022 * power
+        }
+
+        return VoxelCombatCamera(
+            target: target,
+            distance: max(48.0, min(80.0, distance)),
+            pitch: max(0.42, min(0.70, pitch)),
+            yaw: yaw,
+            roll: roll,
+            fovY: AutoChessCombatProjection.fovY
+        )
+    }
+
     /// Translates live battle choreographer poses into exact 3D Metal Voxel combat actors.
     static func buildVoxelCombatSnapshot(
         engine eng: AutoChessEngine,
@@ -112,6 +258,7 @@ struct AutoChessStageView: View {
         let heroIndexByID = Dictionary(uniqueKeysWithValues: state.heroes.enumerated().map { ($0.element.id, $0.offset) })
         let laneByIdx = Dictionary(uniqueKeysWithValues: battle.lanes.map { ($0.laneIndex, $0) })
         let t = now.timeIntervalSinceReferenceDate
+        let camera = buildCombatCamera(engine: eng, battle: battle, choreographer: choreographer, now: now)
 
         var voxelHeroes: [VoxelCombatHeroActor] = []
         var voxelMonsters: [VoxelCombatMonsterActor] = []
@@ -122,22 +269,50 @@ struct AutoChessStageView: View {
             let heroAlive = vital?.alive ?? true
             let lungeAge: Double? = pose.lungeAt.map { now.timeIntervalSince($0) }
             let actionAge: Double? = pose.actionAt.map { now.timeIntervalSince($0) }
+            let isRangerClass = (pose.classID == "ranger" || pose.classID == "windstalker" || pose.classID == "scout") && pose.isHero
             let lungeDx: CGFloat = {
-                guard let age = lungeAge, age >= 0 && age < 0.28 else { return 0 }
-                return pose.facing * CGFloat(sin((age / 0.28) * .pi)) * 24 * pose.scale
+                guard let age = lungeAge, age >= 0 else { return 0 }
+                if pose.isMelee {
+                    guard age < 0.46 else { return 0 }
+                    let p = age / 0.46
+                    if p < 0.28 {
+                        // Crisp windup pullback before dashing forward!
+                        return -pose.facing * CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale
+                    } else if p < 0.55 {
+                        let s = (p - 0.28) / 0.27
+                        return pose.facing * CGFloat(-12.0 + s * 56.0) * pose.scale
+                    } else {
+                        let r = (p - 0.55) / 0.45
+                        return pose.facing * CGFloat(44.0 * (1.0 - r * r)) * pose.scale
+                    }
+                } else {
+                    guard age < 0.48 else { return 0 }
+                    let env = CGFloat(sin((age / 0.48) * .pi))
+                    return pose.facing * env * (isRangerClass ? -12.0 : 14.0) * pose.scale
+                }
             }()
-            let hop: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.45 : 0.22) * Double(pose.scale)) : 0
-            let tilt: Float = pose.isMoving ? Float(pose.facing * (pose.isMelee ? 0.14 : 0.06)) : 0
-            let hurtFlash: Float = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
+            // Subtle tactical combat footwork sway for ranged units so the backline never looks frozen
+            let swayX: CGFloat = (!pose.isMelee && !pose.isMoving && heroAlive)
+                ? CGFloat(sin(t * 1.9 + Double(pose.meleeSlotIndex) * 1.7 + Double(pose.homeY * 0.05))) * 3.5 * pose.scale
+                : 0
+            let hop: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.58 : 0.26) * Double(pose.scale)) : 0
+            let tilt: Float = pose.isMoving ? Float(pose.facing * (pose.isMelee ? 0.16 : 0.07)) : 0
+            let hurtFlash: Float = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.22) ? Float(1.0 - a / 0.22) : 0 } ?? 0
             let phaseSeed = Float(abs(pose.id.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }) % 97) * 0.19
             let atkProg: Float = {
-                if let age = lungeAge, age >= 0 && age < 0.34 { return Float(age / 0.34) }
-                if let age = actionAge, age >= 0 && age < 0.38, pose.action != .ready { return Float(age / 0.38) }
+                let dur: Double = pose.isMelee ? 0.52 : 0.56
+                if let age = lungeAge, age >= 0 && age < dur { return Float(age / dur) }
+                if let age = actionAge, age >= 0 && age < dur, pose.action != .ready { return Float(age / dur) }
                 return 0
             }()
             let moveW: Float = pose.isMoving ? 1.0 : 0.0
             let laneCleared = lane?.completed ?? false
             let actionState: Float = !heroAlive ? 2.0 : (laneCleared ? 1.35 : (hurtFlash > 0.05 ? -hurtFlash : atkProg))
+            let drawPt = CGPoint(x: pose.x + lungeDx + swayX, y: pose.y)
+            let aimTarget = choreographer.unitTargetPos[pose.id] ?? lane.flatMap { l in
+                l.mobHP <= 0 ? choreographer.bossPositions[l.laneIndex] : nil
+            }
+            let allowCross = (battle.kind == .teamShowdown)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID] {
                 let hIdx = heroIndexByID[hero.id] ?? 0
@@ -148,10 +323,11 @@ struct AutoChessStageView: View {
                 let tint: SIMD4<Float> = !heroAlive
                     ? SIMD4(0.45, 0.45, 0.48, 0.55)
                     : (chilled ? SIMD4(0.70, 0.92, 1.0, 1.0) : SIMD4(1, 1, 1, 1))
+                let hYaw = computeCombatYaw(from: drawPt, toward: aimTarget, defaultFacing: Float(pose.facing), allowCrossSide: allowCross)
                 voxelHeroes.append(VoxelCombatHeroActor(
                     id: pose.id,
                     style: style,
-                    screenPos: CGPoint(x: pose.x + lungeDx, y: pose.y),
+                    screenPos: drawPt,
                     facing: Float(pose.facing),
                     hopOffset: hop,
                     scale: 0.23 * Float(pose.scale) * starScale * giantMult,
@@ -161,16 +337,20 @@ struct AutoChessStageView: View {
                     alive: heroAlive,
                     moveIntensity: heroAlive ? moveW : 0,
                     actionProgress: actionState,
-                    animPhase: phaseSeed
+                    animPhase: phaseSeed,
+                    yawAngle: hYaw
                 ))
             } else {
                 let minionUUID = UUID(uuidString: pose.id)
                 let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
                 let minionAlive = heroAlive && curMHP > 0
+                let spLow = pose.species.lowercased()
+                let isPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
+                let mYaw = computeCombatYaw(from: drawPt, toward: aimTarget, defaultFacing: Float(pose.facing), isPosYFront: isPosY, allowCrossSide: allowCross)
                 voxelMonsters.append(VoxelCombatMonsterActor(
                     id: pose.id,
                     species: pose.species,
-                    screenPos: CGPoint(x: pose.x + lungeDx, y: pose.y),
+                    screenPos: drawPt,
                     facing: Float(pose.facing),
                     hopOffset: hop,
                     scale: 0.27 * Float(pose.scale) * (pose.star >= 3 ? 1.15 : 1.0),
@@ -184,23 +364,32 @@ struct AutoChessStageView: View {
                     shieldScale: 1,
                     moveIntensity: minionAlive ? moveW : 0,
                     actionProgress: hurtFlash > 0.05 ? -hurtFlash : atkProg,
-                    animPhase: phaseSeed
+                    animPhase: phaseSeed,
+                    yawAngle: mYaw
                 ))
             }
         }
 
         let mobLaneScale: Float = battle.lanes.count >= 3 ? 0.76 : (battle.lanes.count == 2 ? 0.88 : 0.96)
         for mob in choreographer.mobs where !mob.dead {
-            let hurtFlash: Float = mob.hurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
-            let mobAtk: Float = mob.attackAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.36) ? Float(a / 0.36) : 0 } ?? 0
+            let hurtFlash: Float = mob.hurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.20) ? Float(1.0 - a / 0.20) : 0 } ?? 0
+            let mobAtk: Float = mob.attackAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.46) ? Float(a / 0.46) : 0 } ?? 0
             let mobMove: Float = abs(mob.x - mob.targetX) > 6 ? 1.0 : 0.30
             let mobPhase = Float(mob.depthJitter * 6.0)
+            let spLow = mob.species.lowercased()
+            let isPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
+            let mobTarget = choreographer.units
+                .filter { $0.laneIndex == mob.laneIndex && (laneByIdx[mob.laneIndex]?.heroVitals[$0.ownerID]?.alive != false) }
+                .min { hypot($0.x - mob.x, $0.y - mob.y) < hypot($1.x - mob.x, $1.y - mob.y) }
+                .map { CGPoint(x: $0.x, y: $0.y) }
+            let mobPt = CGPoint(x: mob.x, y: mob.y)
+            let mobYaw = computeCombatYaw(from: mobPt, toward: mobTarget, defaultFacing: Float(mob.facing), isPosYFront: isPosY)
             voxelMonsters.append(VoxelCombatMonsterActor(
                 id: mob.id.uuidString,
                 species: mob.species,
-                screenPos: CGPoint(x: mob.x, y: mob.y),
+                screenPos: mobPt,
                 facing: Float(mob.facing),
-                hopOffset: Float(abs(sin(t * 4.5 + Double(mob.depthJitter * 6))) * 0.12),
+                hopOffset: Float(abs(sin(t * 4.5 + Double(mob.depthJitter * 6))) * 0.14),
                 scale: 0.24 * mobLaneScale,
                 flashWhite: hurtFlash,
                 tint: mob.isIntruder ? SIMD4(1.0, 0.82, 0.76, 1.0) : SIMD4(1, 1, 1, 1),
@@ -212,13 +401,15 @@ struct AutoChessStageView: View {
                 shieldScale: 1,
                 moveIntensity: mobMove,
                 actionProgress: hurtFlash > 0.05 ? -hurtFlash : mobAtk,
-                animPhase: mobPhase
+                animPhase: mobPhase,
+                yawAngle: mobYaw
             ))
         }
 
         for lane in battle.lanes where lane.mobHP <= 0 || battle.kind == .teamShowdown {
-            let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
+            let baseBossPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
             let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
+            let defaultFacing: Float = isRightMirror ? 1.0 : -1.0
             let bossScale: Float = {
                 if battle.kind == .finalBoss { return 0.50 }
                 if battle.kind == .teamShowdown { return 0.34 }
@@ -226,8 +417,50 @@ struct AutoChessStageView: View {
                 if battle.lanes.count == 2 { return 0.39 }
                 return 0.48
             }()
-            let bHurt: Float = choreographer.bossHurtAt[lane.laneIndex].map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.18) ? Float(1.0 - a / 0.18) : 0 } ?? 0
-            let bCast: Float = choreographer.bossCastAt[lane.laneIndex].map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.65) ? Float(a / 0.65) : 0 } ?? 0
+            // Dynamic target tracking for Boss facing!
+            let fallbackHeroPt = choreographer.units
+                .filter { $0.laneIndex == lane.laneIndex && $0.isHero }
+                .min { lhs, rhs in
+                    if lhs.isMelee != rhs.isMelee { return lhs.isMelee && !rhs.isMelee }
+                    return hypot(lhs.x - baseBossPos.x, lhs.y - baseBossPos.y) < hypot(rhs.x - baseBossPos.x, rhs.y - baseBossPos.y)
+                }
+                .map { CGPoint(x: $0.x, y: $0.y) }
+            let bossTarget = choreographer.bossFocusPos[lane.laneIndex] ?? fallbackHeroPt
+            let bossYaw = computeCombatYaw(from: baseBossPos, toward: bossTarget, defaultFacing: defaultFacing, isBoss: true)
+
+            let bHurtAge = choreographer.bossHurtAt[lane.laneIndex].map { now.timeIntervalSince($0) }
+            let bHurt: Float = bHurtAge.map { ($0 >= 0 && $0 < 0.32) ? Float(1.0 - $0 / 0.32) : 0 } ?? 0
+            let bCastAge = choreographer.bossCastAt[lane.laneIndex].map { now.timeIntervalSince($0) }
+            let bCast: Float = bCastAge.map { ($0 >= 0 && $0 < 0.82) ? Float($0 / 0.82) : 0 } ?? 0
+
+            // Boss directional slam lunge & hurt recoil shudder!
+            let dirX: CGFloat = bossTarget.map { ($0.x >= baseBossPos.x) ? 1 : -1 } ?? CGFloat(defaultFacing)
+            let bLungeDx: CGFloat = {
+                let age = choreographer.bossLungeAt[lane.laneIndex].map { now.timeIntervalSince($0) } ?? -1
+                if age >= 0 && age < 0.72 {
+                    let p = age / 0.72
+                    if p < 0.38 {
+                        return -dirX * CGFloat(sin((p / 0.38) * .pi * 0.5)) * 14.0
+                    } else if p < 0.62 {
+                        let s = (p - 0.38) / 0.24
+                        return dirX * CGFloat(-14.0 + s * 50.0)
+                    } else {
+                        let r = (p - 0.62) / 0.38
+                        return dirX * CGFloat(36.0 * (1.0 - r * r))
+                    }
+                }
+                return 0
+            }()
+            let bHurtDx: CGFloat = bHurt > 0.01 ? -dirX * CGFloat(sin(Double(bHurt) * Double.pi) * 16.0) : 0
+            let bPos = CGPoint(x: baseBossPos.x + bLungeDx + bHurtDx, y: baseBossPos.y)
+            let dropOffsetZ: Float = {
+                guard let ent = choreographer.bossEnteredAt[lane.laneIndex] else { return 0 }
+                let age = now.timeIntervalSince(ent)
+                guard age >= 0 && age < 0.45 else { return 0 }
+                let k = Float(age / 0.45)
+                return (1.0 - k * k) * 11.0
+            }()
+
             let sp = lane.bossSpecies.lowercased()
             let shieldTint: SIMD4<Float> = (sp.contains("frost") || sp.contains("ice") || sp.contains("sky"))
                 ? SIMD4(0.62, 0.94, 1.0, 0.78)
@@ -240,8 +473,8 @@ struct AutoChessStageView: View {
                 id: "boss:\(lane.laneIndex)",
                 species: lane.bossSpecies,
                 screenPos: bPos,
-                facing: isRightMirror ? 1.0 : -1.0,
-                hopOffset: lane.completed ? 0 : Float(sin(t * 2.1 + Double(lane.laneIndex)) * 0.10),
+                facing: defaultFacing,
+                hopOffset: lane.completed ? 0 : Float(sin(t * 2.1 + Double(lane.laneIndex)) * 0.12),
                 scale: bossScale,
                 flashWhite: bHurt,
                 tint: lane.completed ? SIMD4(0.5, 0.5, 0.55, 0.4) : SIMD4(1, 1, 1, 1),
@@ -252,8 +485,10 @@ struct AutoChessStageView: View {
                 shieldFlash: bHurt,
                 shieldScale: bossScale * 0.96,
                 moveIntensity: 1.0,
-                actionProgress: bHurt > 0.05 ? -bHurt : bCast,
-                animPhase: Float(lane.laneIndex) * 1.4
+                actionProgress: bCast > 0.01 ? bCast : (bHurt > 0.05 ? -bHurt : 0),
+                animPhase: Float(lane.laneIndex) * 1.4,
+                yawAngle: bossYaw,
+                dropOffsetZ: dropOffsetZ
             ))
         }
 
@@ -383,7 +618,7 @@ struct AutoChessStageView: View {
             )
         }
 
-        // 3D Combat Effects (shockwave rings, pillars, spark bursts, sleek low waist-level barrier rings!)
+        // 3D Combat Effects (shockwave rings, slash arcs, cast circles, shield ripples, breath cones, dust puffs, pillars & sparks!)
         var voxelEffects: [VoxelCombatFXActor] = []
         for fx in choreographer.fxList {
             let low = fx.clipID.lowercased()
@@ -394,6 +629,91 @@ struct AutoChessStageView: View {
                 voxelEffects.append(VoxelCombatFXActor(
                     id: fx.id.uuidString, style: .barrierRing, screenPos: anchor, worldZ: 1.45,
                     progress: 0, tint: fxTint(for: fx.clipID), scale: Float(max(0.8, min(1.3, fx.pixelScale)))
+                ))
+            } else if low.contains("melee_slash_arc") {
+                guard age >= 0 && age < 0.36 else { continue }
+                let p = Float(age / 0.36)
+                let wpFrom = AutoChessCombatProjection.screenToWorld(fx.anchor, z: 0)
+                let yaw: Float
+                if let tgt = fx.target {
+                    let wpTo = AutoChessCombatProjection.screenToWorld(tgt, z: 0)
+                    yaw = atan2(wpTo.y - wpFrom.y, wpTo.x - wpFrom.x)
+                } else {
+                    yaw = fx.direction >= 0 ? 0.0 : Float.pi
+                }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .slashArc, screenPos: fx.anchor, worldZ: 0.9,
+                    progress: p, tint: fxTint(for: fx.clipID), scale: Float(max(0.85, min(1.9, fx.pixelScale * 0.72))),
+                    yaw: yaw, secondaryPos: fx.target
+                ))
+            } else if low.contains("mage_cast_circle") {
+                guard age >= 0 && age < 0.56 else { continue }
+                let anchor: CGPoint = fx.ownerUnitID.flatMap { uid in choreographer.units.first(where: { $0.id == uid }).map { CGPoint(x: $0.x, y: $0.y) } } ?? fx.anchor
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .castCircle, screenPos: anchor, worldZ: 0.1,
+                    progress: Float(age / 0.56), tint: fxTint(for: fx.clipID), scale: Float(max(0.8, min(1.6, fx.pixelScale * 0.85)))
+                ))
+            } else if low.contains("ranger_muzzle_flash") {
+                guard age >= 0 && age < 0.24 else { continue }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .burstSparks, screenPos: fx.anchor, worldZ: 1.5,
+                    progress: Float(age / 0.24), tint: SIMD3(1.0, 0.92, 0.45), scale: Float(max(0.55, min(1.1, fx.pixelScale * 0.55)))
+                ))
+            } else if low.contains("boss_shield_hit") {
+                guard age >= 0 && age < 0.42 else { continue }
+                let wpFrom = AutoChessCombatProjection.screenToWorld(fx.anchor, z: 0)
+                let yaw: Float
+                if let bPos = fx.target {
+                    let wpCenter = AutoChessCombatProjection.screenToWorld(bPos, z: 0)
+                    yaw = atan2(wpFrom.y - wpCenter.y, wpFrom.x - wpCenter.x)
+                } else {
+                    yaw = fx.direction >= 0 ? Float.pi : 0
+                }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .shieldRipple, screenPos: fx.anchor, worldZ: 1.0,
+                    progress: Float(age / 0.42), tint: SIMD3(0.55, 0.95, 1.0), scale: Float(max(0.75, min(1.6, fx.pixelScale * 0.65))),
+                    yaw: yaw, secondaryPos: fx.target
+                ))
+            } else if low.contains("boss_slam_wave") {
+                guard age >= 0 && age < 0.58 else { continue }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .shockRing, screenPos: fx.anchor, worldZ: 0.2,
+                    progress: Float(age / 0.58), tint: SIMD3(1.0, 0.56, 0.22), scale: Float(max(1.0, min(2.4, fx.pixelScale * 0.85)))
+                ))
+            } else if low.contains("breath") || low.contains("root_sweep") {
+                guard age >= 0 && age < 0.65 else { continue }
+                let wpFrom = AutoChessCombatProjection.screenToWorld(fx.anchor, z: 0)
+                let yaw: Float
+                if let tgt = fx.target {
+                    let wpTo = AutoChessCombatProjection.screenToWorld(tgt, z: 0)
+                    yaw = atan2(wpTo.y - wpFrom.y, wpTo.x - wpFrom.x)
+                } else {
+                    yaw = fx.direction >= 0 ? 0 : Float.pi
+                }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .breathCone, screenPos: fx.anchor, worldZ: 0.6,
+                    progress: Float(age / 0.65), tint: fxTint(for: fx.clipID), scale: Float(max(0.85, min(1.8, fx.pixelScale * 0.72))),
+                    yaw: yaw, secondaryPos: fx.target
+                ))
+            } else if low.contains("wind_dash_step") {
+                guard age >= 0 && age < 0.38 else { continue }
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString, style: .dustPuff, screenPos: fx.anchor, worldZ: 0.2,
+                    progress: Float(age / 0.38), tint: SIMD3(0.86, 0.80, 0.68), scale: Float(max(0.65, min(1.4, fx.pixelScale))),
+                    yaw: fx.direction >= 0 ? Float.pi : 0
+                ))
+            } else if low.contains("impacts_crit_hit_3") {
+                guard age >= 0 && age < 0.44 else { continue }
+                let p = Float(age / 0.44)
+                let yaw: Float = fx.direction >= 0 ? 0.0 : Float.pi
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString + ":arc", style: .slashArc, screenPos: fx.anchor, worldZ: 1.0,
+                    progress: p, tint: SIMD3(1.0, 0.78, 0.18), scale: Float(max(1.0, min(2.2, fx.pixelScale * 0.88))),
+                    yaw: yaw
+                ))
+                voxelEffects.append(VoxelCombatFXActor(
+                    id: fx.id.uuidString + ":ring", style: .shockRing, screenPos: fx.anchor, worldZ: 0.3,
+                    progress: p, tint: SIMD3(1.0, 0.46, 0.16), scale: Float(max(0.95, min(2.0, fx.pixelScale * 0.75)))
                 ))
             } else {
                 let dur: Double = (low.contains("pillar") || low.contains("beam") || low.contains("bloom")) ? 0.65 : 0.48
@@ -432,7 +752,8 @@ struct AutoChessStageView: View {
             crateBurst: crateBurstActor,
             prepActors: voxelPrep,
             projectiles: voxelProjectiles,
-            effects: voxelEffects
+            effects: voxelEffects,
+            camera: camera
         )
     }
 }
@@ -444,6 +765,7 @@ private struct AutoChessStageObservedCanvas: View {
     let externalConnected: Bool
     let staticWorldBackdropOverride: UIImage?
     let staticCombatBackdropOverride: UIImage?
+    let staticCombatCameraOverride: VoxelCombatCamera?
 
     var body: some View {
         ZStack {
@@ -553,7 +875,6 @@ private struct AutoChessStageObservedCanvas: View {
 
         return TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
             let now = ctx.date
-            let shakeOffset = computeShakeOffset(at: now)
             let flashOpacity = computeFlashOpacity(at: now)
             let voxelSnapshot = battle.map {
                 AutoChessStageView.buildVoxelCombatSnapshot(
@@ -564,6 +885,7 @@ private struct AutoChessStageObservedCanvas: View {
                     prepWaterfallActive: autoChess.prepWaterfallActive
                 )
             }
+            let combatCamera = staticCombatCameraOverride ?? voxelSnapshot?.camera ?? .defaultCamera
 
             ZStack {
                 // Layer 1 & 2: REAL Pure-Metal 3D Voxel Combat Stage (replaces 2D plates, dividers, sprites & shields!)
@@ -630,36 +952,36 @@ private struct AutoChessStageObservedCanvas: View {
                 // Shared Border Mystery Crate overhead progress bar (3D crate renders inside Metal!)
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2,
                    let crate = battle.activeBorderCrate {
-                    borderMysteryCrateView(crate: crate, battle: battle, now: now)
+                    borderMysteryCrateView(crate: crate, battle: battle, camera: combatCamera, now: now)
                         .zIndex(812)
                 }
 
-                // 2.5D Ground Unit Overhead Bars & Nameplates (sorted by footY; sprites & shields render in 3D Metal!)
+                // 2.5D Ground Unit Overhead Bars & Nameplates (projected through live 3D camera for 0.00px lock!)
                 if let battle {
-                    groundCombatEntities(engine: eng, battle: battle, now: now)
+                    groundCombatEntities(engine: eng, battle: battle, camera: combatCamera, now: now)
                 }
 
                 // Flying Gold Stars (Mobs -> Contributing Hero Nameplates)
                 ForEach(choreographer.goldStars) { star in
-                    goldStarFlightView(star: star, now: now)
+                    goldStarFlightView(star: star, camera: combatCamera, now: now)
                         .zIndex(850)
                 }
 
                 // Spring Damage & Heal Floating Numbers (<= 18)
                 ForEach(choreographer.floatNumbers) { num in
-                    floatingNumberView(num: num, now: now)
+                    floatingNumberView(num: num, camera: combatCamera, now: now)
                         .zIndex(860)
                 }
 
                 // Knocked-Flying Monsters vaulting right OVER the dividing border into rival territory!
                 ForEach(choreographer.flyingMobs) { fm in
-                    flyingMobArcView(fm: fm, now: now)
+                    flyingMobArcView(fm: fm, camera: combatCamera, now: now)
                         .zIndex(875)
                 }
 
                 // Whimsical Pixel Gadgets arching from the shared border crate into lanes!
                 ForEach(choreographer.flyingGadgets) { fg in
-                    flyingGadgetArcView(fg: fg, now: now)
+                    flyingGadgetArcView(fg: fg, camera: combatCamera, now: now)
                         .zIndex(880)
                 }
 
@@ -667,7 +989,7 @@ private struct AutoChessStageObservedCanvas: View {
 
                 // Ground 4-Second Prep Waterfall Show (NO dark modal box!)
                 if autoChess.prepWaterfallActive, let prep = choreographer.groundPrep {
-                    AutoChessGroundPrepOverlay(prep: prep, catalog: autoChess.catalog, now: now)
+                    AutoChessGroundPrepOverlay(prep: prep, catalog: autoChess.catalog, camera: combatCamera, now: now)
                         .zIndex(900)
                 }
 
@@ -686,7 +1008,6 @@ private struct AutoChessStageObservedCanvas: View {
                         .zIndex(950)
                 }
             }
-            .offset(x: shakeOffset.width, y: shakeOffset.height)
         }
     }
 
@@ -1203,7 +1524,7 @@ private struct AutoChessStageObservedCanvas: View {
 
     /// Interactive golden mystery chest perched directly astride the dividing pillar, showing a live damage race bar.
     @ViewBuilder
-    private func borderMysteryCrateView(crate: AutoChessBorderCrate, battle: AutoChessBattleState, now: Date) -> some View {
+    private func borderMysteryCrateView(crate: AutoChessBorderCrate, battle: AutoChessBattleState, camera: VoxelCombatCamera, now: Date) -> some View {
         let t = now.timeIntervalSinceReferenceDate
         let isTwo = battle.lanes.count == 2
         let x = AutoChessBattleChoreographer.dividerX(index: crate.dividerIndex, laneCount: battle.lanes.count)
@@ -1262,13 +1583,13 @@ private struct AutoChessStageObservedCanvas: View {
             .background(Color.black.opacity(0.68), in: Capsule())
             .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.85), lineWidth: 1.1))
         }
-        .position(x: x, y: 428)
+        .position(camera.projectLogical(CGPoint(x: x, y: 428)))
         .allowsHitTesting(false)
     }
 
     /// Lightweight overhead callout pinned 0px above the real 3D tumbling voxel monster rendered in Metal!
     @ViewBuilder
-    private func flyingMobArcView(fm: AutoChessFlyingMob, now: Date) -> some View {
+    private func flyingMobArcView(fm: AutoChessFlyingMob, camera: VoxelCombatCamera, now: Date) -> some View {
         let rawT = now.timeIntervalSince(fm.startedAt) / max(0.1, fm.duration)
         if rawT >= 0 && rawT <= 1.04 {
             let p = Float(min(1.0, max(0.0, rawT)))
@@ -1276,7 +1597,7 @@ private struct AutoChessStageObservedCanvas: View {
             let wpTo = AutoChessCombatProjection.screenToWorld(fm.to, z: 0)
             let curXY = wpFrom + (wpTo - wpFrom) * p
             let curZ = sin(p * Float.pi) * Float(fm.arcHeight) * 0.042 + 2.8
-            let screenPt = AutoChessCombatProjection.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
+            let screenPt = camera.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
             Text("💫 拍飞啦!")
                 .font(.system(size: 11, weight: .black, design: .rounded))
                 .foregroundStyle(.white)
@@ -1291,7 +1612,7 @@ private struct AutoChessStageObservedCanvas: View {
 
     /// Lightweight overhead label pinned 0px above the real 3D tumbling voxel gadget rendered in Metal!
     @ViewBuilder
-    private func flyingGadgetArcView(fg: AutoChessFlyingGadget, now: Date) -> some View {
+    private func flyingGadgetArcView(fg: AutoChessFlyingGadget, camera: VoxelCombatCamera, now: Date) -> some View {
         let rawT = now.timeIntervalSince(fg.startedAt) / max(0.1, fg.duration)
         if rawT >= 0 && rawT <= 1.02 {
             let p = Float(min(1.0, max(0.0, rawT)))
@@ -1299,7 +1620,7 @@ private struct AutoChessStageObservedCanvas: View {
             let wpTo = AutoChessCombatProjection.screenToWorld(fg.to, z: 0)
             let curXY = wpFrom + (wpTo - wpFrom) * p
             let curZ = sin(p * Float.pi) * Float(fg.arcHeight) * 0.042 + 2.6
-            let screenPt = AutoChessCombatProjection.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
+            let screenPt = camera.worldToScreen(SIMD3(curXY.x, curXY.y, curZ))
             let tint: Color = fg.gadget.targetsRival ? .cyan : MiniGamePalette.goldBright
             Text(fg.label)
                 .font(.system(size: 10.5, weight: .black, design: .rounded))
@@ -1400,33 +1721,46 @@ private struct AutoChessStageObservedCanvas: View {
     // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering)
 
     @ViewBuilder
-    private func groundCombatEntities(engine eng: AutoChessEngine, battle: AutoChessBattleState, now: Date) -> some View {
+    private func groundCombatEntities(engine eng: AutoChessEngine, battle: AutoChessBattleState, camera: VoxelCombatCamera, now: Date) -> some View {
         let mvpID = eng.mvpStudentID()
         let heroesByID = Dictionary(uniqueKeysWithValues: eng.state.heroes.map { ($0.id, $0) })
+        let camScale = camera.screenScaleFactor()
+        let t = now.timeIntervalSinceReferenceDate
 
         // 1. Heroes & Grounded Minions
         ForEach(choreographer.units) { pose in
             let lane = battle.lanes.first(where: { $0.laneIndex == pose.laneIndex })
             let vital = lane?.heroVitals[pose.ownerID]
             let heroAlive = vital?.alive ?? true
-            // Crisp point-blank strike lunge when melee lands contact (no exaggerated air-slash leaps across the screen!)
+            let isRangerClass = (pose.classID == "ranger" || pose.classID == "windstalker" || pose.classID == "scout") && pose.isHero
             let lungeDx: CGFloat = {
                 guard let lAt = pose.lungeAt else { return 0 }
                 let age = now.timeIntervalSince(lAt)
-                guard age >= 0 && age < 0.28 else { return 0 }
-                return pose.facing * CGFloat(sin((age / 0.28) * .pi)) * 24 * pose.scale
+                guard age >= 0 else { return 0 }
+                if pose.isMelee {
+                    guard age < 0.46 else { return 0 }
+                    let p = age / 0.46
+                    if p < 0.28 {
+                        return -pose.facing * CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale
+                    } else if p < 0.55 {
+                        let s = (p - 0.28) / 0.27
+                        return pose.facing * CGFloat(-12.0 + s * 56.0) * pose.scale
+                    } else {
+                        let r = (p - 0.55) / 0.45
+                        return pose.facing * CGFloat(44.0 * (1.0 - r * r)) * pose.scale
+                    }
+                } else {
+                    guard age < 0.48 else { return 0 }
+                    let env = CGFloat(sin((age / 0.48) * .pi))
+                    return pose.facing * env * (isRangerClass ? -12.0 : 14.0) * pose.scale
+                }
             }()
-            let runHopY: CGFloat = pose.isMoving
-                ? -CGFloat(abs(sin(pose.movePhase))) * (pose.isMelee ? 10.5 : 5.0) * pose.scale
+            let swayX: CGFloat = (!pose.isMelee && !pose.isMoving && heroAlive)
+                ? CGFloat(sin(t * 1.9 + Double(pose.meleeSlotIndex) * 1.7 + Double(pose.homeY * 0.05))) * 3.5 * pose.scale
                 : 0
-            let runTilt: Double = pose.isMoving
-                ? Double(pose.facing) * (pose.isMelee ? 8.5 : 3.5)
-                : 0
-            let shadowScaleX: CGFloat = pose.isMoving ? 0.84 : 1.0
-            let hurtFlash = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return a >= 0 && a < 0.16 } ?? false
-            let chargeGlow = pose.chargeFlashAt.map { let a = now.timeIntervalSince($0); return a >= 0 && a < 0.45 } ?? false
-            let drawX = pose.x + lungeDx
+            let drawX = pose.x + lungeDx + swayX
             let drawY = pose.y
+            let screenFoot = camera.projectLogical(CGPoint(x: drawX, y: drawY))
             let badgeGlyph = roleGlyph(for: pose)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID],
@@ -1523,7 +1857,7 @@ private struct AutoChessStageObservedCanvas: View {
                         .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
                     }
                 }
-                .position(x: drawX, y: drawY - ((alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 62 : 46) * pose.scale)
+                .position(x: screenFoot.x, y: screenFoot.y - ((alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 62 : 46) * pose.scale * camScale)
                 .zIndex(Double(drawY))
             } else {
                 // Enlarged Grounded Minion Actor with Row Role, Live Tank HP Bar, Charge Motion & Owner Identity
@@ -1589,7 +1923,7 @@ private struct AutoChessStageObservedCanvas: View {
                     .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.8 : 1.1))
                     .opacity(minionAlive ? 1.0 : 0.45)
                 }
-                .position(x: drawX, y: drawY - h * 0.42)
+                .position(x: screenFoot.x, y: screenFoot.y - h * 0.42 * camScale)
                 .zIndex(Double(drawY))
             }
         }
@@ -1598,6 +1932,7 @@ private struct AutoChessStageObservedCanvas: View {
         ForEach(choreographer.mobs) { mob in
             let laneScale: CGFloat = battle.lanes.count >= 3 ? 0.74 : (battle.lanes.count == 2 ? 0.86 : 0.94)
             let h = 84 * laneScale
+            let mobFoot = camera.projectLogical(CGPoint(x: mob.x, y: mob.y))
             VStack(spacing: 2) {
                 if !mob.dead {
                     if mob.isIntruder {
@@ -1618,15 +1953,36 @@ private struct AutoChessStageObservedCanvas: View {
                 Color.clear
                     .frame(width: h * 0.72, height: h)
             }
-            .position(x: mob.x, y: mob.y - h * 0.38)
+            .position(x: mobFoot.x, y: mobFoot.y - h * 0.38 * camScale)
             .zIndex(Double(mob.y))
         }
 
         // 3. Boss Actors + Real 4-Preset 3D Perspective Pixel Shields (`back` behind Boss, `front` in front!)
         ForEach(battle.lanes) { lane in
             if lane.mobHP <= 0 || battle.kind == .teamShowdown {
-                let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
+                let baseBossPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
                 let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
+                let bTarget = choreographer.bossFocusPos[lane.laneIndex]
+                let bDirX: CGFloat = bTarget.map { ($0.x >= baseBossPos.x) ? 1 : -1 } ?? (isRightMirror ? 1 : -1)
+                let bLungeDx: CGFloat = {
+                    let age = choreographer.bossLungeAt[lane.laneIndex].map { now.timeIntervalSince($0) } ?? -1
+                    guard age >= 0 && age < 0.72 else { return 0 }
+                    let p = age / 0.72
+                    if p < 0.38 {
+                        return -bDirX * CGFloat(sin((p / 0.38) * .pi * 0.5)) * 14.0
+                    } else if p < 0.62 {
+                        let s = (p - 0.38) / 0.24
+                        return bDirX * CGFloat(-14.0 + s * 50.0)
+                    } else {
+                        let r = (p - 0.62) / 0.38
+                        return bDirX * CGFloat(36.0 * (1.0 - r * r))
+                    }
+                }()
+                let bHurtAge = choreographer.bossHurtAt[lane.laneIndex].map { now.timeIntervalSince($0) }
+                let bHurt: Float = bHurtAge.map { ($0 >= 0 && $0 < 0.32) ? Float(1.0 - $0 / 0.32) : 0 } ?? 0
+                let bHurtDx: CGFloat = bHurt > 0.01 ? -bDirX * CGFloat(sin(Double(bHurt) * Double.pi) * 16.0) : 0
+                let bPos = CGPoint(x: baseBossPos.x + bLungeDx + bHurtDx, y: baseBossPos.y)
+                let bossFoot = camera.projectLogical(bPos)
                 let bossH: CGFloat = {
                     if battle.kind == .finalBoss { return 360 }
                     if battle.kind == .teamShowdown { return 185 }
@@ -1634,9 +1990,6 @@ private struct AutoChessStageObservedCanvas: View {
                     if battle.lanes.count == 2 { return 225 }
                     return 275
                 }()
-                let shieldTheme = AutoChessBossShieldTheme.forSpecies(lane.bossSpecies)
-                let shieldPhase = choreographer.shieldPhases[lane.laneIndex] ?? (lane.shieldActive ? .idle(now) : .none)
-                let shieldScale = bossH / 160.0
 
                 // 3D Voxel Boss & spherical dual-ring shield render inside Metal; keep matching spacer for overhead vitals!
                 // Boss body & overhead bar (shield prompt cleanly stacked ABOVE HP bar — zero overlap!)
@@ -1665,7 +2018,7 @@ private struct AutoChessStageObservedCanvas: View {
                     Color.clear
                         .frame(width: bossH * 0.78, height: bossH)
                 }
-                .position(x: bPos.x, y: bPos.y - bossH * 0.48)
+                .position(x: bossFoot.x, y: bossFoot.y - bossH * 0.48 * camScale)
                 .zIndex(Double(bPos.y))
             }
         }
@@ -1897,28 +2250,30 @@ private struct AutoChessStageObservedCanvas: View {
     // MARK: - Particle & Spring Number Helpers
 
     @ViewBuilder
-    private func goldStarFlightView(star: AutoChessGoldStarParticle, now: Date) -> some View {
+    private func goldStarFlightView(star: AutoChessGoldStarParticle, camera: VoxelCombatCamera, now: Date) -> some View {
         let age = now.timeIntervalSince(star.startedAt)
         if age >= 0 && age <= star.duration {
             let k = CGFloat(age / max(0.01, star.duration))
             let x = star.from.x + (star.to.x - star.from.x) * k
             let y = star.from.y + (star.to.y - star.from.y) * k - sin(k * .pi) * 90
+            let pt = camera.projectLogical(CGPoint(x: x, y: y))
             Image(systemName: "star.fill")
                 .font(.system(size: 16, weight: .black))
                 .foregroundStyle(.yellow)
                 .shadow(color: .orange, radius: 4)
-                .position(x: x, y: y)
+                .position(pt)
         }
     }
 
     @ViewBuilder
-    private func floatingNumberView(num: AutoChessFloatNumber, now: Date) -> some View {
+    private func floatingNumberView(num: AutoChessFloatNumber, camera: VoxelCombatCamera, now: Date) -> some View {
         let age = now.timeIntervalSince(num.createdAt)
         if age >= 0 && age < MeadowBattleNumber.life {
             let sc = MeadowBattleNumber.scale(age: age, kind: num.kind, rank: num.rank)
             let rise = MeadowBattleNumber.rise(age: age, kind: num.kind) * 0.72
             let sway = MeadowBattleNumber.sway(age: age, seed: num.seed)
             let alpha = MeadowBattleNumber.alpha(age: age)
+            let pt = camera.projectLogical(CGPoint(x: num.x + CGFloat(sway), y: num.y - CGFloat(rise)))
             let color: Color = {
                 switch num.kind {
                 case .crit: return Color(red: 1.0, green: 0.88, blue: 0.25)
@@ -1936,7 +2291,7 @@ private struct AutoChessStageObservedCanvas: View {
                 .shadow(color: .black.opacity(0.85), radius: 2, x: 1, y: 1)
                 .scaleEffect(sc)
                 .opacity(alpha)
-                .position(x: num.x + CGFloat(sway), y: num.y - CGFloat(rise))
+                .position(pt)
         }
     }
 
@@ -1965,6 +2320,7 @@ private struct AutoChessStageObservedCanvas: View {
 private struct AutoChessGroundPrepOverlay: View {
     let prep: AutoChessGroundPrepState
     let catalog: GameCatalog
+    let camera: VoxelCombatCamera
     let now: Date
 
     var body: some View {
@@ -1999,7 +2355,7 @@ private struct AutoChessGroundPrepOverlay: View {
                     if age >= 0 && age < 1.3 {
                         let k = Float(min(1.0, age / 0.55))
                         let wp = AutoChessCombatProjection.screenToWorld(target, z: 0)
-                        let sPt = AutoChessCombatProjection.worldToScreen(SIMD3(wp.x, wp.y, (1.0 - k * k) * 9.5 + 3.2))
+                        let sPt = camera.worldToScreen(SIMD3(wp.x, wp.y, (1.0 - k * k) * 9.5 + 3.2))
                         Text("\(ownerName) +\(star)★")
                             .font(.system(size: 11, weight: .black, design: .rounded))
                             .foregroundStyle(.white)

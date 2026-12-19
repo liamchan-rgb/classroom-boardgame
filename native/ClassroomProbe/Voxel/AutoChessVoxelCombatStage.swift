@@ -21,6 +21,7 @@ struct VoxelCombatHeroActor: Equatable {
     var moveIntensity: Float = 0
     var actionProgress: Float = 0   // 0..1 attack/cast, <0 hurt, >1.5 KO
     var animPhase: Float = 0
+    var yawAngle: Float? = nil
 }
 
 struct VoxelCombatMonsterActor: Equatable {
@@ -41,6 +42,8 @@ struct VoxelCombatMonsterActor: Equatable {
     var moveIntensity: Float = 0
     var actionProgress: Float = 0   // 0..1 attack/cast, <0 hurt
     var animPhase: Float = 0
+    var yawAngle: Float? = nil
+    var dropOffsetZ: Float = 0
 }
 
 struct VoxelCombatCrateActor: Equatable {
@@ -134,7 +137,10 @@ struct VoxelCombatProjectileActor: Equatable {
 }
 
 struct VoxelCombatFXActor: Equatable {
-    enum Style: Equatable { case shockRing, pillar, burstSparks, barrierRing }
+    enum Style: Equatable {
+        case shockRing, pillar, burstSparks, barrierRing
+        case slashArc, castCircle, shieldRipple, breathCone, dustPuff
+    }
     let id: String
     let style: Style
     let screenPos: CGPoint
@@ -142,6 +148,8 @@ struct VoxelCombatFXActor: Equatable {
     let progress: Float
     let tint: SIMD3<Float>
     let scale: Float
+    var yaw: Float = 0
+    var secondaryPos: CGPoint? = nil
 }
 
 struct VoxelCombatSceneSnapshot: Equatable {
@@ -163,6 +171,7 @@ struct VoxelCombatSceneSnapshot: Equatable {
     var prepActors: [VoxelCombatPrepActor] = []
     var projectiles: [VoxelCombatProjectileActor] = []
     var effects: [VoxelCombatFXActor] = []
+    var camera: VoxelCombatCamera = .defaultCamera
 
     var arenaSignature: String {
         "\(environment.rawValue):v\(variantSeed % 3):\(stage % 4):\(kind.rawValue):L\(laneCount):T\(teamIndices.map(String.init).joined(separator: ","))"
@@ -232,7 +241,78 @@ private struct VoxelCombatCreature {
     let emissive: Float
 }
 
-// MARK: - Heroic Telephoto 3D Battle Camera (0.00px Ground Alignment with SwiftUI HUD)
+// MARK: - Dynamic Cinematic 3D Combat Camera (Synced 0.00px with SwiftUI HUD)
+
+struct VoxelCombatCamera: Equatable {
+    var target: SIMD3<Float>
+    var distance: Float
+    var pitch: Float
+    var yaw: Float
+    var roll: Float
+    var fovY: Float = 25.0 * .pi / 180.0
+
+    static let defaultCamera = VoxelCombatCamera(
+        target: AutoChessCombatProjection.target,
+        distance: AutoChessCombatProjection.distance,
+        pitch: AutoChessCombatProjection.pitch,
+        yaw: 0,
+        roll: 0,
+        fovY: AutoChessCombatProjection.fovY
+    )
+
+    var eye: SIMD3<Float> {
+        let horiz = distance * cos(pitch)
+        return SIMD3(
+            target.x + sin(yaw) * horiz,
+            target.y - cos(yaw) * horiz,
+            target.z + distance * sin(pitch)
+        )
+    }
+
+    var viewMatrix: simd_float4x4 {
+        let forward = simd_normalize(target - eye)
+        let worldUp = SIMD3<Float>(0, 0, 1)
+        let right = simd_normalize(simd_cross(forward, worldUp))
+        let orthoUp = simd_cross(right, forward)
+        let tiltedUp = simd_normalize(orthoUp * cos(roll) + right * sin(roll))
+        return ShadowLabMath.lookAt(eye: eye, target: target, up: tiltedUp)
+    }
+
+    var projMatrix: simd_float4x4 {
+        let aspect: Float = 1280.0 / 720.0
+        let near: Float = 4.0
+        let far: Float = 260.0
+        let f = 1.0 / tan(fovY * 0.5)
+        return simd_float4x4(columns: (
+            SIMD4(f / max(aspect, 0.01), 0, 0, 0),
+            SIMD4(0, f, 0, 0),
+            SIMD4(0, 0, far / (near - far), -1),
+            SIMD4(0, 0, (near * far) / (near - far), 0)
+        ))
+    }
+
+    var viewProj: simd_float4x4 {
+        projMatrix * viewMatrix
+    }
+
+    func worldToScreen(_ world: SIMD3<Float>) -> CGPoint {
+        let clip = viewProj * SIMD4<Float>(world.x, world.y, world.z, 1.0)
+        guard clip.w > 1e-4 else { return CGPoint(x: -9999, y: -9999) }
+        let invW = 1.0 / clip.w
+        return CGPoint(x: CGFloat((clip.x * invW + 1.0) * 640.0), y: CGFloat((1.0 - clip.y * invW) * 360.0))
+    }
+
+    func projectLogical(_ logicalPt: CGPoint, worldZ: Float = 0.0) -> CGPoint {
+        let wp = AutoChessCombatProjection.screenToWorld(logicalPt, z: 0)
+        return worldToScreen(SIMD3(wp.x, wp.y, worldZ))
+    }
+
+    func screenScaleFactor(at logicalPt: CGPoint = CGPoint(x: 640, y: 460)) -> CGFloat {
+        CGFloat(min(1.18, max(0.90, AutoChessCombatProjection.distance / max(30.0, distance))))
+    }
+}
+
+// MARK: - Heroic Telephoto 3D Battle Camera (Canonical Ground Plane Baseline)
 
 enum AutoChessCombatProjection {
     static let fovY: Float = 25.0 * .pi / 180.0
@@ -319,9 +399,16 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         heroes: [], monsters: [], crate: nil, showdownChestPos: nil
     )
 
+    private struct SmoothedCombatActor {
+        var pos: SIMD2<Float>
+        var yaw: Float
+        var velSpeed: Float
+    }
+
     private var paused = false
     private var elapsed: Float = 0
     private var lastFrameTime = CACurrentMediaTime()
+    private var smoothedActors: [String: SmoothedCombatActor] = [:]
     private let inFlight = DispatchSemaphore(value: 2)
     private let stateLock = NSLock()
 
@@ -448,6 +535,9 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         meshLibrary["fxShockRing"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXShockRing())
         meshLibrary["fxPillar"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXPillar())
         meshLibrary["fxBarrierRing"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXBarrierRing())
+        meshLibrary["fxSlashArc"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXSlashArc())
+        meshLibrary["fxShieldWall"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXShieldWall())
+        meshLibrary["fxVineErupt"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXVineErupt())
         meshLibrary["islandBase"] = makeGPU(VoxelSculptedLibrary.buildFloatingIslandBase())
         meshLibrary["skyWaterfall"] = makeGPU(VoxelSculptedLibrary.buildSkyWaterfallRibbon())
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
@@ -1021,7 +1111,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        if !paused { elapsed += Float(min(0.1, max(0.0, now - lastFrameTime))) }
+        let frameDt = Float(min(0.1, max(0.0, now - lastFrameTime)))
+        if !paused { elapsed += frameDt }
         lastFrameTime = now
 
         guard inFlight.wait(timeout: .now()) == .success else { return }
@@ -1034,7 +1125,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         guard w > 0, h > 0 else { inFlight.signal(); return }
 
         do {
-            try encodeFrame(command: command, finalPass: passDescriptor, width: w, height: h, time: elapsed)
+            try encodeFrame(command: command, finalPass: passDescriptor, width: w, height: h, time: elapsed, dt: frameDt)
             let sem = inFlight
             command.addCompletedHandler { _ in sem.signal() }
             command.present(drawable)
@@ -1052,7 +1143,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         return tex
     }
 
-    private func encodeFrame(command: MTLCommandBuffer, finalPass: MTLRenderPassDescriptor, width: Int, height: Int, time: Float) throws {
+    private func encodeFrame(command: MTLCommandBuffer, finalPass: MTLRenderPassDescriptor, width: Int, height: Int, time: Float, dt: Float = 1.0 / 60.0, useSmoothing: Bool = true) throws {
         stateLock.lock()
         let snap = snapshot
         let tBuf = terrainBuffer
@@ -1066,6 +1157,35 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         stateLock.unlock()
 
         tUniforms.biomeParams.z = time
+        let cam = snap.camera
+        let safeDt = max(0.004, min(0.05, dt))
+
+        func smoothActor(id: String, targetPos: SIMD2<Float>, targetYaw: Float) -> (SIMD2<Float>, Float, Float) {
+            guard useSmoothing else { return (targetPos, targetYaw, 0) }
+            if var prev = smoothedActors[id] {
+                let dPos = targetPos - prev.pos
+                let dist = simd_length(dPos)
+                if dist > 14.0 {
+                    prev.pos = targetPos
+                    prev.yaw = targetYaw
+                    prev.velSpeed = 0
+                } else {
+                    let posAlpha = 1.0 - exp(-safeDt * 24.0)
+                    let nextPos = prev.pos + dPos * posAlpha
+                    let stepDist = simd_length(nextPos - prev.pos)
+                    prev.velSpeed = stepDist / safeDt
+                    prev.pos = nextPos
+                    let yawDelta = atan2(sin(targetYaw - prev.yaw), cos(targetYaw - prev.yaw))
+                    let yawAlpha = 1.0 - exp(-safeDt * 10.5)
+                    prev.yaw += yawDelta * yawAlpha
+                }
+                smoothedActors[id] = prev
+                return (prev.pos, prev.yaw, prev.velSpeed)
+            }
+            smoothedActors[id] = SmoothedCombatActor(pos: targetPos, yaw: targetYaw, velSpeed: 0)
+            return (targetPos, targetYaw, 0)
+        }
+        var seenActorIDs = Set<String>()
 
         // Stage mood lighting tailored per real world environment!
         let env = snap.environment
@@ -1094,13 +1214,13 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         }
 
         let sunDir = simd_normalize(SIMD3<Float>(-0.52, -0.45, 1.15))
-        let lightView = ShadowLabMath.lookAt(eye: sunDir * 72.0, target: AutoChessCombatProjection.target, up: SIMD3(0, 0, 1))
+        let lightView = ShadowLabMath.lookAt(eye: cam.target + sunDir * 72.0, target: cam.target, up: SIMD3(0, 0, 1))
         let lightProj = ShadowLabMath.orthographic(halfWidth: 46.0, halfHeight: 36.0, near: 1.0, far: 165.0)
         var frameU = VoxelCombatFrameUniforms(
-            viewProj: AutoChessCombatProjection.viewProj,
+            viewProj: cam.viewProj,
             lightViewProj: lightProj * lightView,
             sunDirTime: SIMD4(sunDir, time),
-            cameraPos: SIMD4(AutoChessCombatProjection.eye, 0.0040),
+            cameraPos: SIMD4(cam.eye, 0.0040),
             skyTop: SIMD4(skyTop, 68.0),
             skyHorizon: SIMD4(skyHorizon, 1.0),
             options: SIMD4(1.0, 1.0 / Float(shadowSize), 0.92, 0.72)
@@ -1166,11 +1286,14 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         // Live 3D sculpted Heroes (Mode 2: breathe, stride, cape flutter, class-distinct attack, hurt recoil, victory cheer, KO fall!)
         for h in snap.heroes {
             let gpu = heroGPU(h.style)
-            let wp = AutoChessCombatProjection.screenToWorld(h.screenPos, z: 0)
-            let yaw: Float = h.facing >= 0 ? 0.92 : -0.92
+            let rawWP = AutoChessCombatProjection.screenToWorld(h.screenPos, z: 0)
+            let rawYaw: Float = h.yawAngle ?? (h.facing >= 0 ? 1.05 : -1.05)
+            let (wp, yaw, velSpeed) = smoothActor(id: "h:\(h.id)", targetPos: rawWP, targetYaw: rawYaw)
+            seenActorIDs.insert("h:\(h.id)")
+            let dynMove = max(h.moveIntensity, min(1.0, velSpeed / 4.5))
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
             let atkSpeed: Float = h.style.archetype == .ranger ? 12.5 : (h.style.archetype == .mage ? 8.5 : 10.5)
-            let heroAnim = SIMD4<Float>(2, atkSpeed, h.actionProgress, h.moveIntensity)
+            let heroAnim = SIMD4<Float>(2, atkSpeed, h.actionProgress, h.alive ? dynMove : 0)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
                 model: m, normalMatrix: m, tint: h.tint,
                 params: SIMD4(0.16, 1.0, h.flashWhite, h.animPhase),
@@ -1178,20 +1301,25 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             ), h.alive))
         }
 
-        // Live 3D sculpted Monsters, Minions & Bosses (full per-species GPU animation + dual-ring shields!)
+        // Live 3D sculpted Monsters, Minions & Bosses (full per-species GPU animation + smooth yaw tracking + dual-ring shields!)
         for mon in snap.monsters where !mon.dead {
             let gpu = monsterGPU(mon.species, isBoss: mon.isBoss)
-            let wp = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
+            let rawWP = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
             let spLow = mon.species.lowercased()
             let frontIsPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
-            let yaw: Float
+            let defaultYaw: Float
             if mon.isBoss {
-                yaw = mon.facing >= 0 ? 0.62 : -0.62
+                defaultYaw = mon.facing >= 0 ? 1.15 : -1.15
             } else if frontIsPosY {
-                yaw = mon.facing >= 0 ? -2.20 : 2.20
+                defaultYaw = mon.facing >= 0 ? -2.20 : 2.20
             } else {
-                yaw = mon.facing >= 0 ? 0.95 : -0.95
+                defaultYaw = mon.facing >= 0 ? 1.05 : -1.05
             }
+            let rawYaw = mon.yawAngle ?? defaultYaw
+            let keyID = "m:\(mon.id)"
+            let (wp, yaw, velSpeed) = smoothActor(id: keyID, targetPos: rawWP, targetYaw: rawYaw)
+            seenActorIDs.insert(keyID)
+            let dynMove = max(mon.moveIntensity, min(1.0, velSpeed / 4.5))
             let animP: SIMD4<Float>
             if mon.isBoss {
                 let isDragon = spLow.contains("dragon") || spLow.contains("drake") || spLow.contains("flame") || spLow.contains("fire") || spLow.contains("ember")
@@ -1199,14 +1327,15 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             } else if spLow.contains("owl") || spLow.contains("wasp") || spLow.contains("bat") || spLow.contains("bird") || spLow.contains("fly") {
                 animP = SIMD4(1, spLow.contains("wasp") ? 16.0 : 9.5, mon.actionProgress, 2.90)
             } else if frontIsPosY {
-                animP = SIMD4(4, 10.5, mon.actionProgress, max(0.35, mon.moveIntensity))
+                animP = SIMD4(4, 10.5, mon.actionProgress, max(0.35, dynMove))
             } else if spLow.contains("goblin") || spLow.contains("archer") || spLow.contains("bandit") || spLow.contains("imp")
                    || spLow.contains("guardian") || spLow.contains("golem") || spLow.contains("stone") || spLow.contains("rock") || spLow.contains("knight") {
-                animP = SIMD4(11, 9.0, mon.actionProgress, max(0.25, mon.moveIntensity))
+                animP = SIMD4(11, 9.0, mon.actionProgress, max(0.25, dynMove))
             } else {
                 animP = SIMD4(7, 5.2, mon.actionProgress, 1.0) // Slime / Shroom squash-stretch bounce!
             }
-            let m = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw) * Self.scale(mon.scale)
+            let totalZ = mon.hopOffset + mon.dropOffsetZ
+            let m = Self.translation(SIMD3(wp.x, wp.y, totalZ)) * Self.rotationZ(yaw) * Self.scale(mon.scale)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
                 model: m, normalMatrix: m, tint: mon.tint,
                 params: SIMD4(mon.isBoss ? 0.22 : 0.14, 1.0, mon.flashWhite, mon.animPhase),
@@ -1214,19 +1343,24 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             ), true))
 
             if mon.isBoss && mon.shieldActive {
-                let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + mon.scale * 11.2)
-                let sScale = mon.shieldScale
+                let shieldCenter = SIMD3<Float>(wp.x, wp.y, totalZ + mon.scale * 11.2)
+                let pulse = 1.0 + mon.shieldFlash * 0.09
+                let sScale = mon.shieldScale * pulse
+                let ringSpinBoost = mon.shieldFlash * 1.4
                 if let shell = meshLibrary["shieldShell"] {
                     let sm = Self.translation(shieldCenter) * Self.scale(sScale)
-                    transDraws.append((shell, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: mon.shieldTint, params: SIMD4(0.32, 0, mon.shieldFlash, 0))))
+                    transDraws.append((shell, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: mon.shieldTint, params: SIMD4(0.32 + mon.shieldFlash * 0.45, 0, mon.shieldFlash, 0))))
                 }
                 if let ring = meshLibrary["shieldRing"] {
-                    let r1 = Self.translation(shieldCenter) * Self.rotationX(0.46) * Self.rotationZ(time * 0.85) * Self.scale(sScale * 0.94)
-                    let r2 = Self.translation(shieldCenter) * Self.rotationY(0.58) * Self.rotationZ(-time * 0.65 + 1.2) * Self.scale(sScale * 1.00)
-                    opaqueDraws.append((ring, VoxelCombatDrawUniforms(model: r1, normalMatrix: r1, tint: mon.shieldTint, params: SIMD4(0.80, 0, mon.shieldFlash, 0)), false))
-                    opaqueDraws.append((ring, VoxelCombatDrawUniforms(model: r2, normalMatrix: r2, tint: SIMD4(1.0, 0.95, 0.72, 1.0), params: SIMD4(0.70, 0, mon.shieldFlash, 0)), false))
+                    let r1 = Self.translation(shieldCenter) * Self.rotationX(0.46) * Self.rotationZ(time * 0.85 + ringSpinBoost) * Self.scale(sScale * 0.94)
+                    let r2 = Self.translation(shieldCenter) * Self.rotationY(0.58) * Self.rotationZ(-(time * 0.65 + ringSpinBoost) + 1.2) * Self.scale(sScale * 1.00)
+                    opaqueDraws.append((ring, VoxelCombatDrawUniforms(model: r1, normalMatrix: r1, tint: mon.shieldTint, params: SIMD4(0.80 + mon.shieldFlash * 0.5, 0, mon.shieldFlash, 0)), false))
+                    opaqueDraws.append((ring, VoxelCombatDrawUniforms(model: r2, normalMatrix: r2, tint: SIMD4(1.0, 0.95, 0.72, 1.0), params: SIMD4(0.70 + mon.shieldFlash * 0.4, 0, mon.shieldFlash, 0)), false))
                 }
             }
+        }
+        if useSmoothing && smoothedActors.count > seenActorIDs.count + 8 {
+            smoothedActors = smoothedActors.filter { seenActorIDs.contains($0.key) }
         }
 
         // Border mystery crate / Open crate burst / Showdown chest
@@ -1349,7 +1483,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // 3D Parabolic Projectiles (replaces HD2DPixelFXProjectile!)
+        // 3D Parabolic Projectiles with rich 5-spark comet wake + glow halo!
+        let orbGPU = meshLibrary["fxOrb"]
         for pj in snap.projectiles {
             let wpFrom = AutoChessCombatProjection.screenToWorld(pj.from, z: 0)
             let wpTo = AutoChessCombatProjection.screenToWorld(pj.to, z: 0)
@@ -1358,22 +1493,30 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             let dx = wpTo.x - wpFrom.x
             let dy = wpTo.y - wpFrom.y
             let yaw = atan2(dy, dx) - Float.pi * 0.5
-            let pitch = cos(pj.progress * Float.pi) * 0.35
+            let pitch = cos(pj.progress * Float.pi) * 0.42
             let key = pj.isOrb ? "fxOrb" : "fxBolt"
             if let gpu = meshLibrary[key] {
-                let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(yaw) * Self.rotationX(pitch) * Self.scale(pj.scale)
-                opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(pj.tint, 1), params: SIMD4(1.35, 0, 0, 0)), false))
+                let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(yaw) * Self.rotationX(pitch) * Self.scale(pj.scale * 1.15)
+                opaqueDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(pj.tint, 1), params: SIMD4(1.55, 0, 0, 0)), false))
+            }
+            if let orbGPU {
+                let halo = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.scale(pj.scale * 1.25)
+                transDraws.append((orbGPU, VoxelCombatDrawUniforms(model: halo, normalMatrix: halo, tint: SIMD4(pj.tint, 0.36), params: SIMD4(1.35, 0, 0, 0))))
             }
             if let sparkGPU {
-                let st = max(0, pj.progress - 0.08)
-                let tXY = wpFrom + (wpTo - wpFrom) * st
-                let tZ = 1.6 + sin(st * Float.pi) * pj.arcWorldZ
-                let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.scale(pj.scale * 0.55)
-                opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(pj.tint, 0.85), params: SIMD4(1.1, 0, 0, 0)), false))
+                for step in 1...5 {
+                    let st = max(0, pj.progress - Float(step) * 0.055)
+                    let tXY = wpFrom + (wpTo - wpFrom) * st
+                    let tZ = 1.6 + sin(st * Float.pi) * pj.arcWorldZ
+                    let fadeS = max(0.18, 1.0 - Float(step) * 0.16)
+                    let sc = pj.scale * (0.68 - Float(step) * 0.09)
+                    let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.rotationZ(yaw + Float(step) * 0.7) * Self.scale(max(0.08, sc))
+                    opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(pj.tint, fadeS), params: SIMD4(1.35 * fadeS, 0, 0, 0)), false))
+                }
             }
         }
 
-        // 3D Voxel Combat Effects (shockwave rings, arcane pillars, spark bursts & sleek waist-level hero barrier rings!)
+        // 3D Voxel Combat Effects (dual shock rings, slash arcs, cast circles, shield ripples, breath cones, dust puffs & sparks!)
         for fx in snap.effects {
             let wp = AutoChessCombatProjection.screenToWorld(fx.screenPos, z: 0)
             let k = max(0, min(1, fx.progress))
@@ -1381,31 +1524,121 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             switch fx.style {
             case .shockRing:
                 if let gpu = meshLibrary["fxShockRing"] {
-                    let sc = fx.scale * (0.28 + k * 0.85)
-                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.14 + k * 0.3)) * Self.scale3(sc, sc * 0.85, 0.25)
-                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.2, 0, 0, 0))))
+                    let scOuter = fx.scale * (0.34 + k * 1.10)
+                    let m1 = Self.translation(SIMD3(wp.x, wp.y, 0.14 + k * 0.25)) * Self.scale3(scOuter, scOuter * 0.85, 0.28)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m1, normalMatrix: m1, tint: SIMD4(fx.tint, fade * 0.94), params: SIMD4(1.38, 0, 0, 0))))
+                    let scInner = fx.scale * (0.20 + k * 0.66)
+                    let m2 = Self.translation(SIMD3(wp.x, wp.y, 0.22 + k * 0.35)) * Self.scale3(scInner, scInner * 0.85, 0.24)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m2, normalMatrix: m2, tint: SIMD4(1.0, 0.96, 0.84, fade * 0.80), params: SIMD4(1.5, 0, 0, 0))))
                 }
             case .pillar:
                 if let gpu = meshLibrary["fxPillar"] {
-                    let sc = fx.scale * (0.38 - k * 0.12)
-                    let h = fx.scale * (0.42 + sin(k * Float.pi) * 0.28)
+                    let sc = fx.scale * (0.42 - k * 0.12)
+                    let h = fx.scale * (0.48 + sin(k * Float.pi) * 0.34)
                     let m = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 2.5) * Self.scale3(sc, sc, h)
-                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.78), params: SIMD4(1.25, 0, 0, 0))))
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.84), params: SIMD4(1.4, 0, 0, 0))))
                 }
             case .burstSparks:
                 if let sparkGPU {
-                    for si in 0..<8 {
-                        let ang = Float(si) * (Float.pi * 2.0 / 8.0) + fx.scale
-                        let dist = 0.5 + k * 3.8 * fx.scale
-                        let zOff = fx.worldZ + sin(k * Float.pi) * 2.1 + Float(si % 2) * 0.6
-                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.rotationZ(ang + k * 4.0) * Self.scale(max(0.08, 0.34 * fade * fx.scale))
-                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.3, 0, 0, 0)), false))
+                    for si in 0..<10 {
+                        let ang = Float(si) * (Float.pi * 2.0 / 10.0) + fx.scale
+                        let dist = 1.0 + k * 4.6 * fx.scale
+                        let zOff = fx.worldZ + 0.9 + sin(k * Float.pi) * 2.4 + Float(si % 2) * 0.55
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.rotationZ(ang + k * 5.0) * Self.scale(max(0.08, 0.24 * fade * fx.scale))
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.45, 0, 0, 0)), false))
                     }
                 }
             case .barrierRing:
                 if let gpu = meshLibrary["fxBarrierRing"] {
                     let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ)) * Self.rotationZ(time * 1.45 + fx.scale) * Self.scale(fx.scale * 0.26)
-                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, 0.80), params: SIMD4(1.15, 0, 0, 0))))
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, 0.82), params: SIMD4(1.2, 0, 0, 0))))
+                }
+            case .slashArc:
+                if let gpu = meshLibrary["fxSlashArc"] {
+                    let sweep = fx.yaw + (k - 0.35) * 1.35
+                    let sc = fx.scale * (0.48 + k * 0.50)
+                    let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ + 1.4))
+                        * Self.rotationZ(sweep)
+                        * Self.rotationX(0.32)
+                        * Self.rotationY(-0.22)
+                        * Self.scale(sc)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.96), params: SIMD4(1.55, 0, 0, 0))))
+                }
+                if let sparkGPU {
+                    for si in 0..<5 {
+                        let ang = fx.yaw + Float(si - 2) * 0.32 + (k - 0.3) * 0.8
+                        let r = 1.6 + k * 3.8 * fx.scale
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * r, wp.y + sin(ang) * r * 0.72, fx.worldZ + 1.5 + Float(si % 2) * 0.55))
+                            * Self.rotationZ(ang) * Self.scale(max(0.08, 0.24 * fade * fx.scale))
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.55, 0, 0, 0)), false))
+                    }
+                }
+            case .castCircle:
+                if let gpu = meshLibrary["fxShockRing"] {
+                    let sc = fx.scale * (0.38 + sin(k * Float.pi) * 0.14)
+                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.12)) * Self.rotationZ(time * 3.8) * Self.scale3(sc, sc * 0.92, 0.22)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.45, 0, 0, 0))))
+                }
+                if let sparkGPU {
+                    for si in 0..<4 {
+                        let ang = time * 5.0 + Float(si) * (Float.pi * 0.5)
+                        let r = 1.8 * fx.scale
+                        let zOff = 0.5 + k * 4.0 + Float(si % 2) * 0.5
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * r, wp.y + sin(ang) * r * 0.8, zOff)) * Self.rotationZ(ang) * Self.scale(max(0.08, 0.20 * fade * fx.scale))
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.55, 0, 0, 0)), false))
+                    }
+                }
+            case .shieldRipple:
+                if let gpu = meshLibrary["fxShockRing"] {
+                    let sc = fx.scale * (0.28 + k * 0.55)
+                    let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ + 1.8))
+                        * Self.rotationZ(fx.yaw)
+                        * Self.rotationX(1.18)
+                        * Self.scale3(sc, sc, 0.25)
+                    transDraws.append((gpu, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.96), params: SIMD4(1.6, 0, 0, 0))))
+                }
+                if let sparkGPU {
+                    for si in 0..<6 {
+                        let spread = Float(si - 2) * 0.34
+                        let ang = fx.yaw + spread
+                        let dist = 0.6 + k * 4.0 * fx.scale
+                        let zOff = fx.worldZ + 1.8 + sin(k * Float.pi + Float(si)) * 1.4
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.72, zOff))
+                            * Self.rotationZ(ang) * Self.scale(max(0.08, 0.22 * fade * fx.scale))
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(0.68, 0.96, 1.0, 1), params: SIMD4(1.6, 0, 0, 0)), false))
+                    }
+                }
+            case .breathCone:
+                let wpTo = fx.secondaryPos.map { AutoChessCombatProjection.screenToWorld($0, z: 0) }
+                    ?? SIMD2(wp.x + cos(fx.yaw) * 16.0, wp.y + sin(fx.yaw) * 10.0)
+                let dirVec = wpTo - wp
+                let dirLen = max(0.001, simd_length(dirVec))
+                let fwd = dirVec / dirLen
+                let side = SIMD2(-fwd.y, fwd.x)
+                for si in 0..<12 {
+                    let frac = Float(si) / 11.0
+                    let travel = min(1.0, k * 1.15 - frac * 0.28)
+                    guard travel > 0 else { continue }
+                    let fan = (Float((si % 3) - 1) * 1.6 + sin(Float(si) * 2.1 + time * 6.0) * 0.6) * travel
+                    let pos = wp + fwd * (travel * min(18.0, dirLen * 0.95)) + side * fan
+                    let zOff = fx.worldZ + 1.8 + travel * 0.8 + sin(frac * 3.14) * 1.0
+                    let sc = (0.20 + travel * 0.28) * fx.scale * (1.0 - travel * 0.30)
+                    let m = Self.translation(SIMD3(pos.x, pos.y, zOff)) * Self.rotationZ(time * 3.0 + Float(si)) * Self.scale(max(0.09, sc))
+                    if si % 2 == 0, let orbGPU {
+                        transDraws.append((orbGPU, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, (1.0 - travel * 0.60) * 0.88), params: SIMD4(1.5, 0, 0, 0))))
+                    } else if let sparkGPU {
+                        opaqueDraws.append((sparkGPU, VoxelCombatDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, 1), params: SIMD4(1.45, 0, 0, 0)), false))
+                    }
+                }
+            case .dustPuff:
+                if let orbGPU {
+                    for si in 0..<4 {
+                        let ang = Float(si) * 1.55 + fx.yaw
+                        let dist = 0.3 + k * 1.6 * fx.scale
+                        let zOff = 0.35 + k * 1.3 + Float(si % 2) * 0.25
+                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.scale(max(0.07, (0.18 + k * 0.12) * fade * fx.scale))
+                        transDraws.append((orbGPU, VoxelCombatDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(0.86, 0.80, 0.68, fade * 0.55), params: SIMD4(0.25, 0, 0, 0))))
+                    }
                 }
             }
         }
@@ -1529,7 +1762,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        try encodeFrame(command: command, finalPass: pass, width: width, height: height, time: time)
+        try encodeFrame(command: command, finalPass: pass, width: width, height: height, time: time, useSmoothing: false)
         command.commit()
         command.waitUntilCompleted()
         if let err = command.error { throw err }
@@ -1569,7 +1802,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         let mtk = MTKView(frame: view.bounds, device: device)
         mtk.colorPixelFormat = .bgra8Unorm
         mtk.depthStencilPixelFormat = .invalid
-        mtk.preferredFramesPerSecond = 30
+        mtk.preferredFramesPerSecond = 60
         mtk.framebufferOnly = false
         mtk.delegate = r
         mtk.isPaused = isStagePaused

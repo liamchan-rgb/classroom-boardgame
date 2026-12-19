@@ -1792,6 +1792,7 @@ enum AutoChessVisualAudit {
 
         func renderStageImage(staticBackdrop: UIImage? = nil) -> UIImage? {
             var combatBackdrop: UIImage? = nil
+            var combatCam: VoxelCombatCamera? = nil
             if staticBackdrop == nil, let eng = coord.engine, let battle = eng.state.activeBattle {
                 let snap = AutoChessStageView.buildVoxelCombatSnapshot(
                     engine: eng,
@@ -1799,6 +1800,7 @@ enum AutoChessVisualAudit {
                     choreographer: coord.choreographer,
                     now: Date()
                 )
+                combatCam = snap.camera
                 combatBackdrop = AutoChessCombatStageController.renderOffscreenSnapshot(snapshot: snap, time: 1.6)
             }
             let root = AutoChessStageView(
@@ -1806,7 +1808,8 @@ enum AutoChessVisualAudit {
                 teacherPreview: false,
                 externalConnected: false,
                 staticWorldBackdropOverride: staticBackdrop,
-                staticCombatBackdropOverride: combatBackdrop
+                staticCombatBackdropOverride: combatBackdrop,
+                staticCombatCameraOverride: combatCam
             )
             .frame(width: 1280, height: 720)
             let renderer = ImageRenderer(content: root)
@@ -1965,19 +1968,44 @@ enum AutoChessVisualAudit {
             let updated = AutoChessEngine(state: st)
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
-            coord.choreographer.shieldPhases[0] = .idle(Date().addingTimeInterval(-0.5))
-            // Pose heroes mid-slash and Boss mid-cast so v6 audit visibly confirms live 3D animation!
-            for i in coord.choreographer.units.indices where i % 2 == 0 {
-                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.12)
-                coord.choreographer.units[i].isMoving = (i == 0)
-            }
-            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.22)
-            // Showcase pure-Metal 3D projectile & shockwave ring in solo combat!
-            coord.choreographer.projectiles = [
-                AutoChessProjectileFX(id: UUID(), clipID: "fire_orb", playedAt: Date().addingTimeInterval(-0.14), from: CGPoint(x: 340, y: 455), to: CGPoint(x: 920, y: 495), pixelScale: 1.2, delay: 0, flight: 0.34, arc: 55)
-            ]
         }
         warmSync()
+        do {
+            let now = Date()
+            coord.choreographer.shieldPhases[0] = .idle(now.addingTimeInterval(-0.5))
+            // Pose heroes mid-cleave/cast and Boss dynamically tracking heroes with 3D VFX!
+            let bPos = coord.choreographer.bossPositions[0] ?? CGPoint(x: 960, y: 565)
+            for i in coord.choreographer.units.indices {
+                var u = coord.choreographer.units[i]
+                u.action = .attack
+                u.actionAt = now.addingTimeInterval(-0.20)
+                u.lungeAt = now.addingTimeInterval(u.isMelee ? -0.19 : -0.22)
+                u.isMoving = false
+                coord.choreographer.unitTargetPos[u.id] = CGPoint(x: bPos.x, y: bPos.y - 60)
+                coord.choreographer.units[i] = u
+            }
+            if let frontHero = coord.choreographer.units.first(where: { $0.isHero && $0.isMelee }) {
+                coord.choreographer.bossFocusPos[0] = CGPoint(x: frontHero.x, y: frontHero.y)
+            }
+            coord.choreographer.bossCastAt[0] = now.addingTimeInterval(-0.42)
+            coord.choreographer.bossLungeAt[0] = now.addingTimeInterval(-0.36)
+            coord.choreographer.lastCameraPunchAt = now.addingTimeInterval(-0.08)
+            coord.choreographer.lastCameraPunchStrength = 0.65
+            var auditFX: [AutoChessStageFX] = []
+            if let melee = coord.choreographer.units.first(where: { $0.isHero && $0.isMelee }) {
+                auditFX.append(AutoChessStageFX(clipID: "melee_slash_arc", playedAt: now.addingTimeInterval(-0.10), anchor: CGPoint(x: melee.x + 76, y: melee.y - 42), pixelScale: 1.75, direction: 1, target: CGPoint(x: bPos.x, y: bPos.y - 58)))
+            }
+            if let mage = coord.choreographer.units.first(where: { $0.isHero && !$0.isMelee && ($0.classID == "archmage" || $0.classID == "elementalist") }) {
+                auditFX.append(AutoChessStageFX(clipID: "mage_cast_circle", playedAt: now.addingTimeInterval(-0.18), anchor: CGPoint(x: mage.x, y: mage.y), pixelScale: 1.35, direction: 1, ownerUnitID: mage.id))
+            }
+            auditFX.append(AutoChessStageFX(clipID: "boss_shield_hit", playedAt: now.addingTimeInterval(-0.10), anchor: CGPoint(x: bPos.x - 74, y: bPos.y - 62), pixelScale: 1.7, direction: 1, target: bPos))
+            auditFX.append(AutoChessStageFX(clipID: "boss_slam_wave", playedAt: now.addingTimeInterval(-0.16), anchor: bPos, pixelScale: 2.0, direction: -1))
+            coord.choreographer.fxList = auditFX
+            coord.choreographer.projectiles = [
+                AutoChessProjectileFX(id: UUID(), clipID: "fire_orb", playedAt: now.addingTimeInterval(-0.18), from: CGPoint(x: 340, y: 455), to: CGPoint(x: 920, y: 495), pixelScale: 1.75, delay: 0, flight: 0.36, arc: 48),
+                AutoChessProjectileFX(id: UUID(), clipID: "projectiles_arrow_42", playedAt: now.addingTimeInterval(-0.12), from: CGPoint(x: 320, y: 410), to: CGPoint(x: 900, y: 485), pixelScale: 1.65, delay: 0, flight: 0.32, arc: 22)
+            ]
+        }
         savePNG(renderStageImage(), name: "04_combat_meadow_solo_boss_shield.png")
 
         // 5. Sky Island Combat Stage (Solo, Boss + Real 3D Astral Shield on Marble Terrace)
@@ -1999,9 +2027,28 @@ enum AutoChessVisualAudit {
             let updated = AutoChessEngine(state: st)
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
-            coord.choreographer.shieldPhases[0] = .idle(Date().addingTimeInterval(-0.5))
         }
         warmSync()
+        do {
+            let now = Date()
+            coord.choreographer.shieldPhases[0] = .idle(now.addingTimeInterval(-0.5))
+            let bPos = coord.choreographer.bossPositions[0] ?? CGPoint(x: 960, y: 565)
+            if let frontHero = coord.choreographer.units.first(where: { $0.isHero }) {
+                coord.choreographer.bossFocusPos[0] = CGPoint(x: frontHero.x, y: frontHero.y)
+            }
+            for i in coord.choreographer.units.indices {
+                coord.choreographer.units[i].action = .attack
+                coord.choreographer.units[i].lungeAt = now.addingTimeInterval(-0.20)
+                coord.choreographer.unitTargetPos[coord.choreographer.units[i].id] = CGPoint(x: bPos.x, y: bPos.y - 60)
+            }
+            coord.choreographer.fxList = [
+                AutoChessStageFX(clipID: "boss_shield_hit", playedAt: now.addingTimeInterval(-0.12), anchor: CGPoint(x: bPos.x - 74, y: bPos.y - 64), pixelScale: 1.65, direction: 1, target: bPos),
+                AutoChessStageFX(clipID: "melee_slash_arc", playedAt: now.addingTimeInterval(-0.11), anchor: CGPoint(x: bPos.x - 108, y: bPos.y - 48), pixelScale: 1.65, direction: 1, target: CGPoint(x: bPos.x, y: bPos.y - 56))
+            ]
+            coord.choreographer.projectiles = [
+                AutoChessProjectileFX(id: UUID(), clipID: "wind_thunder_bolt", playedAt: now.addingTimeInterval(-0.16), from: CGPoint(x: 340, y: 465), to: CGPoint(x: bPos.x - 60, y: bPos.y - 60), pixelScale: 1.75, delay: 0, flight: 0.36, arc: 30)
+            ]
+        }
         savePNG(renderStageImage(), name: "05_combat_sky_boss_shield.png")
 
         // 6. 2-Team Left-Right Mirror Arena with BIG Owned Minions, Timer & Cross-Team Interference!
@@ -2026,14 +2073,30 @@ enum AutoChessVisualAudit {
             let updated = AutoChessEngine(state: st)
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
-            coord.choreographer.activeInterTeamBanner = ("⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", Date())
-            for i in coord.choreographer.units.indices where i % 2 == 0 {
-                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.14)
-                coord.choreographer.units[i].isMoving = true
-            }
-            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.24)
         }
         warmSync()
+        do {
+            let now = Date()
+            coord.choreographer.activeInterTeamBanner = ("⚡ 红队率先清场！全军狂暴 +30%，向对手 Boss 注入护盾干扰！", now)
+            let bPos0 = coord.choreographer.bossPositions[0] ?? CGPoint(x: 520, y: 562)
+            for i in coord.choreographer.units.indices where i % 2 == 0 {
+                coord.choreographer.units[i].lungeAt = now.addingTimeInterval(-0.18)
+                coord.choreographer.units[i].action = .attack
+                coord.choreographer.units[i].isMoving = true
+                if coord.choreographer.units[i].laneIndex == 0 {
+                    coord.choreographer.unitTargetPos[coord.choreographer.units[i].id] = bPos0
+                }
+            }
+            if let rHero = coord.choreographer.units.first(where: { $0.laneIndex == 0 && $0.isHero }) {
+                coord.choreographer.bossFocusPos[0] = CGPoint(x: rHero.x, y: rHero.y)
+            }
+            coord.choreographer.bossCastAt[0] = now.addingTimeInterval(-0.36)
+            coord.choreographer.bossLungeAt[0] = now.addingTimeInterval(-0.34)
+            coord.choreographer.fxList = [
+                AutoChessStageFX(clipID: "boss_slam_wave", playedAt: now.addingTimeInterval(-0.14), anchor: bPos0, pixelScale: 1.85, direction: -1),
+                AutoChessStageFX(clipID: "melee_slash_arc", playedAt: now.addingTimeInterval(-0.11), anchor: CGPoint(x: bPos0.x - 62, y: bPos0.y - 42), pixelScale: 1.5, direction: 1, target: bPos0)
+            ]
+        }
         savePNG(renderStageImage(), name: "06_combat_meadow_2team_mirror.png")
 
         // 7. 3-Team Side-by-Side 3-Column Arena on ONE Natural Horizon!
@@ -2078,13 +2141,28 @@ enum AutoChessVisualAudit {
             let updated = AutoChessEngine(state: st)
             coord.replaceEngineForAudit(updated)
             coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
-            coord.choreographer.bossCastAt[0] = Date().addingTimeInterval(-0.26)
-            for i in coord.choreographer.units.indices {
-                coord.choreographer.units[i].lungeAt = Date().addingTimeInterval(-0.10 - Double(i % 3) * 0.05)
-                coord.choreographer.units[i].isMoving = true
-            }
         }
         warmSync()
+        do {
+            let now = Date()
+            let bPos = coord.choreographer.bossPositions[0] ?? CGPoint(x: 960, y: 585)
+            coord.choreographer.bossCastAt[0] = now.addingTimeInterval(-0.42)
+            coord.choreographer.bossLungeAt[0] = now.addingTimeInterval(-0.38)
+            if let h0 = coord.choreographer.units.first(where: { $0.isHero }) {
+                coord.choreographer.bossFocusPos[0] = CGPoint(x: h0.x, y: h0.y)
+            }
+            for i in coord.choreographer.units.indices {
+                coord.choreographer.units[i].action = .attack
+                coord.choreographer.units[i].lungeAt = now.addingTimeInterval(-0.18 - Double(i % 3) * 0.04)
+                coord.choreographer.units[i].isMoving = true
+                coord.choreographer.unitTargetPos[coord.choreographer.units[i].id] = CGPoint(x: bPos.x, y: bPos.y - 70)
+            }
+            coord.choreographer.fxList = [
+                AutoChessStageFX(clipID: "fire_fire_breath_5", playedAt: now.addingTimeInterval(-0.24), anchor: CGPoint(x: bPos.x - 75, y: bPos.y - 78), pixelScale: 1.75, direction: -1, target: CGPoint(x: 420, y: 470)),
+                AutoChessStageFX(clipID: "boss_slam_wave", playedAt: now.addingTimeInterval(-0.18), anchor: bPos, pixelScale: 2.25, direction: -1),
+                AutoChessStageFX(clipID: "impacts_crit_hit_3", playedAt: now.addingTimeInterval(-0.12), anchor: CGPoint(x: bPos.x - 108, y: bPos.y - 62), pixelScale: 1.8, direction: 1)
+            ]
+        }
         savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")
 
         // 9. Post-Battle Victory & Per-Student Damage / Tanking / MVP Telemetry Settlement Popup!

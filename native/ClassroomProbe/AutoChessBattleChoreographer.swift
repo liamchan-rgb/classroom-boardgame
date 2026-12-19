@@ -217,8 +217,8 @@ struct AutoChessGroundPrepState: Equatable {
 
 @MainActor
 final class AutoChessBattleChoreographer: ObservableObject {
-    static let maxProjectiles = 14
-    static let maxFX = 12
+    static let maxProjectiles = 36
+    static let maxFX = 44
     static let maxNumbers = 18
 
     @Published var units: [AutoChessUnitPose] = []
@@ -229,10 +229,17 @@ final class AutoChessBattleChoreographer: ObservableObject {
     @Published var goldStars: [AutoChessGoldStarParticle] = []
     @Published var shieldPhases: [Int: AutoChessShieldVisualPhase] = [:]
     @Published var bossPositions: [Int: CGPoint] = [:]
+    @Published var bossFocusPos: [Int: CGPoint] = [:]
+    @Published var bossLungeAt: [Int: Date] = [:]
     @Published var bossEnteredAt: [Int: Date] = [:]
     @Published var bossHurtAt: [Int: Date] = [:]
     @Published var bossCastAt: [Int: Date] = [:]
     @Published var bossCompletedAt: [Int: Date] = [:]
+    @Published var unitTargetPos: [String: CGPoint] = [:]
+    @Published var lastCritAt: Date = .distantPast
+    @Published var lastShieldBreakAt: Date = .distantPast
+    @Published var lastCameraPunchAt: Date = .distantPast
+    @Published var lastCameraPunchStrength: Float = 0
     @Published var showdownChestOpen = false
     @Published var activeInterTeamBanner: (text: String, at: Date)? = nil
     @Published var flyingMobs: [AutoChessFlyingMob] = []
@@ -255,6 +262,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
     private var lastSyncedBattleKey = ""
     private var lastTickDate = Date()
     private var lastForestHealAt: [Int: Date] = [:]
+    private var lastBossAutoActAt: [Int: Date] = [:]
     private var volleyCounter: [Int: Int] = [:]
     private var rngSeed: UInt64 = 0x5EED_2026_C4E5
 
@@ -282,10 +290,18 @@ final class AutoChessBattleChoreographer: ObservableObject {
         goldStars = []
         shieldPhases = [:]
         bossPositions = [:]
+        bossFocusPos = [:]
+        bossLungeAt = [:]
         bossEnteredAt = [:]
         bossHurtAt = [:]
         bossCastAt = [:]
         bossCompletedAt = [:]
+        unitTargetPos = [:]
+        lastBossAutoActAt = [:]
+        lastCritAt = .distantPast
+        lastShieldBreakAt = .distantPast
+        lastCameraPunchAt = .distantPast
+        lastCameraPunchStrength = 0
         groundPrep = nil
         showdownChestOpen = false
         activeInterTeamBanner = nil
@@ -394,10 +410,14 @@ final class AutoChessBattleChoreographer: ObservableObject {
         goldStars = []
         shieldPhases = [:]
         bossPositions = [:]
+        bossFocusPos = [:]
+        bossLungeAt = [:]
         bossEnteredAt = [:]
         bossHurtAt = [:]
         bossCastAt = [:]
         bossCompletedAt = [:]
+        unitTargetPos = [:]
+        lastBossAutoActAt = [:]
         showdownChestOpen = false
         flyingMobs = []
         flyingGadgets = []
@@ -458,9 +478,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 if bossEnteredAt[lane.laneIndex] == nil {
                     bossEnteredAt[lane.laneIndex] = now
                     if let bPos = bossPositions[lane.laneIndex] {
+                        appendFX(clipID: "boss_slam_wave", anchor: bPos, scale: 2.3, direction: -1, now: now)
                         appendFX(clipID: "shadow_dark_explosion", anchor: bPos, scale: 2.2, direction: -1, now: now)
                         appendFX(clipID: "impacts_heavy_landing_34", anchor: bPos, scale: 2.0, direction: -1, now: now)
-                        triggerShake(amplitude: 5.0, now: now)
+                        triggerShake(amplitude: 5.5, now: now)
+                        triggerCameraPunch(0.95, now: now)
                     }
                 }
             }
@@ -629,6 +651,51 @@ final class AutoChessBattleChoreographer: ObservableObject {
             let nextBossX = abs(bossDx) <= bossStep ? desiredBossX : curBoss.x + (bossDx > 0 ? bossStep : -bossStep)
             let bPos = CGPoint(x: nextBossX, y: defaultBoss.y)
             bossPositions[lane.laneIndex] = bPos
+
+            // Dynamic Boss target tracking + autonomous visual combat rhythm (keeps Boss alive even while shield quiz pauses engine!)
+            if lane.mobHP <= 0 && !lane.completed {
+                let aliveHeroes = units.filter { $0.laneIndex == lane.laneIndex && $0.isHero && isPoseAlive($0, in: lane) }
+                let focusUnit = aliveHeroes.min { lhs, rhs in
+                    if lhs.isMelee != rhs.isMelee { return lhs.isMelee && !rhs.isMelee }
+                    return hypot(lhs.x - bPos.x, lhs.y - bPos.y) < hypot(rhs.x - bPos.x, rhs.y - bPos.y)
+                }
+                if let fu = focusUnit {
+                    let targetPt = CGPoint(x: fu.x, y: fu.y)
+                    let prev = bossFocusPos[lane.laneIndex] ?? targetPt
+                    let lerp = CGFloat(min(1.0, dt * 6.5))
+                    bossFocusPos[lane.laneIndex] = CGPoint(
+                        x: prev.x + (targetPt.x - prev.x) * lerp,
+                        y: prev.y + (targetPt.y - prev.y) * lerp
+                    )
+                }
+                let lastAuto = lastBossAutoActAt[lane.laneIndex] ?? .distantPast
+                let lastCast = bossCastAt[lane.laneIndex] ?? .distantPast
+                let cadence = 2.1 + randUnit() * 0.7
+                if now.timeIntervalSince(lastAuto) >= cadence && now.timeIntervalSince(lastCast) >= 1.6 {
+                    lastBossAutoActAt[lane.laneIndex] = now
+                    bossCastAt[lane.laneIndex] = now
+                    bossLungeAt[lane.laneIndex] = now
+                    let aimPt = bossFocusPos[lane.laneIndex] ?? CGPoint(x: bPos.x - baseFacing * 240, y: bPos.y - 30)
+                    let dir: CGFloat = aimPt.x >= bPos.x ? 1 : -1
+                    appendFX(clipID: "boss_slam_wave", anchor: bPos, scale: battle.lanes.count >= 3 ? 1.55 : 2.15, direction: dir, delay: 0.34, now: now)
+                    if lane.shieldActive {
+                        triggerCameraPunch(0.38, now: now)
+                        triggerShake(amplitude: 2.6, now: now)
+                    } else {
+                        let sp = lane.bossSpecies
+                        let skillClip: String = {
+                            if sp == "ruinDragon" || sp == "emberLizard" { return "fire_fire_breath_5" }
+                            if sp == "frostPhoenix" { return "ice_breath_cone" }
+                            if sp == "thornTreant" || sp == "mushroomKing" { return "thorn_root_sweep" }
+                            return "shadow_dark_explosion"
+                        }()
+                        let originPt = CGPoint(x: bPos.x + dir * 40, y: bPos.y - 72)
+                        appendFX(clipID: skillClip, anchor: originPt, scale: battle.lanes.count >= 3 ? 1.25 : 1.7, direction: dir, delay: 0.32, target: aimPt, now: now)
+                        triggerCameraPunch(0.55, now: now)
+                        triggerShake(amplitude: 3.4, now: now)
+                    }
+                }
+            }
 
             // Periodic Forest heal bloom every 3.0s
             if forestTier >= .bronze {
@@ -802,10 +869,20 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
 
                 let targetInfo = meleeTarget ?? pickTarget(in: lane, near: u, battle: battle)
+                unitTargetPos[u.id] = targetInfo.point
                 let shooterChest = CGPoint(x: u.x + u.facing * 26 * u.scale, y: u.y - 44 * u.scale)
+                let isRangerClass = (u.classID == "ranger" || u.classID == "windstalker" || u.classID == "scout") && u.isHero
 
                 if !u.isMelee {
+                    // Slight cast-step / bow-recoil pulse on every ranged shot!
+                    u.lungeAt = now
                     let count = (u.isHero && u.star >= 4) || (!u.isHero && u.star >= 3) ? 3 : 1
+                    if isRangerClass || u.projectileClip.contains("arrow") {
+                        appendFX(clipID: "ranger_muzzle_flash", anchor: shooterChest, scale: 1.0 * u.scale, direction: u.facing, delay: 0.04, now: now)
+                    } else {
+                        appendFX(clipID: "mage_cast_circle", anchor: CGPoint(x: u.x, y: u.y), scale: 1.25 * u.scale, direction: u.facing, delay: 0.0, ownerUnitID: u.id, now: now)
+                    }
+                    let flightDur = isRangerClass ? 0.32 : 0.36
                     for k in 0..<count {
                         let spreadY = count == 1 ? 0 : CGFloat(k - 1) * 26
                         let dst = CGPoint(x: targetInfo.point.x, y: targetInfo.point.y + spreadY)
@@ -813,15 +890,18 @@ final class AutoChessBattleChoreographer: ObservableObject {
                             clipID: u.projectileClip,
                             from: shooterChest,
                             to: dst,
-                            scale: 1.55 * u.scale,
+                            scale: (isRangerClass ? 1.65 : 1.75) * u.scale,
                             delay: Double(k) * 0.06,
-                            flight: 0.28,
-                            arc: u.projectileClip == "bomb_lob_proj" ? 54 : 18,
+                            flight: flightDur,
+                            arc: u.projectileClip == "bomb_lob_proj" ? 54 : (isRangerClass ? 18 : 24),
                             now: now
                         )
                     }
+                    appendFX(clipID: "impacts_hit_spark_10", anchor: targetInfo.point, scale: 1.35 * u.scale, direction: u.facing, delay: flightDur - 0.04, now: now)
                 } else {
-                    appendFX(clipID: "impacts_hit_spark_10", anchor: targetInfo.point, scale: 1.45 * u.scale, delay: 0.12, now: now)
+                    let slashPt = CGPoint(x: (u.x + targetInfo.point.x) * 0.5, y: (u.y - 36 * u.scale + targetInfo.point.y) * 0.5)
+                    appendFX(clipID: "melee_slash_arc", anchor: slashPt, scale: 1.55 * u.scale, direction: u.facing, delay: 0.14, target: targetInfo.point, now: now)
+                    appendFX(clipID: "impacts_hit_spark_10", anchor: targetInfo.point, scale: 1.50 * u.scale, direction: u.facing, delay: 0.18, now: now)
                 }
 
                 if flameTier >= .bronze {
@@ -928,26 +1008,31 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 u.y = min(610, max(310, u.y))
 
                 // Melee units in showdown MUST close distance before striking!
+                unitTargetPos[u.id] = CGPoint(x: enemy.x, y: enemy.y - 36 * enemy.scale)
                 let inStrikeRange = u.isMelee ? (dist <= desiredDist + 18) : (dist <= 560)
                 if inStrikeRange && now >= u.nextActAt {
                     u.nextActAt = now.addingTimeInterval(0.95 + randUnit() * 0.50)
                     u.action = .attack
                     u.actionAt = now
-                    if u.isMelee { u.lungeAt = now }
+                    u.lungeAt = now
                     let enemyPt = CGPoint(x: enemy.x - u.facing * 12, y: enemy.y - 36 * enemy.scale)
                     if u.isMelee {
-                        appendFX(clipID: "impacts_hit_spark_10", anchor: enemyPt, scale: 1.4, delay: 0.10, now: now)
+                        let midPt = CGPoint(x: (u.x + enemyPt.x) * 0.5, y: (u.y - 32 * u.scale + enemyPt.y) * 0.5)
+                        appendFX(clipID: "melee_slash_arc", anchor: midPt, scale: 1.5 * u.scale, direction: u.facing, delay: 0.12, target: enemyPt, now: now)
+                        appendFX(clipID: "impacts_hit_spark_10", anchor: enemyPt, scale: 1.45, delay: 0.16, now: now)
                     } else {
+                        appendFX(clipID: u.projectileClip.contains("arrow") ? "ranger_muzzle_flash" : "mage_cast_circle", anchor: CGPoint(x: u.x, y: u.y), scale: 1.15 * u.scale, direction: u.facing, ownerUnitID: u.id, now: now)
                         appendProjectile(
                             clipID: u.projectileClip,
                             from: CGPoint(x: u.x + u.facing * 20, y: u.y - 40),
                             to: enemyPt,
-                            scale: 1.45,
+                            scale: 1.65,
                             delay: 0,
-                            flight: 0.25,
-                            arc: 20,
+                            flight: 0.30,
+                            arc: 22,
                             now: now
                         )
+                        appendFX(clipID: "impacts_hit_spark_10", anchor: enemyPt, scale: 1.3, delay: 0.28, now: now)
                     }
                     if lane.shieldActive {
                         bossHurtAt[lane.laneIndex] = now
@@ -1009,7 +1094,25 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
         } else {
-            // Hitting Boss
+            // Hitting Boss — bias focus toward attacker when no close melee is engaged
+            if let bPos = bossPositions[lane.laneIndex] {
+                if !units.contains(where: { $0.laneIndex == lane.laneIndex && $0.isHero && $0.isMelee && $0.motion == .engaged && isPoseAlive($0, in: lane) }) {
+                    bossFocusPos[lane.laneIndex] = CGPoint(x: attacker.x, y: attacker.y)
+                }
+                if lane.shieldActive {
+                    shieldPhases[lane.laneIndex] = .hit(now)
+                    bossHurtAt[lane.laneIndex] = now
+                    let dx = attacker.x - bPos.x
+                    let dy = (attacker.y - 30) - (bPos.y - 54)
+                    let len = max(1, hypot(dx, dy))
+                    let ripplePt = CGPoint(x: bPos.x + (dx / len) * 76, y: (bPos.y - 54) + (dy / len) * 52)
+                    appendFX(clipID: "boss_shield_hit", anchor: ripplePt, scale: 1.55, direction: attacker.facing, target: bPos, now: now)
+                    if randUnit() < 0.45 {
+                        spawnNumber("抵抗", at: target.point, kind: .block, rank: 0, now: now)
+                    }
+                    return
+                }
+            }
             if lane.shieldActive {
                 shieldPhases[lane.laneIndex] = .hit(now)
                 bossHurtAt[lane.laneIndex] = now
@@ -1020,6 +1123,12 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 bossHurtAt[lane.laneIndex] = now
                 let dmg = max(5, attacker.star * 6 + Int(randUnit() * 8))
                 let isCrit = attacker.star >= 4 && randUnit() < 0.25
+                if isCrit {
+                    lastCritAt = now
+                    triggerCameraPunch(0.45, now: now)
+                    triggerShake(amplitude: 2.8, now: now)
+                    appendFX(clipID: "impacts_crit_hit_3", anchor: target.point, scale: 1.75, direction: attacker.facing, now: now)
+                }
                 spawnNumber(
                     isCrit ? "暴击 \(dmg * 2)" : "\(dmg)",
                     at: target.point,
@@ -1041,8 +1150,10 @@ final class AutoChessBattleChoreographer: ObservableObject {
     ) {
         let now = Date()
         shieldPhases[laneIndex] = .breaking(now)
+        lastShieldBreakAt = now
         hitstopUntil = now.addingTimeInterval(0.06)
         triggerShake(amplitude: 7.0, now: now)
+        triggerCameraPunch(1.0, now: now)
         triggerFlash(color: Color(red: 1.0, green: 0.90, blue: 0.42), alpha: 0.36, now: now)
 
         let bPos = bossPositions[laneIndex] ?? CGPoint(x: 960, y: 470)
@@ -1180,6 +1291,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
             spawnNumber("冲锋 \(impact.damage)!", at: CGPoint(x: hitPt.x, y: hitPt.y - 26), kind: .crit, rank: 2, now: now)
         }
         triggerShake(amplitude: 3.4, now: now)
+        triggerCameraPunch(0.60, now: now)
     }
 
     func triggerMinionDefeats(_ ids: [UUID]) {
@@ -1221,6 +1333,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
             if lane.mobHP <= 0 {
                 if bossCastAt[laneIdx].map({ now.timeIntervalSince($0) >= 1.8 }) ?? true {
                     bossCastAt[laneIdx] = now
+                    bossLungeAt[laneIdx] = now
+                    if let bPos = bossPositions[laneIdx] {
+                        appendFX(clipID: "boss_slam_wave", anchor: bPos, scale: battle.lanes.count >= 3 ? 1.5 : 2.0, direction: -1, now: now)
+                    }
+                    triggerCameraPunch(0.45, now: now)
                 }
             } else if let mobIdx = mobs.firstIndex(where: { $0.laneIndex == laneIdx && !$0.dead }) {
                 mobs[mobIdx].attackAt = now
@@ -1667,7 +1784,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     return lhs.id < rhs.id
                 }
             let count = max(1, rowItems.count)
-            let staggerAmp: CGFloat = isThreeTeamCols ? 11 : (isTwoTeamMirror ? 16 : 26)
+            let staggerAmp: CGFloat = isThreeTeamCols ? 18 : (isTwoTeamMirror ? 24 : 38)
             for (i, item) in rowItems.enumerated() {
                 let frac = Double(i + 1) / Double(count + 1)
                 let yPad: CGFloat = row == .front ? 6 : 0
@@ -1802,7 +1919,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
         ))
     }
 
-    private func appendFX(clipID: String, anchor: CGPoint, scale: CGFloat, direction: CGFloat = 1, delay: Double = 0, ownerUnitID: String? = nil, now: Date) {
+    private func appendFX(clipID: String, anchor: CGPoint, scale: CGFloat, direction: CGFloat = 1, delay: Double = 0, ownerUnitID: String? = nil, target: CGPoint? = nil, now: Date) {
         if fxList.count >= Self.maxFX {
             fxList.removeFirst(fxList.count - Self.maxFX + 1)
         }
@@ -1812,7 +1929,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
             anchor: anchor,
             pixelScale: scale,
             direction: direction,
-            ownerUnitID: ownerUnitID
+            ownerUnitID: ownerUnitID,
+            target: target
         ))
     }
 
@@ -1835,6 +1953,14 @@ final class AutoChessBattleChoreographer: ObservableObject {
     private func triggerShake(amplitude: CGFloat, now: Date) {
         shakeAmplitude = amplitude
         shakeStartedAt = now
+    }
+
+    func triggerCameraPunch(_ strength: Float, now: Date) {
+        let age = now.timeIntervalSince(lastCameraPunchAt)
+        if age >= 0.36 || strength >= lastCameraPunchStrength * 0.85 {
+            lastCameraPunchAt = now
+            lastCameraPunchStrength = strength
+        }
     }
 
     private func triggerFlash(color: Color, alpha: Double, now: Date) {
