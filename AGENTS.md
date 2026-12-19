@@ -1,3 +1,10 @@
+## 绘本选词保留原形（不自动改原型）与题库已存在单词醒目标注（2026-12-19，基于 `cc0a5f8`，未改版本号、未存档）
+
+响应用户反馈（「给我两个版本的app选词功能做一个修正：点词选择的时候涉及到单词的变位直接照原样贴上去，不要自动改成原型进行考察」「同时题库里面存在的题在绘本注释里面以醒目的方式进行标注」），同步修补出自走棋前版（`pre-autochess`）：
+- **点词与框选保留单词原形、不再自动转原型**（`ClassroomDictionary.swift`、`ClassroomNotesWords.swift`）：`WordCardModel.init(pick:dictionary:)` 与 `WordCardModel.init(selection:dictionary:)` 将原词/选中文本置于首位（保护句首 `"I"` 与缩写）；中文释义仍通过 `entry(_:)` 查词典；`matchingFlashcard(tokens:at:cards:dictionary:)` 单字匹配与 `matchingFlashcard(selection:cards:dictionary:)` 移除单字 `base(of:)` 折叠，保留复合/短语匹配。
+- **绘本注释醒目标注题库已存在词条**（`ClassroomDictionary.swift`、`ClassroomNotesWords.swift`、`Views.swift`）：新增 `ClassroomDictionary.flashcardRanges(in:cards:dictionary:)`（单词精确匹配且不跨句/跨行/跨逗号，复合词/短语最长优先、可分短语仅高亮动词与介词）；在 `NotesTextView` 底层新增不触碰 `textStorage` 与 `NotesMarkup` 的 `NotesBankHighlightView`（暖金琥珀色圆角底纹 + 橙金描边），并在 `备注` 标题栏展示 `题库 N` 徽标；`NotesDictionary` 升级为 `ObservableObject` 自动刷新高亮。
+- **验证与未实测边界**：新增 `DictionaryTests.testSingleWordMatchingDoesNotLemmatizeInflections` 与 `testFlashcardRangesHighlightsExactWordsCompoundsAndSeparablePhrases`；`scripts/local-build.sh test` 全绿（`ProbeCore` 11/11、`MeadowWorldSupportTests` 302/302 含 `DictionaryTests` 7/7、`MeadowBattleSupportTests` 110/110、`ClassroomGameCoreTests` 73/73），Mac Catalyst Release 编译通过（产出 `artifacts/ClassroomProbe-PreAutoChess.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上目视点击验证高亮底纹与粗体/下划线/选中蓝框叠加效果，且 `陈陈陈的iPad` 当前未插线。
+
 ## 全新「天空岛」主题地图与战斗舞台完整落地（2026-12-10，基于 `2b9dfd8`，未改版本号、未存档）
 
 响应用户要求「做一个新的天空岛主题的地图，分步实施」并选定视觉方向 A（明朗晴空古遗迹风：晴空漂浮云海、暖金翠绿高地草坡、白石金纹古遗迹与天空桥），分 6 个阶段完成全链路实现，零改动 837 项锁定原文件且 100% 兼容原有「青草林地」存档：

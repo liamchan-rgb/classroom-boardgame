@@ -12,9 +12,9 @@ import MeadowWorldSupport
 
 /// The bundled dictionary (trimmed ECDICT), loaded once in the background, plus the teacher's own meanings
 /// (我的词表: whatever was typed or picked before comes first next time).
-@MainActor final class NotesDictionary {
+@MainActor final class NotesDictionary: ObservableObject {
     static let shared = NotesDictionary()
-    private(set) var dictionary: ClassroomDictionary?
+    @Published private(set) var dictionary: ClassroomDictionary?
     private var loading = false
     private var mine: [String: String]
     private var mineURL: URL {
@@ -132,12 +132,144 @@ private final class NotesKeyDownMonitor {
 }
 #endif
 
-/// Editable rich-text UITextView supporting Cmd+B / Cmd+U formatting, double-click word cards, and K / bubble on selection.
+/// Draws rounded amber highlighter pills behind words/phrases that already exist in the active quiz bank,
+/// without touching `UITextView.textStorage`, typing attributes, undo history, or markup serialization.
+final class NotesBankHighlightView: UIView {
+    var rects: [CGRect] = [] {
+        didSet {
+            if rects != oldValue { setNeedsDisplay() }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ rect: CGRect) {
+        guard !rects.isEmpty else { return }
+        let fill = UIColor(red: 1.0, green: 0.82, blue: 0.16, alpha: 0.48)
+        let stroke = UIColor(red: 0.88, green: 0.48, blue: 0.02, alpha: 0.90)
+        for r in rects {
+            let expanded = CGRect(
+                x: max(0, r.minX - 2),
+                y: r.minY + 0.5,
+                width: r.width + 4,
+                height: max(1, r.height - 1)
+            )
+            let path = UIBezierPath(roundedRect: expanded, cornerRadius: 5)
+            fill.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 1.25
+            path.stroke()
+        }
+    }
+}
+
+/// Editable rich-text UITextView supporting Cmd+B / Cmd+U formatting, quiz-bank highlighting, double-click word cards, and K / bubble on selection.
 final class NotesTextView: UITextView {
     var onTriggerSelection: ((String, CGRect, UIView) -> Void)?
     var onSelectionChange: ((NotesSelectionTarget?) -> Void)?
+    var onHighlightCount: ((Int) -> Void)?
     var suppressKUntil: TimeInterval = 0
     var suppressSelectionBubbleUntil: TimeInterval = 0
+    var bankTerms: [String] = []
+    var dictionaryLoaded = false
+
+    private let bankHighlightView = NotesBankHighlightView()
+    private var lastHighlightText = ""
+    private var lastHighlightTerms: [String] = []
+    private var lastHighlightDictLoaded = false
+    private var lastHighlightLayoutSize = CGSize.zero
+    private var lastHighlightContentSize = CGSize.zero
+    private var lastReportedHighlightCount = -1
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        bankHighlightView.layer.zPosition = -1
+        insertSubview(bankHighlightView, at: 0)
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        bankHighlightView.layer.zPosition = -1
+        insertSubview(bankHighlightView, at: 0)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let targetSize = CGSize(width: max(bounds.width, contentSize.width), height: max(bounds.height, contentSize.height))
+        if bankHighlightView.frame.size != targetSize {
+            bankHighlightView.frame = CGRect(origin: .zero, size: targetSize)
+        }
+        sendSubviewToBack(bankHighlightView)
+        if lastHighlightLayoutSize != bounds.size || lastHighlightContentSize != contentSize {
+            lastHighlightLayoutSize = bounds.size
+            lastHighlightContentSize = contentSize
+            updateBankHighlights(force: true)
+        }
+    }
+
+    func updateBankHighlights(force: Bool = false) {
+        guard markedTextRange == nil else { return }
+        let currentText = text ?? ""
+        if !force,
+           currentText == lastHighlightText,
+           bankTerms == lastHighlightTerms,
+           dictionaryLoaded == lastHighlightDictLoaded {
+            return
+        }
+        lastHighlightText = currentText
+        lastHighlightTerms = bankTerms
+        lastHighlightDictLoaded = dictionaryLoaded
+
+        guard !currentText.isEmpty, !bankTerms.isEmpty else {
+            bankHighlightView.rects = []
+            reportHighlightCount(0)
+            return
+        }
+        let dict = dictionaryLoaded ? NotesDictionary.shared.dictionary : nil
+        let ranges = ClassroomDictionary.flashcardRanges(in: currentText, cards: bankTerms, dictionary: dict)
+        guard !ranges.isEmpty else {
+            bankHighlightView.rects = []
+            reportHighlightCount(0)
+            return
+        }
+        let nsLen = (currentText as NSString).length
+        var rects: [CGRect] = []
+        rects.reserveCapacity(ranges.count)
+        for range in ranges {
+            let nsRange = NSRange(range, in: currentText)
+            guard nsRange.length > 0, NSMaxRange(nsRange) <= nsLen,
+                  let startPos = position(from: beginningOfDocument, offset: nsRange.location),
+                  let endPos = position(from: startPos, offset: nsRange.length),
+                  let textRange = textRange(from: startPos, to: endPos) else { continue }
+            let hitRects = selectionRects(for: textRange)
+                .map { convert($0.rect, from: textInputView) }
+                .filter { !$0.isNull && !$0.isEmpty && $0.width.isFinite && $0.height.isFinite && $0.width > 0.5 && $0.height > 0.5 }
+            rects.append(contentsOf: hitRects)
+        }
+        let targetSize = CGSize(width: max(bounds.width, contentSize.width), height: max(bounds.height, contentSize.height))
+        if bankHighlightView.frame.size != targetSize {
+            bankHighlightView.frame = CGRect(origin: .zero, size: targetSize)
+        }
+        sendSubviewToBack(bankHighlightView)
+        bankHighlightView.rects = rects
+        reportHighlightCount(ranges.count)
+    }
+
+    private func reportHighlightCount(_ count: Int) {
+        guard count != lastReportedHighlightCount else { return }
+        lastReportedHighlightCount = count
+        DispatchQueue.main.async { [weak self] in
+            self?.onHighlightCount?(count)
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -450,11 +582,14 @@ struct NotesWordPick: Identifiable {
 struct NotesWordText: UIViewRepresentable {
     let raw: String
     var editable: Bool = true
+    var bankTerms: [String] = []
+    var dictionaryLoaded: Bool = false
     var onEdit: (String) -> Void
     var onFocus: (Bool) -> Void
     var onPick: (NotesWordPick, CGRect, UIView) -> Void
     var onPickSelection: (String, CGRect, UIView) -> Void
     var onSelectionChange: (NotesSelectionTarget?) -> Void = { _ in }
+    var onHighlightCount: (Int) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> NotesTextView {
@@ -486,6 +621,9 @@ struct NotesWordText: UIViewRepresentable {
         context.coordinator.onSelectionChange = onSelectionChange
         v.onTriggerSelection = onPickSelection
         v.onSelectionChange = onSelectionChange
+        v.onHighlightCount = onHighlightCount
+        v.bankTerms = bankTerms
+        v.dictionaryLoaded = dictionaryLoaded
         if context.coordinator.raw != raw {
             context.coordinator.raw = raw
             // Setting the text fires the selection delegate right away, i.e. inside this SwiftUI update; publishing
@@ -496,6 +634,7 @@ struct NotesWordText: UIViewRepresentable {
             context.coordinator.applyingUpdate = false
             DispatchQueue.main.async { onSelectionChange(nil) }
         }
+        v.updateBankHighlights()
     }
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var raw = ""
@@ -537,6 +676,7 @@ struct NotesWordText: UIViewRepresentable {
             let encoded = NotesMarkup.raw(from: textView.attributedText)
             raw = encoded
             onEdit?(encoded)
+            (textView as? NotesTextView)?.updateBankHighlights()
             publishSelection(textView)
         }
         func textViewDidChangeSelection(_ textView: UITextView) { publishSelection(textView) }
@@ -663,14 +803,14 @@ struct WordCandidate: Hashable {
         self.pick = pick
         let d = dictionary
         var list: [WordCandidate] = []
-        // Phrases around the word (longest first), then the word: base form first when it differs (went → go).
+        // Phrases around the word (longest first), then the word as written (keep inflections verbatim; base form only as a fallback option).
         for m in d?.phrases(in: pick.tokens, at: pick.index).prefix(3) ?? [] { list.append(WordCandidate(front: m.phrase, phrase: true)) }
+        let written = (pick.index == 0 && pick.word != "I" && pick.word.first?.isUppercase == true && pick.word.dropFirst().allSatisfy(\.isLowercase)) ? pick.word.lowercased() : pick.word
+        list.append(WordCandidate(front: written, phrase: false))
         let base = d?.base(of: pick.word)
-        if let base { list.append(WordCandidate(front: base, phrase: false)) }
-        let written = pick.word.first?.isUppercase == true && pick.index == 0 ? pick.word.lowercased() : pick.word
-        if base?.lowercased() != written.lowercased() { list.append(WordCandidate(front: written, phrase: false)) }
+        if let base, base.lowercased() != written.lowercased() { list.append(WordCandidate(front: base, phrase: false)) }
         candidates = list
-        // A small word (after, up, in…) usually means its phrase; otherwise the word itself.
+        // A small word (after, up, in…) usually means its phrase; otherwise the word itself as written.
         let small = ["Preposition", "Particle", "Adverb"].contains(pick.lexicalClass ?? "")
         choice = (small ? list.first(where: \.phrase) : nil) ?? list.first(where: { !$0.phrase }) ?? list[0]
         course = QuizLibrary.shared.active ?? QuizLibrary.lessonWords
@@ -682,14 +822,16 @@ struct WordCandidate: Hashable {
         let cleaned = ClassroomDictionary.normalizedTerm(selection)
         let entry = dictionary?.entry(cleaned)
         var list: [WordCandidate] = []
-        if !cleaned.contains(" "), let base = dictionary?.base(of: cleaned) {
+        // Always put the selected text verbatim first (never rewrite an inflected word to its lemma).
+        if !cleaned.isEmpty {
+            list.append(WordCandidate(front: cleaned, phrase: cleaned.contains(" ")))
+        }
+        if !cleaned.contains(" "), let base = dictionary?.base(of: cleaned),
+           !list.contains(where: { $0.front.lowercased() == base.lowercased() }) {
             list.append(WordCandidate(front: base, phrase: false))
         }
         if let entryWord = entry?.word, !list.contains(where: { $0.front.lowercased() == entryWord.lowercased() }) {
             list.append(WordCandidate(front: entryWord, phrase: entryWord.contains(" ")))
-        }
-        if !cleaned.isEmpty, !list.contains(where: { $0.front.lowercased() == cleaned.lowercased() }) {
-            list.append(WordCandidate(front: cleaned, phrase: cleaned.contains(" ")))
         }
         if list.isEmpty { list = [WordCandidate(front: cleaned, phrase: cleaned.contains(" "))] }
         candidates = list
@@ -854,14 +996,35 @@ extension MeadowTeacherCoordinator {
         c.classFlashDeck.map { i in (i, QuizReport.word(c.quizBank[i], part: 0)?.word ?? c.quizBank[i].prompt) }
     }
 
+    private func activeNotesFlashcards() -> [(index: Int, english: String)] {
+        if let c = campaign { return courseFlashcards(c) }
+        return QuizLibrary.shared.activeQuestions.enumerated().compactMap { i, q in
+            guard q.type == .flashcard else { return nil }
+            return (i, QuizReport.word(q, part: 0)?.word ?? q.prompt)
+        }
+    }
+
+    /// English word/phrase fronts of all flashcards in the active bank, used for highlighting existing terms inside the notes.
+    var notesFlashcardTerms: [String] {
+        var seen = Set<String>()
+        var terms: [String] = []
+        for entry in activeNotesFlashcards() {
+            let trimmed = entry.english.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = ClassroomDictionary.matchableKey(trimmed)
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            terms.append(trimmed)
+        }
+        return terms
+    }
+
     /// The current course's flash card for the double-clicked word (prioritizing matching compound phrases like "ice cream"
-    /// over their single-word parts), if the notes/quiz state allows opening or switching a flashcard.
+    /// over their single-word parts, without lemmatizing single inflected words), if the notes/quiz state allows opening or switching.
     func existingNoteCard(_ pick: NotesWordPick) -> Int? {
         guard let c = campaign, canSwitchNotesFlashcard else { return nil }
         return ClassroomDictionary.matchingFlashcard(tokens: pick.tokens, at: pick.index, cards: courseFlashcards(c), dictionary: NotesDictionary.shared.ready())
     }
 
-    /// The current course's flash card for an explicitly highlighted word/phrase selection.
+    /// The current course's flash card for an explicitly highlighted word/phrase selection (no single-word lemmatization).
     func existingSelectionCard(_ selection: String) -> Int? {
         guard let c = campaign, canSwitchNotesFlashcard else { return nil }
         return ClassroomDictionary.matchingFlashcard(selection: selection, cards: courseFlashcards(c), dictionary: NotesDictionary.shared.ready())

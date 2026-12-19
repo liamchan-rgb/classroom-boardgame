@@ -68,4 +68,36 @@ final class DictionaryTests: XCTestCase {
         XCTAssertEqual(ClassroomDictionary.matchingFlashcard(selection: "  Ice-cream. ", cards: cards, dictionary: d), 1)
         XCTAssertEqual(ClassroomDictionary.normalizedTerm(" \"ice cream!\" "), "ice cream")
     }
+
+    func testSingleWordMatchingDoesNotLemmatizeInflections() {
+        let d = Self.shared
+        let baseCards = [(0, "go"), (1, "apple"), (2, "run")]
+        XCTAssertNil(ClassroomDictionary.matchingFlashcard(tokens: ["She", "went", "home"], at: 1, cards: baseCards, dictionary: d))
+        XCTAssertNil(ClassroomDictionary.matchingFlashcard(tokens: ["Two", "apples"], at: 1, cards: baseCards, dictionary: d))
+        XCTAssertNil(ClassroomDictionary.matchingFlashcard(selection: "went", cards: baseCards, dictionary: d))
+        XCTAssertNil(ClassroomDictionary.matchingFlashcard(selection: "running", cards: baseCards, dictionary: d))
+        // Exact match on inflected form still hits.
+        let inflectedCards = [(0, "went"), (1, "apples")]
+        XCTAssertEqual(ClassroomDictionary.matchingFlashcard(tokens: ["She", "went", "home"], at: 1, cards: inflectedCards, dictionary: d), 0)
+        XCTAssertEqual(ClassroomDictionary.matchingFlashcard(selection: "Went.", cards: inflectedCards, dictionary: d), 0)
+        XCTAssertEqual(ClassroomDictionary.matchingFlashcard(selection: "apples", cards: inflectedCards, dictionary: d), 1)
+    }
+
+    func testFlashcardRangesHighlightsExactWordsCompoundsAndSeparablePhrases() {
+        let d = Self.shared
+        let cards = ["go", "went", "ice", "ice cream", "pick up", "don't"]
+        let text = "The bubble went by an ice-cream truck.\nPick it up! I don't like ice.\nCream is cold, ice, cream."
+        let matched = ClassroomDictionary.flashcardRanges(in: text, cards: cards, dictionary: d).map { String(text[$0]) }
+        XCTAssertEqual(matched, ["went", "ice-cream", "Pick", "up", "don't", "ice", "ice"])
+
+        // Inflected single word does NOT highlight a base-only card.
+        let goOnly = "She went to school and will go home."
+        let goMatched = ClassroomDictionary.flashcardRanges(in: goOnly, cards: ["go"], dictionary: d).map { String(goOnly[$0]) }
+        XCTAssertEqual(goMatched, ["go"])
+
+        // Inflected compound matches the compound card as one range.
+        let creams = "Two ice creams please."
+        let creamsMatched = ClassroomDictionary.flashcardRanges(in: creams, cards: ["ice cream", "ice"], dictionary: d).map { String(creams[$0]) }
+        XCTAssertEqual(creamsMatched, ["ice creams"])
+    }
 }
