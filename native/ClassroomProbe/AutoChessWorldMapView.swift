@@ -2466,6 +2466,68 @@ enum AutoChessVisualAudit {
         let snap19 = waitMetalSnapshot(topology: topo19, cleared: 0, current: 1)
         savePNG(renderStageImage(staticBackdrop: snap19), name: "19_world_branching_sky_2team.png")
 
+        // 20: Complete 22-Species 3D Voxel Bestiary Audit Sheet (Verify EVERY Mob & Boss Matches Its Chinese Name!)
+        let allSpecies: [(id: String, name: String, isBoss: Bool)] = [
+            ("slime", "捣蛋史莱姆", false),
+            ("hopShroom", "蹦跳菇灵", false),
+            ("acornBandit", "橡果盗贼鼠", false),
+            ("bubbleCrab", "溪畔泡泡蟹", false),
+            ("wolf", "森林狼", false),
+            ("goblinArcher", "哥布林弓手", false),
+            ("stingWasp", "毒刺大黄蜂", false),
+            ("brambleSprite", "荆棘藤蔓妖", false),
+            ("goblinShaman", "哥布林萨满", false),
+            ("emberLizard", "灰烬火蜥蜴", false),
+            ("shadowOwl", "影翼夜枭", false),
+            ("stoneGuardian", "石像守卫", false),
+            ("runeKnight", "符文铠甲兵", false),
+            ("crystalGolem", "晶核魔像", true),
+            ("frostAlphaWolf", "暗霜狼王", true),
+            ("mushroomKing", "巨冠菇王", true),
+            ("caveTroll", "洞穴巨魔", true),
+            ("goblinWarlord", "哥布林战酋", true),
+            ("thornTreant", "千年古树精", true),
+            ("ruinDragon", "遗迹魔龙", true),
+            ("frostPhoenix", "冰晶霜凰", true),
+            ("eclipseBehemoth", "蚀星古巨像", true)
+        ]
+        let bestiaryView = VStack(spacing: 10) {
+            Text("全部 22 种 3D 体素怪物 & Boss 图鉴检视")
+                .font(.system(size: 22, weight: .black, design: .rounded))
+                .foregroundStyle(.white)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(196), spacing: 10), count: 6), spacing: 10) {
+                ForEach(allSpecies, id: \.id) { entry in
+                    VStack(spacing: 4) {
+                        if let img = VoxelSpriteBaker.shared.monsterImage(species: entry.id, isBoss: entry.isBoss) {
+                            Image(uiImage: img)
+                                .interpolation(.high)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 112, height: 102)
+                        } else {
+                            Color.red.opacity(0.4).frame(width: 112, height: 102)
+                        }
+                        Text(entry.name)
+                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .foregroundStyle(entry.isBoss ? Color.yellow : Color.white)
+                        Text("\(entry.id)\(entry.isBoss ? " · BOSS" : "")")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                    .frame(width: 192, height: 152)
+                    .background(entry.isBoss ? Color(red: 0.24, green: 0.16, blue: 0.30) : Color(red: 0.14, green: 0.18, blue: 0.24), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(entry.isBoss ? Color.orange.opacity(0.75) : Color.cyan.opacity(0.45), lineWidth: 1.5))
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 1280, height: 720)
+        .background(Color(red: 0.08, green: 0.10, blue: 0.14))
+        let bestiaryRenderer = ImageRenderer(content: bestiaryView)
+        bestiaryRenderer.scale = 1.0
+        bestiaryRenderer.isOpaque = true
+        savePNG(bestiaryRenderer.uiImage, name: "20_bestiary_all_22_monsters.png")
+
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)
     }

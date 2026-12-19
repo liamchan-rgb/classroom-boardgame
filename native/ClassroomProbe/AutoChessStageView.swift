@@ -344,8 +344,7 @@ struct AutoChessStageView: View {
                 let minionUUID = UUID(uuidString: pose.id)
                 let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
                 let minionAlive = heroAlive && curMHP > 0
-                let spLow = pose.species.lowercased()
-                let isPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
+                let isPosY = VoxelSculptedLibrary.creatureProfile(for: pose.species, isBoss: false).frontIsPosY
                 let mYaw = computeCombatYaw(from: drawPt, toward: aimTarget, defaultFacing: Float(pose.facing), isPosYFront: isPosY, allowCrossSide: allowCross)
                 voxelMonsters.append(VoxelCombatMonsterActor(
                     id: pose.id,
@@ -376,8 +375,7 @@ struct AutoChessStageView: View {
             let mobAtk: Float = mob.attackAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.46) ? Float(a / 0.46) : 0 } ?? 0
             let mobMove: Float = abs(mob.x - mob.targetX) > 6 ? 1.0 : 0.30
             let mobPhase = Float(mob.depthJitter * 6.0)
-            let spLow = mob.species.lowercased()
-            let isPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
+            let isPosY = VoxelSculptedLibrary.creatureProfile(for: mob.species, isBoss: false).frontIsPosY
             let mobTarget = choreographer.units
                 .filter { $0.laneIndex == mob.laneIndex && (laneByIdx[mob.laneIndex]?.heroVitals[$0.ownerID]?.alive != false) }
                 .min { hypot($0.x - mob.x, $0.y - mob.y) < hypot($1.x - mob.x, $1.y - mob.y) }
@@ -426,7 +424,8 @@ struct AutoChessStageView: View {
                 }
                 .map { CGPoint(x: $0.x, y: $0.y) }
             let bossTarget = choreographer.bossFocusPos[lane.laneIndex] ?? fallbackHeroPt
-            let bossYaw = computeCombatYaw(from: baseBossPos, toward: bossTarget, defaultFacing: defaultFacing, isBoss: true)
+            let bossFrontIsPosY = VoxelSculptedLibrary.creatureProfile(for: lane.bossSpecies, isBoss: true).frontIsPosY
+            let bossYaw = computeCombatYaw(from: baseBossPos, toward: bossTarget, defaultFacing: defaultFacing, isPosYFront: bossFrontIsPosY, isBoss: true)
 
             let bHurtAge = choreographer.bossHurtAt[lane.laneIndex].map { now.timeIntervalSince($0) }
             let bHurt: Float = bHurtAge.map { ($0 >= 0 && $0 < 0.32) ? Float(1.0 - $0 / 0.32) : 0 } ?? 0
@@ -1766,101 +1765,99 @@ private struct AutoChessStageObservedCanvas: View {
             if pose.isHero, let hero = heroesByID[pose.ownerID],
                let heroIdx = eng.state.heroes.firstIndex(where: { $0.id == hero.id }) {
                 let alive = heroAlive
-                let student = autoChess.heroStudent(for: hero, index: heroIdx)
                 let starScale: CGFloat = 1.0 + CGFloat(hero.star - 1) * 0.06
+                let giantMult: CGFloat = (alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.30 : 1.0
+                let hopZ: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.58 : 0.26) * Double(pose.scale)) : 0
+                let heroHeadZ: Float = 20.5 * (0.23 * Float(pose.scale) * Float(1.0 + Float(hero.star - 1) * 0.05) * Float(giantMult)) + hopZ + 0.35
+                let headPt = camera.projectLogical(CGPoint(x: drawX, y: drawY), worldZ: heroHeadZ)
                 let teamColor = eng.state.config.mode.isTeamMode
                     ? AutoChessTeamTheme.color(for: hero.teamIndex)
                     : MiniGamePalette.side(heroIdx)
                 let isMVP = hero.id == mvpID && hero.personalScore > 0
                 let rage = vital?.rageMark ?? hero.rageMark
                 let forgeTotal = hero.forgeLevels.values.reduce(0, +)
+                let isGiantHero = alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0
 
+                // Unified OVERHEAD HP Bar + Cyan Shield + Status Badges right above hero head!
                 VStack(spacing: 2 * pose.scale) {
-                    ZStack(alignment: .top) {
-                        HStack(spacing: 3) {
-                            if hero.reachedPersonalGoal || isMVP {
-                                Text("👑").font(.system(size: 14 * pose.scale))
-                            }
-                            if alive && pose.motion == .exposed {
-                                Text("⚠受压")
-                                    .font(.system(size: 9 * pose.scale, weight: .black))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.orange.opacity(0.95), in: Capsule())
-                            }
-                            let isGiantHero = alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0
-                            if isGiantHero {
-                                Text("🍄巨化")
-                                    .font(.system(size: 9 * pose.scale, weight: .black))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.orange, in: Capsule())
-                            }
-                            if rage {
-                                Text("🔥蓄怒")
-                                    .font(.system(size: 9 * pose.scale, weight: .black))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.red, in: Capsule())
-                            }
+                    HStack(spacing: 3) {
+                        if hero.reachedPersonalGoal || isMVP {
+                            Text("👑").font(.system(size: 13 * pose.scale))
                         }
-                        .offset(y: -4 * pose.scale)
-
-                        let giantMult: CGFloat = (alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.34 : 1.0
-                        // 3D Voxel Hero renders inside Metal; keep exact transparent spacer for HUD alignment!
-                        Color.clear
-                            .frame(width: 72 * pose.scale * giantMult, height: 118 * pose.scale * starScale * giantMult)
+                        if alive && pose.motion == .exposed {
+                            Text("⚠受压")
+                                .font(.system(size: 8.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4.5).padding(.vertical, 1)
+                                .background(Color.orange.opacity(0.95), in: Capsule())
+                        }
+                        if isGiantHero {
+                            Text("🍄巨化")
+                                .font(.system(size: 8.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4.5).padding(.vertical, 1)
+                                .background(Color.orange, in: Capsule())
+                        }
+                        if rage {
+                            Text("🔥蓄怒")
+                                .font(.system(size: 8.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4.5).padding(.vertical, 1)
+                                .background(Color.red, in: Capsule())
+                        }
                     }
-
-                    // Compact Ground Nameplate with HP + Cyan Shield Segment + Row Role Icon
-                    VStack(spacing: 1) {
-                        if let vital {
-                            let barW = 86 * pose.scale
-                            let hpFrac = CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))
-                            let shieldFrac = min(1.0, CGFloat(vital.shield) / CGFloat(max(1, vital.maxHP)))
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.black.opacity(0.68)).frame(width: barW, height: 6 * pose.scale)
+                    if let vital {
+                        let barW = max(56, 82 * pose.scale)
+                        let hpFrac = CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))
+                        let shieldFrac = min(1.0, CGFloat(vital.shield) / CGFloat(max(1, vital.maxHP)))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.76)).frame(width: barW, height: 6.5 * pose.scale)
+                            Capsule()
+                                .fill(alive ? (hpFrac <= 0.25 ? Color.orange : Color.green) : Color.red)
+                                .frame(width: max(0, barW * hpFrac), height: 6.5 * pose.scale)
+                            if vital.shield > 0 && alive {
                                 Capsule()
-                                    .fill(alive ? (hpFrac <= 0.25 ? Color.orange : Color.green) : Color.red)
-                                    .frame(width: max(0, barW * hpFrac), height: 6 * pose.scale)
-                                if vital.shield > 0 && alive {
-                                    Capsule()
-                                        .fill(Color.cyan.opacity(0.90))
-                                        .frame(width: max(3, barW * shieldFrac), height: 2.6 * pose.scale)
-                                        .offset(y: -1.8 * pose.scale)
-                                }
+                                    .fill(Color.cyan.opacity(0.94))
+                                    .frame(width: max(3, barW * shieldFrac), height: 2.6 * pose.scale)
+                                    .offset(y: -2.0 * pose.scale)
                             }
+                            Capsule().stroke(Color.white.opacity(0.45), lineWidth: 0.7).frame(width: barW, height: 6.5 * pose.scale)
                         }
-                        HStack(spacing: 3) {
-                            Text(badgeGlyph)
-                                .font(.system(size: 9 * pose.scale))
-                            Text(hero.name)
-                                .font(.system(size: 11 * pose.scale, weight: .heavy, design: .rounded))
-                                .lineLimit(1)
-                            Text("★\(hero.personalScore)")
-                                .font(.system(size: 10 * pose.scale, weight: .black, design: .rounded))
-                                .foregroundStyle(MiniGamePalette.goldBright)
-                            if hero.batteries > 0 {
-                                Text("⚡\(hero.batteries)")
-                                    .font(.system(size: 9 * pose.scale, weight: .black))
-                                    .foregroundStyle(.yellow)
-                            }
-                            if forgeTotal > 0 {
-                                Text("+\(forgeTotal)")
-                                    .font(.system(size: 9 * pose.scale, weight: .black))
-                                    .foregroundStyle(.cyan)
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7 * pose.scale).padding(.vertical, 2 * pose.scale)
-                        .background(.black.opacity(0.74), in: Capsule())
-                        .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
+                        .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                     }
                 }
-                .position(x: screenFoot.x, y: screenFoot.y - ((alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 62 : 46) * pose.scale * camScale)
+                .position(x: headPt.x, y: max(112, headPt.y - 6 * camScale))
+                .zIndex(Double(drawY) + 0.2)
+
+                // Compact Foot Nameplate Pill cleanly below hero boots (never covers body or HP bar!)
+                HStack(spacing: 3) {
+                    Text(badgeGlyph)
+                        .font(.system(size: 9 * pose.scale))
+                    Text(hero.name)
+                        .font(.system(size: 10.5 * pose.scale, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                    Text("★\(hero.personalScore)")
+                        .font(.system(size: 9.5 * pose.scale, weight: .black, design: .rounded))
+                        .foregroundStyle(MiniGamePalette.goldBright)
+                    if hero.batteries > 0 {
+                        Text("⚡\(hero.batteries)")
+                            .font(.system(size: 8.5 * pose.scale, weight: .black))
+                            .foregroundStyle(.yellow)
+                    }
+                    if forgeTotal > 0 {
+                        Text("+\(forgeTotal)")
+                            .font(.system(size: 8.5 * pose.scale, weight: .black))
+                            .foregroundStyle(.cyan)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6.5 * pose.scale).padding(.vertical, 1.8 * pose.scale)
+                .background(.black.opacity(0.76), in: Capsule())
+                .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
+                .position(x: screenFoot.x, y: screenFoot.y + 13 * pose.scale * camScale)
                 .zIndex(Double(drawY))
             } else {
-                // Enlarged Grounded Minion Actor with Row Role, Live Tank HP Bar, Charge Motion & Owner Identity
+                // Grounded Minion Actor with ALWAYS-visible unified overhead HP Bar & compact foot owner pill
                 let minionUUID = UUID(uuidString: pose.id)
                 let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
                 let maxMHP = minionUUID.flatMap { lane?.minionMaxHP[$0] } ?? max(1, curMHP)
@@ -1868,11 +1865,16 @@ private struct AutoChessStageObservedCanvas: View {
                 let teamColor = eng.state.config.mode.isTeamMode
                     ? AutoChessTeamTheme.color(for: pose.teamIndex)
                     : MiniGamePalette.side(eng.state.heroes.firstIndex(where: { $0.id == pose.ownerID }) ?? 0)
-                let h = 104 * pose.scale
                 let tierRim: Color = pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? Color.cyan : teamColor)
                 let starsText = String(repeating: "★", count: min(3, max(1, pose.star)))
+                let mProfile = VoxelSculptedLibrary.creatureProfile(for: pose.species, isBoss: false)
+                let hopZ: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.58 : 0.26) * Double(pose.scale)) : 0
+                let mEffScale = 0.27 * Float(pose.scale) * (pose.star >= 3 ? 1.15 : 1.0) * mProfile.scaleMultiplier(forIsBoss: false)
+                let mHeadZ = mProfile.heightVoxels * mEffScale + hopZ + 0.25
+                let mHeadPt = camera.projectLogical(CGPoint(x: drawX, y: drawY), worldZ: mHeadZ)
 
-                VStack(spacing: 2) {
+                // Unified OVERHEAD Minion HP Bar + Status Badge!
+                VStack(spacing: 1.5) {
                     if minionAlive && pose.motion == .exposed {
                         Text("⚠受压")
                             .font(.system(size: 8.5, weight: .black))
@@ -1880,61 +1882,62 @@ private struct AutoChessStageObservedCanvas: View {
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Color.orange.opacity(0.92), in: Capsule())
                     } else if pose.star >= 3 {
-                        Text("👑")
-                            .font(.system(size: 15))
-                            .offset(y: 4)
+                        Text("👑").font(.system(size: 13))
                     }
-                    // 3D Voxel Minion renders inside Metal; keep matching spacer for HP bar & power pill alignment!
-                    Color.clear
-                        .frame(width: h * 0.80, height: h)
-
-                    if minionAlive && curMHP < maxMHP {
-                        let mBarW: CGFloat = max(48, 66 * pose.scale)
+                    if minionAlive {
+                        let mBarW: CGFloat = max(48, 64 * pose.scale)
                         let frac = CGFloat(curMHP) / CGFloat(max(1, maxMHP))
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.black.opacity(0.68)).frame(width: mBarW, height: 4.5)
+                            Capsule().fill(Color.black.opacity(0.76)).frame(width: mBarW, height: 5.0)
                             Capsule()
                                 .fill(frac > 0.4 ? Color.mint : Color.orange)
-                                .frame(width: max(0, mBarW * frac), height: 4.5)
+                                .frame(width: max(0, mBarW * frac), height: 5.0)
+                            Capsule().stroke(Color.white.opacity(0.4), lineWidth: 0.6).frame(width: mBarW, height: 5.0)
                         }
+                        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
                     }
-
-                    // Role + Ownership + Star Tier + Combat Power Pill
-                    HStack(spacing: 3) {
-                        Circle()
-                            .fill(teamColor)
-                            .frame(width: 6, height: 6)
-                        Text(badgeGlyph)
-                            .font(.system(size: 8.5))
-                        Text(pose.ownerName)
-                            .font(.system(size: 10, weight: .heavy, design: .rounded))
-                            .lineLimit(1)
-                        Text(starsText)
-                            .font(.system(size: 10, weight: .black))
-                            .foregroundStyle(pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? .cyan : .yellow))
-                        Text("⚔\(pose.power)")
-                            .font(.system(size: 9, weight: .black, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.white.opacity(0.9))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Color.black.opacity(0.78), in: Capsule())
-                    .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.8 : 1.1))
-                    .opacity(minionAlive ? 1.0 : 0.45)
                 }
-                .position(x: screenFoot.x, y: screenFoot.y - h * 0.42 * camScale)
+                .position(x: mHeadPt.x, y: max(112, mHeadPt.y - 5 * camScale))
+                .zIndex(Double(drawY) + 0.2)
+
+                // Compact Owner + Star + Power Pill cleanly below feet
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(teamColor)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(badgeGlyph)
+                        .font(.system(size: 8))
+                    Text(pose.ownerName)
+                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                    Text(starsText)
+                        .font(.system(size: 9.5, weight: .black))
+                        .foregroundStyle(pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? .cyan : .yellow))
+                    Text("⚔\(pose.power)")
+                        .font(.system(size: 8.5, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(Color.black.opacity(0.78), in: Capsule())
+                .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.6 : 1.0))
+                .opacity(minionAlive ? 1.0 : 0.45)
+                .position(x: screenFoot.x, y: screenFoot.y + 11 * pose.scale * camScale)
                 .zIndex(Double(drawY))
             }
         }
 
-        // 2. Multi-Species Mob Wave Actors
+        // 2. Multi-Species Mob Wave Actors — Unified Overhead HP Bar projected at real 3D head height!
         ForEach(choreographer.mobs) { mob in
             let laneScale: CGFloat = battle.lanes.count >= 3 ? 0.74 : (battle.lanes.count == 2 ? 0.86 : 0.94)
-            let h = 84 * laneScale
-            let mobFoot = camera.projectLogical(CGPoint(x: mob.x, y: mob.y))
-            VStack(spacing: 2) {
-                if !mob.dead {
+            let mobFloatScale: Float = battle.lanes.count >= 3 ? 0.76 : (battle.lanes.count == 2 ? 0.88 : 0.96)
+            let mobProfile = VoxelSculptedLibrary.creatureProfile(for: mob.species, isBoss: false)
+            let mobEffScale = 0.24 * mobFloatScale * mobProfile.scaleMultiplier(forIsBoss: false)
+            let mobHeadZ = mobProfile.heightVoxels * mobEffScale + 0.25
+            let mobHeadPt = camera.projectLogical(CGPoint(x: mob.x, y: mob.y), worldZ: mobHeadZ)
+            if !mob.dead {
+                VStack(spacing: 1.5) {
                     if mob.isIntruder {
                         Text("💥空降!")
                             .font(.system(size: 8.5, weight: .black, design: .rounded))
@@ -1944,20 +1947,20 @@ private struct AutoChessStageObservedCanvas: View {
                             .overlay(Capsule().stroke(Color.yellow, lineWidth: 1))
                     }
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.black.opacity(0.65)).frame(width: 56 * laneScale, height: 5)
+                        let mW = 54 * laneScale
+                        Capsule().fill(Color.black.opacity(0.74)).frame(width: mW, height: 5.5)
                         Capsule().fill(Color.orange)
-                            .frame(width: max(0, 56 * laneScale * CGFloat(max(0, mob.hp)) / CGFloat(max(1, mob.maxHP))), height: 5)
+                            .frame(width: max(0, mW * CGFloat(max(0, mob.hp)) / CGFloat(max(1, mob.maxHP))), height: 5.5)
+                        Capsule().stroke(Color.white.opacity(0.38), lineWidth: 0.6).frame(width: mW, height: 5.5)
                     }
+                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
                 }
-                // 3D Voxel Mob renders inside Metal; keep matching spacer for HP bar!
-                Color.clear
-                    .frame(width: h * 0.72, height: h)
+                .position(x: mobHeadPt.x, y: max(112, mobHeadPt.y - 5 * camScale))
+                .zIndex(Double(mob.y) + 0.2)
             }
-            .position(x: mobFoot.x, y: mobFoot.y - h * 0.38 * camScale)
-            .zIndex(Double(mob.y))
         }
 
-        // 3. Boss Actors + Real 4-Preset 3D Perspective Pixel Shields (`back` behind Boss, `front` in front!)
+        // 3. Boss Actors — Unified Overhead HP Bar projected directly above Boss head / shield (tracks entrance drop!)
         ForEach(battle.lanes) { lane in
             if lane.mobHP <= 0 || battle.kind == .teamShowdown {
                 let baseBossPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
@@ -1982,44 +1985,51 @@ private struct AutoChessStageObservedCanvas: View {
                 let bHurt: Float = bHurtAge.map { ($0 >= 0 && $0 < 0.32) ? Float(1.0 - $0 / 0.32) : 0 } ?? 0
                 let bHurtDx: CGFloat = bHurt > 0.01 ? -bDirX * CGFloat(sin(Double(bHurt) * Double.pi) * 16.0) : 0
                 let bPos = CGPoint(x: baseBossPos.x + bLungeDx + bHurtDx, y: baseBossPos.y)
-                let bossFoot = camera.projectLogical(bPos)
-                let bossH: CGFloat = {
-                    if battle.kind == .finalBoss { return 360 }
-                    if battle.kind == .teamShowdown { return 185 }
-                    if battle.lanes.count >= 3 { return 175 }
-                    if battle.lanes.count == 2 { return 225 }
-                    return 275
+                let bossScaleFloat: Float = {
+                    if battle.kind == .finalBoss { return 0.50 }
+                    if battle.kind == .teamShowdown { return 0.34 }
+                    if battle.lanes.count >= 3 { return 0.31 }
+                    if battle.lanes.count == 2 { return 0.39 }
+                    return 0.48
                 }()
+                let dropOffsetZ: Float = {
+                    guard let ent = choreographer.bossEnteredAt[lane.laneIndex] else { return 0 }
+                    let age = now.timeIntervalSince(ent)
+                    guard age >= 0 && age < 0.45 else { return 0 }
+                    let k = Float(age / 0.45)
+                    return (1.0 - k * k) * 11.0
+                }()
+                let bossProfile = VoxelSculptedLibrary.creatureProfile(for: lane.bossSpecies, isBoss: true)
+                let bossEffScale = bossScaleFloat * bossProfile.scaleMultiplier(forIsBoss: true)
+                let bossHeadVoxels = lane.shieldActive ? max(bossProfile.heightVoxels, 27.5) : bossProfile.heightVoxels
+                let bossHeadZ = bossHeadVoxels * bossEffScale + dropOffsetZ + 0.8
+                let bossHeadPt = camera.projectLogical(bPos, worldZ: bossHeadZ)
 
-                // 3D Voxel Boss & spherical dual-ring shield render inside Metal; keep matching spacer for overhead vitals!
-                // Boss body & overhead bar (shield prompt cleanly stacked ABOVE HP bar — zero overlap!)
-                VStack(spacing: 5) {
+                VStack(spacing: 4) {
                     if lane.shieldActive && !lane.completed {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.shield.fill")
                             Text("⚡ 答题破盾")
                         }
-                        .font(.system(size: battle.lanes.count >= 3 ? 12 : 16, weight: .black, design: .rounded))
+                        .font(.system(size: battle.lanes.count >= 3 ? 11.5 : 15, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .padding(.horizontal, 11).padding(.vertical, 3.5)
                         .background(Color.purple.opacity(0.92), in: Capsule())
                         .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.8))
                         .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
                     }
                     if lane.completed {
                         Label("已击穿！", systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 20, weight: .black, design: .rounded))
+                            .font(.system(size: 19, weight: .black, design: .rounded))
                             .foregroundStyle(.yellow)
-                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .padding(.horizontal, 14).padding(.vertical, 5)
                             .background(.black.opacity(0.75), in: Capsule())
                     } else {
                         bossVitalsBadge(lane: lane, compact: battle.lanes.count >= 2)
                     }
-                    Color.clear
-                        .frame(width: bossH * 0.78, height: bossH)
                 }
-                .position(x: bossFoot.x, y: bossFoot.y - bossH * 0.48 * camScale)
-                .zIndex(Double(bPos.y))
+                .position(x: bossHeadPt.x, y: max(124, bossHeadPt.y - 16 * camScale))
+                .zIndex(Double(bPos.y) + 0.4)
             }
         }
     }

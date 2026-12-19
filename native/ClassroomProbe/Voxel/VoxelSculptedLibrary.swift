@@ -1402,205 +1402,736 @@ enum VoxelSculptedLibrary {
         return VoxelMesher.mesh(g, originOffset: SIMD3(-1.5, -1.5, -1.5), voxelScale: 1.0)
     }
 
-    // MARK: - 6. Combat Bosses, Monsters, Spherical Shields & Arena Props
+    // MARK: - 6. Combat Bosses, Monsters (All 22 Species Dedicated Sculpts!), Spherical Shields & Arena Props
+
+    struct VoxelCreatureProfile {
+        let animMode: Float
+        let animSpeed: Float
+        let animMoveOrWing: Float
+        let frontIsPosY: Bool
+        let isLargeMesh: Bool
+        let heightVoxels: Float
+
+        /// Scale adjustment when a large boss-chassis mesh spawns as a minion/mob, or a mob-chassis mesh spawns as a boss.
+        func scaleMultiplier(forIsBoss isBoss: Bool) -> Float {
+            if isLargeMesh && !isBoss { return 0.64 }
+            if !isLargeMesh && isBoss { return 1.48 }
+            return 1.0
+        }
+    }
+
+    static func creatureProfile(for species: String, isBoss: Bool = false) -> VoxelCreatureProfile {
+        switch species {
+        // Large Boss-chassis species (22×18×24 unless noted)
+        case "thornTreant":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.3, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "crystalGolem":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "mushroomKing":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.4, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "caveTroll":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "goblinWarlord":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.7, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "eclipseBehemoth":
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.1, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "ruinDragon":
+            return VoxelCreatureProfile(animMode: 10, animSpeed: 3.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        case "frostPhoenix":
+            return VoxelCreatureProfile(animMode: 10, animSpeed: 3.6, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+        // Mob/Minion-chassis species (12..16)
+        case "frostAlphaWolf":
+            return VoxelCreatureProfile(animMode: 4, animSpeed: 9.8, animMoveOrWing: 0.7, frontIsPosY: true, isLargeMesh: false, heightVoxels: 13)
+        case "wolf":
+            return VoxelCreatureProfile(animMode: 4, animSpeed: 10.5, animMoveOrWing: 0.7, frontIsPosY: true, isLargeMesh: false, heightVoxels: 11)
+        case "emberLizard":
+            return VoxelCreatureProfile(animMode: 4, animSpeed: 10.2, animMoveOrWing: 0.7, frontIsPosY: true, isLargeMesh: false, heightVoxels: 11)
+        case "stingWasp":
+            return VoxelCreatureProfile(animMode: 1, animSpeed: 16.0, animMoveOrWing: 2.6, frontIsPosY: false, isLargeMesh: false, heightVoxels: 12)
+        case "shadowOwl":
+            return VoxelCreatureProfile(animMode: 1, animSpeed: 9.5, animMoveOrWing: 2.9, frontIsPosY: false, isLargeMesh: false, heightVoxels: 13)
+        case "acornBandit":
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 10.5, animMoveOrWing: 0.6, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
+        case "goblinArcher":
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 9.5, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
+        case "goblinShaman":
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 8.6, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
+        case "stoneGuardian":
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 7.8, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
+        case "runeKnight":
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 8.8, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 16)
+        case "bubbleCrab":
+            return VoxelCreatureProfile(animMode: 7, animSpeed: 4.8, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 11)
+        case "brambleSprite":
+            return VoxelCreatureProfile(animMode: 7, animSpeed: 5.0, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
+        case "hopShroom":
+            return VoxelCreatureProfile(animMode: 7, animSpeed: 5.6, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 12)
+        case "slime":
+            return VoxelCreatureProfile(animMode: 7, animSpeed: 5.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 10)
+        default:
+            let low = species.lowercased()
+            if low.contains("wolf") || low.contains("hound") || low.contains("boar") || low.contains("lizard") {
+                return VoxelCreatureProfile(animMode: 4, animSpeed: 10.5, animMoveOrWing: 0.7, frontIsPosY: true, isLargeMesh: false, heightVoxels: 11)
+            }
+            if low.contains("dragon") || low.contains("phoenix") || low.contains("drake") {
+                return VoxelCreatureProfile(animMode: 10, animSpeed: 3.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            }
+            if isBoss {
+                return VoxelCreatureProfile(animMode: 3, animSpeed: 2.3, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            }
+            return VoxelCreatureProfile(animMode: 7, animSpeed: 5.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 11)
+        }
+    }
 
     static func buildSculptedBoss(species: String) -> VoxelMeshData {
-        let lower = species.lowercased()
-        var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
-
-        if lower.contains("treant") || lower.contains("thorn") || lower.contains("forest") || lower.contains("moss") {
-            let barkDark = VoxelCell(hex: 0x4A321F)
-            let barkMid = VoxelCell(hex: 0x6B482B)
-            let leafDark = VoxelCell(hex: 0x2F6E32, material: .foliage)
-            let leafBright = VoxelCell(hex: 0x58A646, material: .foliage)
-            let core = VoxelCell(hex: 0x66FF99, material: .emissive)
-            let amber = VoxelCell(hex: 0xFFCE45, material: .emissive)
-            // Gnarled root legs
-            g.fillBox(xRange: 4...7, yRange: 6...11, zRange: 0...5, barkDark)
-            g.fillBox(xRange: 14...17, yRange: 6...11, zRange: 0...5, barkDark)
-            // Bark torso
-            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 6...16) { x, y, z in
-                (x + y + z) % 3 == 0 ? barkDark : barkMid
-            }
-            // Glowing emerald heart core
-            g.fillBox(xRange: 9...12, yRange: 4...5, zRange: 10...12, core)
-            // Massive thorny arms
-            g.fillBox(xRange: 0...3, yRange: 6...11, zRange: 5...15, barkDark)
-            g.fillBox(xRange: 18...21, yRange: 6...11, zRange: 5...15, barkDark)
-            // Glowing eyes on face plate
-            g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 14...16, barkDark)
-            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 15...15, amber)
-            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 15...15, amber)
-            // Lush mossy crown canopy
-            g.fillSphere(cx: 11, cy: 9, cz: 19, rx: 8.5, ry: 6.5, rz: 4.5) { x, y, z, _ in
-                (z >= 20 || fHash(x, y, z) > 0.55) ? leafBright : leafDark
-            }
-            g.fillBox(xRange: 10...11, yRange: 8...9, zRange: 23...23, gold)
-            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
-
-        if lower.contains("frost") || lower.contains("ice") || lower.contains("crystal") || lower.contains("astral") || lower.contains("sky") {
-            let iceLight = VoxelCell(hex: 0xDDF4FF)
-            let iceMid = VoxelCell(hex: 0x7FBFE6)
-            let iceDark = VoxelCell(hex: 0x457CA8)
-            let core = VoxelCell(hex: 0x78FFFF, material: .emissive)
-            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...5, iceDark)
-            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...5, iceDark)
-            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 6...16) { x, y, z in
-                z >= 14 ? iceLight : ((x + z) % 3 == 0 ? iceDark : iceMid)
-            }
-            g.fillBox(xRange: 9...12, yRange: 4...5, zRange: 9...13, core)
-            g.fillBox(xRange: 0...3, yRange: 5...11, zRange: 6...17) { _, _, z in z >= 15 ? iceLight : iceMid }
-            g.fillBox(xRange: 18...21, yRange: 5...11, zRange: 6...17) { _, _, z in z >= 15 ? iceLight : iceMid }
-            g.fillBox(xRange: 7...14, yRange: 5...11, zRange: 17...20, iceLight)
-            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 18...19, core)
-            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 18...19, core)
-            // Crystal crown spikes
-            for sx in [6, 10, 11, 15] {
-                g.fillBox(xRange: sx...sx, yRange: 8...9, zRange: 21...23, sx == 10 || sx == 11 ? core : iceLight)
-            }
-            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
-
-        if lower.contains("dragon") || lower.contains("drake") || lower.contains("flame") || lower.contains("fire") || lower.contains("ember") {
-            let scaleDark = VoxelCell(hex: 0x7A1C1C)
-            let scaleBright = VoxelCell(hex: 0xC43628)
-            let belly = VoxelCell(hex: 0xE8B448)
-            let eye = VoxelCell(hex: 0xFFE466, material: .emissive)
-            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, scaleDark)
-            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, scaleDark)
-            g.fillBox(xRange: 5...16, yRange: 5...12, zRange: 5...15, scaleBright)
-            g.fillBox(xRange: 8...13, yRange: 4...5, zRange: 6...13, belly)
-            // Swept wings
-            g.fillBox(xRange: 0...4, yRange: 11...15, zRange: 10...20) { x, _, z in (x + z) % 2 == 0 ? scaleDark : scaleBright }
-            g.fillBox(xRange: 17...21, yRange: 11...15, zRange: 10...20) { x, _, z in (x + z) % 2 == 0 ? scaleDark : scaleBright }
-            // Head + horns + flame core
-            g.fillBox(xRange: 7...14, yRange: 3...11, zRange: 16...20, scaleBright)
-            g.fillBox(xRange: 8...13, yRange: 2...3, zRange: 16...18, scaleDark)
-            g.fillBox(xRange: 8...9, yRange: 3...3, zRange: 19...19, eye)
-            g.fillBox(xRange: 12...13, yRange: 3...3, zRange: 19...19, eye)
-            g.fillBox(xRange: 6...7, yRange: 8...10, zRange: 21...23, gold)
-            g.fillBox(xRange: 14...15, yRange: 8...10, zRange: 21...23, gold)
-            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
-
-        // Default: Obsidian Overlord (matches refined VoxelLab Boss!)
-        let ruby = VoxelCell(hex: 0xE6396B, material: .emissive)
-        let eyeMag = VoxelCell(hex: 0xFF3DA6, material: .emissive)
-        g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, obsidian)
-        g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, obsidian)
-        g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 5...15) { x, _, z in
-            z == 5 ? goldDark : ((x == 4 || x == 17) ? obsidian : violet)
-        }
-        // Glowing cyan chest diamond rune
-        g.fillBox(xRange: 9...12, yRange: 4...4, zRange: 9...12, glowCyan)
-        g.set(10, 4, 10, glowCyanBright); g.set(11, 4, 11, glowCyanBright)
-        // Ruby belt buckle
-        g.fillBox(xRange: 9...12, yRange: 4...4, zRange: 6...7, gold)
-        g.fillBox(xRange: 10...11, yRange: 4...4, zRange: 6...7, ruby)
-        // Layered pauldrons & heavy gauntlets
-        g.fillBox(xRange: 0...4, yRange: 5...12, zRange: 13...16, goldDark)
-        g.fillBox(xRange: 1...3, yRange: 6...11, zRange: 17...17, gold)
-        g.fillBox(xRange: 17...21, yRange: 5...12, zRange: 13...16, goldDark)
-        g.fillBox(xRange: 18...20, yRange: 6...11, zRange: 17...17, gold)
-        g.fillBox(xRange: 1...3, yRange: 6...11, zRange: 5...12, obsidian)
-        g.fillBox(xRange: 18...20, yRange: 6...11, zRange: 5...12, obsidian)
-        // Head, magenta eyes, golden crown & curved horns
-        g.fillBox(xRange: 6...15, yRange: 5...12, zRange: 16...20, obsidian)
-        g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 16...20, violet)
-        g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 18...18, eyeMag)
-        g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 18...18, eyeMag)
-        g.fillBox(xRange: 7...14, yRange: 6...10, zRange: 21...21, gold)
-        g.set(10, 5, 22, ruby); g.set(11, 5, 22, ruby)
-        g.fillBox(xRange: 4...5, yRange: 7...9, zRange: 20...23, gold)
-        g.fillBox(xRange: 16...17, yRange: 7...9, zRange: 20...23, gold)
-        return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+        buildSculptedCreature(species: species, isBoss: true)
     }
 
     static func buildSculptedMonster(species: String) -> VoxelMeshData {
-        let lower = species.lowercased()
+        buildSculptedCreature(species: species, isBoss: false)
+    }
 
-        if lower.contains("wolf") || lower.contains("hound") || lower.contains("boar") || lower.contains("beast") {
+    static func buildSculptedCreature(species: String, isBoss: Bool) -> VoxelMeshData {
+        switch species {
+        // ===== 1. 捣蛋史莱姆 (slime) =====
+        case "slime":
+            return buildSculptedSlime(hex: 0x3FD0F5)
+
+        // ===== 2. 蹦跳菇灵 (hopShroom) =====
+        case "hopShroom":
+            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 12)
+            let stem = VoxelCell(hex: 0xF2E7CE)
+            let stemShade = VoxelCell(hex: 0xD4C5A3)
+            let cap = VoxelCell(hex: 0xD64236)
+            let capDark = VoxelCell(hex: 0xA82822)
+            let spot = VoxelCell(hex: 0xFFF8E8)
+            g.fillBox(xRange: 4...7, yRange: 4...7, zRange: 0...5) { _, y, z in (z == 0 || y >= 7) ? stemShade : stem }
+            g.set(4, 3, 4, VoxelCell(hex: 0x241F22)); g.set(7, 3, 4, VoxelCell(hex: 0x241F22))
+            g.set(4, 3, 3, VoxelCell(hex: 0xFF9EB0)); g.set(7, 3, 3, VoxelCell(hex: 0xFF9EB0))
+            g.fillSphere(cx: 6, cy: 6, cz: 6.5, rx: 5.2, ry: 5.2, rz: 4.1) { x, y, z, _ in
+                guard z >= 6 else { return nil }
+                if z == 6 { return capDark }
+                return (fHash(x, y, z) > 0.78 && z >= 8) ? spot : cap
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 3. 橡果盗贼鼠 (acornBandit) =====
+        case "acornBandit":
+            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 14)
+            let fur = VoxelCell(hex: 0x9E6B47)
+            let furDark = VoxelCell(hex: 0x6E452B)
+            let belly = VoxelCell(hex: 0xDFBE9B)
+            let pink = VoxelCell(hex: 0xEFA4B0)
+            let mask = VoxelCell(hex: 0x2D262B)
+            let tunic = VoxelCell(hex: 0x523B2D)
+            let acornCap = VoxelCell(hex: 0x664024)
+            let acornRim = VoxelCell(hex: 0x4E3019)
+            let steel = VoxelCell(hex: 0xDDE6F0)
+            let eye = VoxelCell(hex: 0xFFD94A, material: .emissive)
+            // Feet & leather boots
+            g.fillBox(xRange: 3...4, yRange: 4...6, zRange: 0...2, furDark)
+            g.fillBox(xRange: 7...8, yRange: 4...6, zRange: 0...2, furDark)
+            // Body & thief tunic
+            g.fillBox(xRange: 3...8, yRange: 4...7, zRange: 3...7, tunic)
+            g.fillBox(xRange: 5...6, yRange: 3...3, zRange: 3...6, belly)
+            g.fillBox(xRange: 4...7, yRange: 3...3, zRange: 4...4, goldDark)
+            // Arms
+            g.fillBox(xRange: 1...2, yRange: 4...6, zRange: 4...7, fur)
+            g.fillBox(xRange: 9...10, yRange: 4...6, zRange: 4...7, fur)
+            // Gleaming bandit dagger in right paw
+            g.fillBox(xRange: 10...10, yRange: 2...3, zRange: 5...10, steel)
+            g.set(10, 3, 4, goldDark)
+            // Mouse head with eye mask & little snout facing -Y
+            g.fillBox(xRange: 3...8, yRange: 4...8, zRange: 8...11, fur)
+            g.fillBox(xRange: 3...8, yRange: 3...3, zRange: 9...10, mask)
+            g.set(4, 3, 9, eye); g.set(7, 3, 9, eye)
+            g.fillBox(xRange: 5...6, yRange: 2...2, zRange: 8...8, pink)
+            // Round pink-lined mouse ears poking out of acorn cap
+            g.fillBox(xRange: 1...2, yRange: 5...6, zRange: 10...12, fur)
+            g.set(2, 4, 11, pink)
+            g.fillBox(xRange: 9...10, yRange: 5...6, zRange: 10...12, fur)
+            g.set(9, 4, 11, pink)
+            // Textured Acorn-cap helmet with stem!
+            g.fillBox(xRange: 2...9, yRange: 3...9, zRange: 11...11, acornRim)
+            g.fillBox(xRange: 3...8, yRange: 4...8, zRange: 12...12, acornCap)
+            g.fillBox(xRange: 5...6, yRange: 6...7, zRange: 13...13, acornRim)
+            // Curved fluffy squirrel/mouse tail at +Y
+            g.fillBox(xRange: 5...6, yRange: 8...10, zRange: 3...5, furDark)
+            g.fillBox(xRange: 5...6, yRange: 10...11, zRange: 5...9, fur)
+            g.fillBox(xRange: 5...6, yRange: 9...10, zRange: 9...10, belly)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 4. 溪畔泡泡蟹 (bubbleCrab) =====
+        case "bubbleCrab":
+            var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 11)
+            let shell = VoxelCell(hex: 0xEB6547)
+            let shellDark = VoxelCell(hex: 0xBD3E2A)
+            let teal = VoxelCell(hex: 0x3FA5BF)
+            let cream = VoxelCell(hex: 0xF7DFC4)
+            let bubble = VoxelCell(hex: 0x7FE4FF, alpha: 190, material: .translucent)
+            let glint = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+            // 6 splayed crab legs
+            for ly in [4, 6, 8] {
+                g.fillBox(xRange: 0...2, yRange: ly...ly, zRange: 0...2, shellDark)
+                g.set(0, ly, 0, teal)
+                g.fillBox(xRange: 11...13, yRange: ly...ly, zRange: 0...2, shellDark)
+                g.set(13, ly, 0, teal)
+            }
+            // Wide domed carapace
+            g.fillSphere(cx: 6.5, cy: 6.0, cz: 3.5, rx: 4.8, ry: 3.6, rz: 2.6) { x, y, z, _ in
+                if z < 2 { return cream }
+                return (x + y + z) % 4 == 0 ? shellDark : ((x >= 5 && x <= 8 && z >= 5) ? teal : shell)
+            }
+            // Twin chunky forward pincer claws (-Y)
+            g.fillBox(xRange: 1...3, yRange: 1...3, zRange: 2...5, shell)
+            g.fillBox(xRange: 2...3, yRange: 0...0, zRange: 3...5, shellDark)
+            g.set(1, 1, 5, cream)
+            g.fillBox(xRange: 10...12, yRange: 1...3, zRange: 2...5, shell)
+            g.fillBox(xRange: 10...11, yRange: 0...0, zRange: 3...5, shellDark)
+            g.set(12, 1, 5, cream)
+            // Upright eye stalks
+            g.fillBox(xRange: 4...4, yRange: 3...3, zRange: 6...7, shellDark)
+            g.set(4, 2, 7, VoxelCell(hex: 0x1A1820)); g.set(4, 3, 7, cream)
+            g.fillBox(xRange: 9...9, yRange: 3...3, zRange: 6...7, shellDark)
+            g.set(9, 2, 7, VoxelCell(hex: 0x1A1820)); g.set(9, 3, 7, cream)
+            // Floating translucent soap bubbles hovering above shell!
+            g.fillBox(xRange: 6...7, yRange: 5...6, zRange: 8...9, bubble)
+            g.set(6, 5, 9, glint)
+            g.fillBox(xRange: 10...11, yRange: 6...7, zRange: 9...10, bubble)
+            g.set(10, 6, 10, glint)
+            g.set(3, 7, 8, bubble)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 5. 森林狼 (wolf) =====
+        case "wolf":
             var g = VoxelGrid(sizeX: 12, sizeY: 14, sizeZ: 11)
-            let fur = lower.contains("boar") ? VoxelCell(hex: 0x6A4E3B) : VoxelCell(hex: 0x6A727E)
-            let belly = VoxelCell(hex: 0xC8CDD4)
+            let fur = VoxelCell(hex: 0x6A727E)
+            let furDark = VoxelCell(hex: 0x434954)
+            let belly = VoxelCell(hex: 0xD2D8DF)
             let eye = VoxelCell(hex: 0xFFD24D, material: .emissive)
             for (lx, ly) in [(3, 2), (8, 2), (3, 9), (8, 9)] {
                 g.fillBox(xRange: lx...(lx + 1), yRange: ly...(ly + 1), zRange: 0...3, fur)
             }
-            g.fillBox(xRange: 3...8, yRange: 2...10, zRange: 3...7, fur)
+            g.fillBox(xRange: 3...8, yRange: 2...10, zRange: 3...7) { x, _, z in
+                (z == 7 && (x == 5 || x == 6)) ? furDark : fur
+            }
             g.fillBox(xRange: 4...7, yRange: 3...9, zRange: 3...3, belly)
+            // Head facing +Y
             g.fillBox(xRange: 4...7, yRange: 9...12, zRange: 6...9, fur)
             g.fillBox(xRange: 5...6, yRange: 13...13, zRange: 6...7, VoxelCell(hex: 0x262428))
+            g.set(5, 12, 6, belly); g.set(6, 12, 6, belly)
             g.set(4, 12, 8, eye); g.set(7, 12, 8, eye)
-            g.fillBox(xRange: 3...4, yRange: 10...10, zRange: 10...10, fur)
-            g.fillBox(xRange: 7...8, yRange: 10...10, zRange: 10...10, fur)
-            g.fillBox(xRange: 5...6, yRange: 0...1, zRange: 5...8, fur)
+            // Pointed wolf ears
+            g.fillBox(xRange: 3...4, yRange: 10...10, zRange: 10...10, furDark)
+            g.fillBox(xRange: 7...8, yRange: 10...10, zRange: 10...10, furDark)
+            // Bushy tail at -Y
+            g.fillBox(xRange: 5...6, yRange: 0...1, zRange: 5...8, furDark)
+            g.set(5, 0, 8, belly)
             return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -7, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
 
-        if lower.contains("goblin") || lower.contains("archer") || lower.contains("bandit") || lower.contains("imp") {
+        // ===== 6. 哥布林弓手 (goblinArcher) =====
+        case "goblinArcher":
             var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 14)
-            let skin = VoxelCell(hex: 0x5E9E47)
+            let skin = VoxelCell(hex: 0x5EA844)
+            let skinDark = VoxelCell(hex: 0x417A2F)
             let cloak = VoxelCell(hex: 0x5E4430)
-            let hood = VoxelCell(hex: 0x3D6A36)
+            let hood = VoxelCell(hex: 0x356134)
+            let eye = VoxelCell(hex: 0xFFD94A, material: .emissive)
             g.fillBox(xRange: 3...4, yRange: 5...7, zRange: 0...2, cloak)
             g.fillBox(xRange: 7...8, yRange: 5...7, zRange: 0...2, cloak)
             g.fillBox(xRange: 3...8, yRange: 4...7, zRange: 3...7, cloak)
+            g.fillBox(xRange: 4...7, yRange: 3...3, zRange: 5...5, goldDark)
+            // Quiver + arrow fletchings on back (+Y)
+            g.fillBox(xRange: 4...6, yRange: 8...9, zRange: 5...10, woodDark)
+            g.set(4, 9, 11, VoxelCell(hex: 0xEDE8DA)); g.set(6, 9, 11, VoxelCell(hex: 0xD44237))
+            // Goblin head + pointed ears sticking sideways!
             g.fillBox(xRange: 3...8, yRange: 4...8, zRange: 8...11, skin)
-            g.fillBox(xRange: 2...9, yRange: 4...9, zRange: 10...13, hood)
-            g.set(4, 3, 9, VoxelCell(hex: 0xFFD94A, material: .emissive))
-            g.set(7, 3, 9, VoxelCell(hex: 0xFFD94A, material: .emissive))
-            // Bow/blade
-            g.fillBox(xRange: 10...11, yRange: 4...5, zRange: 4...11, woodLight)
+            g.fillBox(xRange: 1...2, yRange: 5...6, zRange: 9...10, skinDark)
+            g.fillBox(xRange: 9...10, yRange: 5...6, zRange: 9...10, skinDark)
+            g.fillBox(xRange: 2...9, yRange: 4...9, zRange: 11...13, hood)
+            g.set(4, 3, 9, eye); g.set(7, 3, 9, eye)
+            // Curved wooden bow & nocked arrow on right side
+            g.fillBox(xRange: 10...10, yRange: 2...3, zRange: 3...11, woodLight)
+            g.set(9, 2, 11, woodLight); g.set(9, 2, 3, woodLight)
+            g.fillBox(xRange: 9...9, yRange: 3...3, zRange: 4...10, VoxelCell(hex: 0xEFECE4))
+            g.fillBox(xRange: 10...11, yRange: 0...2, zRange: 7...7, VoxelCell(hex: 0xDFE6EE))
             return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
 
-        if lower.contains("guardian") || lower.contains("golem") || lower.contains("stone") || lower.contains("rock") || lower.contains("knight") {
+        // ===== 7. 毒刺大黄蜂 (stingWasp) =====
+        case "stingWasp":
+            var g = VoxelGrid(sizeX: 16, sizeY: 12, sizeZ: 12)
+            let yellow = VoxelCell(hex: 0xF5BE28)
+            let black = VoxelCell(hex: 0x241E22)
+            let wing = VoxelCell(hex: 0xD8F2FF, alpha: 185, material: .translucent)
+            let eye = VoxelCell(hex: 0xFF3E3E, material: .emissive)
+            let venom = VoxelCell(hex: 0x7CFF48, material: .emissive)
+            // Striped thorax & abdomen
+            g.fillSphere(cx: 8, cy: 5.5, cz: 6, rx: 3.0, ry: 3.2, rz: 3.0) { _, y, z, _ in
+                (y + z) % 2 == 0 ? black : yellow
+            }
+            // Tail abdomen + sharp glowing toxic stinger at +Y
+            g.fillBox(xRange: 7...8, yRange: 8...10, zRange: 4...6) { _, y, _ in y % 2 == 0 ? black : yellow }
+            g.fillBox(xRange: 7...8, yRange: 11...11, zRange: 3...4, venom)
+            // Translucent buzzing wings (abs(x) > 2.6 from center 8)
+            g.fillBox(xRange: 0...4, yRange: 3...7, zRange: 7...9, wing)
+            g.fillBox(xRange: 11...15, yRange: 3...7, zRange: 7...9, wing)
+            // Crimson compound eyes + antennae
+            g.set(6, 2, 7, eye); g.set(9, 2, 7, eye)
+            g.fillBox(xRange: 6...6, yRange: 1...2, zRange: 9...10, black)
+            g.fillBox(xRange: 9...9, yRange: 1...2, zRange: 9...10, black)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -5, -2), voxelScale: 1.0)
+
+        // ===== 8. 荆棘藤蔓妖 (brambleSprite) =====
+        case "brambleSprite":
+            var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 14)
+            let vineDark = VoxelCell(hex: 0x26562D, material: .foliage)
+            let vineMid = VoxelCell(hex: 0x458A3C, material: .foliage)
+            let bark = VoxelCell(hex: 0x5E3E26)
+            let lime = VoxelCell(hex: 0x8BFF4A, material: .emissive)
+            let rose = VoxelCell(hex: 0xEB425D, material: .emissive)
+            // Twisted root feet
+            g.fillBox(xRange: 4...5, yRange: 5...7, zRange: 0...2, bark)
+            g.fillBox(xRange: 8...9, yRange: 5...7, zRange: 0...2, bark)
+            // Leafy core body wrapped in dark bramble coils
+            g.fillSphere(cx: 6.5, cy: 6.0, cz: 6.0, rx: 3.8, ry: 3.4, rz: 4.0) { x, y, z, _ in
+                if (x + z) % 3 == 0 { return bark }
+                return fHash(x, y, z) > 0.5 ? vineMid : vineDark
+            }
+            // Vine tendril arms reaching outward
+            g.fillBox(xRange: 0...2, yRange: 4...6, zRange: 5...8, vineMid)
+            g.set(0, 3, 8, lime)
+            g.fillBox(xRange: 11...13, yRange: 4...6, zRange: 5...8, vineMid)
+            g.set(13, 3, 8, lime)
+            // Glowing lime eyes (-Y)
+            g.set(5, 2, 7, lime); g.set(8, 2, 7, lime)
+            // Jagged thorn crown + glowing crimson rosebud on top!
+            for tx in [4, 6, 8, 10] {
+                g.fillBox(xRange: tx...tx, yRange: 5...7, zRange: 10...12, vineDark)
+            }
+            g.fillBox(xRange: 6...7, yRange: 5...6, zRange: 12...13, rose)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 9. 哥布林萨满 (goblinShaman) =====
+        case "goblinShaman":
+            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 15)
+            let skin = VoxelCell(hex: 0x56A142)
+            let robe = VoxelCell(hex: 0x4E2C73)
+            let robeTrim = VoxelCell(hex: 0x8F4DD4)
+            let bone = VoxelCell(hex: 0xEDE5CF)
+            let teal = VoxelCell(hex: 0x58F2E8, material: .emissive)
+            let orb = VoxelCell(hex: 0xD26BFF, material: .emissive)
+            // Shaman robe
+            g.fillBox(xRange: 3...8, yRange: 4...8, zRange: 0...7) { _, _, z in z == 0 ? robeTrim : robe }
+            g.fillBox(xRange: 5...6, yRange: 3...3, zRange: 1...6, robeTrim)
+            // Goblin face + sideways green ears
+            g.fillBox(xRange: 3...8, yRange: 4...8, zRange: 8...11, skin)
+            g.fillBox(xRange: 1...2, yRange: 5...6, zRange: 9...10, skin)
+            g.fillBox(xRange: 9...10, yRange: 5...6, zRange: 9...10, skin)
+            g.set(4, 3, 9, teal); g.set(7, 3, 9, teal)
+            // Bone skull / feather tribal headdress!
+            g.fillBox(xRange: 3...8, yRange: 3...8, zRange: 11...12, bone)
+            g.fillBox(xRange: 4...4, yRange: 7...8, zRange: 13...14, robeTrim)
+            g.fillBox(xRange: 7...7, yRange: 7...8, zRange: 13...14, VoxelCell(hex: 0xF05248))
+            // Tall crooked shaman totem staff with glowing violet orb!
+            g.fillBox(xRange: 10...10, yRange: 3...4, zRange: 1...11, woodDark)
+            g.fillBox(xRange: 9...11, yRange: 2...4, zRange: 12...14, orb)
+            g.set(10, 2, 13, VoxelCell(hex: 0xFFFFFF, material: .emissive))
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 10. 灰烬火蜥蜴 (emberLizard) =====
+        case "emberLizard":
+            var g = VoxelGrid(sizeX: 12, sizeY: 16, sizeZ: 11)
+            let scaleDark = VoxelCell(hex: 0x3D2528)
+            let scaleRed = VoxelCell(hex: 0xA83226)
+            let belly = VoxelCell(hex: 0xE68A39)
+            let magma = VoxelCell(hex: 0xFF6B1A, material: .emissive)
+            let flame = VoxelCell(hex: 0xFFE14D, material: .emissive)
+            // 4 clawed legs
+            for (lx, ly) in [(2, 4), (8, 4), (2, 10), (8, 10)] {
+                g.fillBox(xRange: lx...(lx + 1), yRange: ly...(ly + 1), zRange: 0...3, scaleDark)
+            }
+            // Low volcanic lizard body
+            g.fillBox(xRange: 3...8, yRange: 4...11, zRange: 2...6) { _, _, z in z >= 5 ? scaleRed : scaleDark }
+            g.fillBox(xRange: 4...7, yRange: 5...10, zRange: 2...2, belly)
+            // Glowing molten dorsal spine spikes!
+            for sy in [5, 7, 9, 11] {
+                g.fillBox(xRange: 5...6, yRange: sy...sy, zRange: 7...8, sy % 4 == 1 ? flame : magma)
+            }
+            // Lizard head facing +Y with fiery eyes
+            g.fillBox(xRange: 4...7, yRange: 11...15, zRange: 3...6, scaleRed)
+            g.fillBox(xRange: 5...6, yRange: 14...15, zRange: 3...4, scaleDark)
+            g.set(4, 13, 6, flame); g.set(7, 13, 6, flame)
+            // Curling tail with blazing flame tip at -Y
+            g.fillBox(xRange: 5...6, yRange: 1...3, zRange: 3...5, scaleDark)
+            g.fillBox(xRange: 4...7, yRange: 0...1, zRange: 5...7, magma)
+            g.fillBox(xRange: 5...6, yRange: 0...1, zRange: 8...9, flame)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -8, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 11. 影翼夜枭 (shadowOwl) =====
+        case "shadowOwl":
+            var g = VoxelGrid(sizeX: 16, sizeY: 10, sizeZ: 13)
+            let plume = VoxelCell(hex: 0x3D315C)
+            let chest = VoxelCell(hex: 0x67568C)
+            let wingDark = VoxelCell(hex: 0x261D3D)
+            let wingTip = VoxelCell(hex: 0x6C82C9)
+            let eye = VoxelCell(hex: 0xFFE454, material: .emissive)
+            g.fillSphere(cx: 8, cy: 5, cz: 6, rx: 3.3, ry: 3.0, rz: 4.0) { _, y, z, _ in
+                (y < 4 && z <= 6) ? chest : plume
+            }
+            // Wide shadowy wings with indigo-cyan tips
+            g.fillBox(xRange: 0...4, yRange: 4...6, zRange: 5...10) { x, _, _ in x <= 1 ? wingTip : wingDark }
+            g.fillBox(xRange: 11...15, yRange: 4...6, zRange: 5...10) { x, _, _ in x >= 14 ? wingTip : wingDark }
+            // Ear tufts
+            g.fillBox(xRange: 5...6, yRange: 4...5, zRange: 10...12, wingDark)
+            g.fillBox(xRange: 9...10, yRange: 4...5, zRange: 10...12, wingDark)
+            // Piercing golden owl eyes & hooked golden beak
+            g.set(6, 2, 7, eye); g.set(9, 2, 7, eye)
+            g.fillBox(xRange: 7...8, yRange: 1...2, zRange: 6...6, gold)
+            g.set(7, 1, 5, goldDark)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -5, -2), voxelScale: 1.0)
+
+        // ===== 12. 石像守卫 (stoneGuardian) =====
+        case "stoneGuardian":
             var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 15)
+            let moss = VoxelCell(hex: 0x4E8E43, material: .foliage)
             g.fillBox(xRange: 3...5, yRange: 4...8, zRange: 0...3, stoneDark)
             g.fillBox(xRange: 8...10, yRange: 4...8, zRange: 0...3, stoneDark)
-            g.fillBox(xRange: 2...11, yRange: 3...9, zRange: 4...10, stoneMid)
+            g.fillBox(xRange: 2...11, yRange: 3...9, zRange: 4...10) { x, y, z in
+                (z == 10 && fHash(x, y, z) > 0.72) ? moss : stoneMid
+            }
             g.fillBox(xRange: 5...8, yRange: 2...3, zRange: 6...8, glowCyan)
             g.fillBox(xRange: 0...2, yRange: 4...8, zRange: 4...11, stoneDark)
             g.fillBox(xRange: 11...13, yRange: 4...8, zRange: 4...11, stoneDark)
             g.fillBox(xRange: 4...9, yRange: 4...8, zRange: 11...14, stoneLight)
             g.set(5, 3, 12, glowCyanBright); g.set(8, 3, 12, glowCyanBright)
             return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
 
-        if lower.contains("owl") || lower.contains("wasp") || lower.contains("bat") || lower.contains("bird") || lower.contains("fly") {
-            var g = VoxelGrid(sizeX: 16, sizeY: 10, sizeZ: 12)
-            let body = lower.contains("wasp") ? VoxelCell(hex: 0xF0B428) : VoxelCell(hex: 0x4E4266)
-            let wing = lower.contains("wasp") ? VoxelCell(hex: 0xD8F2FF, material: .translucent) : VoxelCell(hex: 0x352B4A)
-            let eye = VoxelCell(hex: 0xFFEA6E, material: .emissive)
-            g.fillSphere(cx: 8, cy: 5, cz: 6, rx: 3.2, ry: 3.0, rz: 3.6) { _, _, z, _ in
-                (lower.contains("wasp") && z % 2 == 0) ? VoxelCell(hex: 0x262020) : body
+        // ===== 13. 符文铠甲兵 (runeKnight) =====
+        case "runeKnight":
+            var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 16)
+            let plate = VoxelCell(hex: 0x4A566B)
+            let plateDark = VoxelCell(hex: 0x2F3747)
+            let trim = VoxelCell(hex: 0x99B2CC)
+            let rune = VoxelCell(hex: 0x5CEEFF, material: .emissive)
+            // Armored greaves
+            g.fillBox(xRange: 4...5, yRange: 4...7, zRange: 0...3, plateDark)
+            g.fillBox(xRange: 8...9, yRange: 4...7, zRange: 0...3, plateDark)
+            // Cuirass with glowing cyan rune lines
+            g.fillBox(xRange: 3...10, yRange: 4...8, zRange: 4...10, plate)
+            g.fillBox(xRange: 6...7, yRange: 3...3, zRange: 5...9, rune)
+            g.set(4, 3, 8, rune); g.set(9, 3, 8, rune)
+            // Crested knight great-helm + glowing visor slit
+            g.fillBox(xRange: 4...9, yRange: 4...8, zRange: 11...14, plate)
+            g.fillBox(xRange: 5...8, yRange: 3...3, zRange: 12...12, rune)
+            g.fillBox(xRange: 6...7, yRange: 4...9, zRange: 15...15, trim)
+            // Heater shield with rune emblem on left arm
+            g.fillBox(xRange: 0...2, yRange: 2...6, zRange: 4...10, plateDark)
+            g.set(1, 1, 7, rune); g.set(1, 1, 6, rune); g.set(1, 1, 8, rune)
+            // Runic broadsword in right hand
+            g.fillBox(xRange: 11...12, yRange: 4...6, zRange: 6...10, plate)
+            g.fillBox(xRange: 12...12, yRange: 2...3, zRange: 6...15, trim)
+            g.set(12, 1, 10, rune); g.set(12, 1, 12, rune); g.set(12, 1, 14, rune)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 14. 晶核魔像 (crystalGolem) =====
+        case "crystalGolem":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let basalt = VoxelCell(hex: 0x3A3F54)
+            let basaltDark = VoxelCell(hex: 0x252838)
+            let amethyst = VoxelCell(hex: 0x9C5CFF)
+            let crystal = VoxelCell(hex: 0x5CEEFF, material: .emissive)
+            let iceLight = VoxelCell(hex: 0xC8F7FF)
+            // Heavy stone legs
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...5, basaltDark)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...5, basaltDark)
+            // Basalt torso + giant glowing cyan chest core
+            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 6...16) { x, y, z in
+                (x + y + z) % 4 == 0 ? basaltDark : basalt
             }
-            g.fillBox(xRange: 0...4, yRange: 4...6, zRange: 6...9, wing)
-            g.fillBox(xRange: 11...15, yRange: 4...6, zRange: 6...9, wing)
-            g.set(6, 2, 7, eye); g.set(9, 2, 7, eye)
-            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -5, -2), voxelScale: 1.0)
-        }
+            g.fillBox(xRange: 9...12, yRange: 4...4, zRange: 9...13, crystal)
+            g.fillBox(xRange: 10...11, yRange: 3...3, zRange: 10...12, iceLight)
+            // Massive crystal-studded fists
+            g.fillBox(xRange: 0...3, yRange: 5...11, zRange: 5...15, basalt)
+            g.fillBox(xRange: 18...21, yRange: 5...11, zRange: 5...15, basalt)
+            // Jagged cyan & violet crystal clusters erupting from shoulders & back!
+            g.fillBox(xRange: 1...3, yRange: 7...10, zRange: 16...22, crystal)
+            g.fillBox(xRange: 3...5, yRange: 10...13, zRange: 16...20, amethyst)
+            g.fillBox(xRange: 18...20, yRange: 7...10, zRange: 16...22, crystal)
+            g.fillBox(xRange: 16...18, yRange: 10...13, zRange: 16...20, amethyst)
+            g.fillBox(xRange: 9...12, yRange: 12...15, zRange: 14...21, amethyst)
+            // Head + crystal crest
+            g.fillBox(xRange: 7...14, yRange: 5...11, zRange: 16...20, basalt)
+            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 18...18, crystal)
+            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 18...18, crystal)
+            g.fillBox(xRange: 9...12, yRange: 7...9, zRange: 21...23, crystal)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
 
-        if lower.contains("shroom") || lower.contains("mushroom") {
-            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 12)
-            let stem = VoxelCell(hex: 0xF0E6CE)
-            let cap = VoxelCell(hex: 0xD4443A)
-            let spot = VoxelCell(hex: 0xFFF7E8)
-            g.fillBox(xRange: 4...7, yRange: 4...7, zRange: 0...5, stem)
-            g.set(4, 3, 4, VoxelCell(hex: 0x262020)); g.set(7, 3, 4, VoxelCell(hex: 0x262020))
-            g.fillSphere(cx: 6, cy: 6, cz: 6.5, rx: 5.2, ry: 5.2, rz: 4.0) { x, y, z, _ in
-                guard z >= 6 else { return nil }
-                return (fHash(x, y, z) > 0.80 && z >= 8) ? spot : cap
+        // ===== 15. 暗霜狼王 (frostAlphaWolf) =====
+        case "frostAlphaWolf":
+            var g = VoxelGrid(sizeX: 12, sizeY: 16, sizeZ: 13)
+            let fur = VoxelCell(hex: 0x354266)
+            let furDark = VoxelCell(hex: 0x212945)
+            let frost = VoxelCell(hex: 0xDDF4FF)
+            let ice = VoxelCell(hex: 0x62E6FF, material: .emissive)
+            // Sturdy alpha legs
+            for (lx, ly) in [(2, 3), (8, 3), (2, 10), (8, 10)] {
+                g.fillBox(xRange: lx...(lx + 1), yRange: ly...(ly + 1), zRange: 0...3, furDark)
             }
-            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
-        }
+            // Broad dire wolf torso
+            g.fillBox(xRange: 2...9, yRange: 3...11, zRange: 3...8, fur)
+            g.fillBox(xRange: 4...7, yRange: 4...10, zRange: 3...3, frost)
+            // Jagged frosted ice-crystal mane & dorsal spikes!
+            g.fillBox(xRange: 1...10, yRange: 8...11, zRange: 6...10, frost)
+            for sy in [5, 7, 9] {
+                g.fillBox(xRange: 5...6, yRange: sy...sy, zRange: 9...11, sy == 9 ? ice : frost)
+            }
+            // Wolf king head facing +Y with glowing ice-blue eyes & bared fangs
+            g.fillBox(xRange: 3...8, yRange: 11...14, zRange: 6...10, fur)
+            g.fillBox(xRange: 4...7, yRange: 15...15, zRange: 6...8, furDark)
+            g.set(4, 15, 6, frost); g.set(7, 15, 6, frost) // fangs
+            g.set(4, 14, 9, ice); g.set(7, 14, 9, ice)
+            g.fillBox(xRange: 3...3, yRange: 12...12, zRange: 11...12, furDark)
+            g.fillBox(xRange: 8...8, yRange: 12...12, zRange: 11...12, furDark)
+            // Frost-tipped sweeping dire tail at -Y
+            g.fillBox(xRange: 5...6, yRange: 0...2, zRange: 5...9, furDark)
+            g.fillBox(xRange: 4...7, yRange: 0...1, zRange: 8...10, frost)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -8, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
 
-        // Default: vibrant sculpted slime tinted by species hash
-        let palette: [UInt32] = [0x45C4F2, 0xE86452, 0x67C957, 0xA86CE8, 0xF5B63B]
-        let idx = abs(species.unicodeScalars.reduce(0) { $0 + Int($1.value) }) % palette.count
-        return buildSculptedSlime(hex: palette[idx])
+        // ===== 16. 巨冠菇王 (mushroomKing) =====
+        case "mushroomKing":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let stalk = VoxelCell(hex: 0xEDE0C4)
+            let stalkShade = VoxelCell(hex: 0xC9B491)
+            let capRed = VoxelCell(hex: 0xD6382E)
+            let capDark = VoxelCell(hex: 0x99201C)
+            let spot = VoxelCell(hex: 0xFFF3D4)
+            let cape = VoxelCell(hex: 0x7A1E3B)
+            let eye = VoxelCell(hex: 0xFFD84A, material: .emissive)
+            // Thick stubby fungal legs
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, stalkShade)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, stalkShade)
+            // Stout cream trunk torso + royal burgundy cape on back (+Y)
+            g.fillBox(xRange: 5...16, yRange: 5...12, zRange: 4...14) { _, y, _ in y >= 11 ? stalkShade : stalk }
+            g.fillBox(xRange: 5...16, yRange: 13...14, zRange: 2...13, cape)
+            // Chunky spore-encrusted arms
+            g.fillBox(xRange: 1...4, yRange: 6...11, zRange: 5...12, stalkShade)
+            g.fillBox(xRange: 17...20, yRange: 6...11, zRange: 5...12, stalkShade)
+            g.set(1, 5, 11, capRed); g.set(20, 5, 11, capRed)
+            // Grumpy amber eyes & mossy mustache/beard
+            g.fillBox(xRange: 7...9, yRange: 4...4, zRange: 11...12, eye)
+            g.fillBox(xRange: 12...14, yRange: 4...4, zRange: 11...12, eye)
+            g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 8...9, stalkShade)
+            // Colossal crimson umbrella mushroom cap with golden-cream spots!
+            g.fillSphere(cx: 11, cy: 9, cz: 15, rx: 10.2, ry: 8.2, rz: 6.2) { x, y, z, _ in
+                guard z >= 13 else { return nil }
+                if z == 13 { return capDark }
+                return (fHash(x, y, z) > 0.78 && z >= 16) ? spot : capRed
+            }
+            // Royal gold crown perched right on top of the mushroom cap!
+            g.fillBox(xRange: 8...13, yRange: 7...11, zRange: 21...22, gold)
+            g.set(8, 7, 23, gold); g.set(10, 7, 23, glowCyan); g.set(11, 7, 23, glowCyan); g.set(13, 7, 23, gold)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 17. 洞穴巨魔 (caveTroll) =====
+        case "caveTroll":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let hide = VoxelCell(hex: 0x5E7A56)
+            let hideDark = VoxelCell(hex: 0x3F5439)
+            let belly = VoxelCell(hex: 0x8CA179)
+            let leather = VoxelCell(hex: 0x5C3B24)
+            let moss = VoxelCell(hex: 0x4E8E43, material: .foliage)
+            let tusk = VoxelCell(hex: 0xF5EFE0)
+            let eye = VoxelCell(hex: 0xFFE145, material: .emissive)
+            let iron = VoxelCell(hex: 0x4A525E)
+            // Huge thick legs
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...5, hideDark)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...5, hideDark)
+            // Tattered leather loincloth & belt
+            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 5...7, leather)
+            // Hunched broad olive-green muscular torso + mossy back patches
+            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 8...16) { x, y, z in
+                (y >= 11 && fHash(x, y, z) > 0.72) ? moss : hide
+            }
+            g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 8...13, belly)
+            // Massive broad troll forearms
+            g.fillBox(xRange: 0...3, yRange: 5...11, zRange: 5...16, hideDark)
+            g.fillBox(xRange: 18...21, yRange: 5...11, zRange: 5...16, hideDark)
+            // Giant iron-spiked wooden cave club gripped in right hand!
+            g.fillBox(xRange: 19...20, yRange: 1...5, zRange: 7...18, woodDark)
+            g.fillBox(xRange: 18...21, yRange: 0...4, zRange: 14...20, woodMid)
+            g.set(17, 2, 16, iron); g.set(21, 1, 18, iron); g.set(19, 0, 19, iron)
+            // Hunched brow, fierce yellow eyes & protruding ivory underbite tusks!
+            g.fillBox(xRange: 7...14, yRange: 4...11, zRange: 16...20, hide)
+            g.fillBox(xRange: 7...14, yRange: 3...4, zRange: 19...20, hideDark) // heavy brow ridge
+            g.fillBox(xRange: 8...9, yRange: 3...3, zRange: 18...18, eye)
+            g.fillBox(xRange: 12...13, yRange: 3...3, zRange: 18...18, eye)
+            g.fillBox(xRange: 8...13, yRange: 3...3, zRange: 16...16, hideDark)
+            g.fillBox(xRange: 8...8, yRange: 2...3, zRange: 16...18, tusk) // left tusk
+            g.fillBox(xRange: 13...13, yRange: 2...3, zRange: 16...18, tusk) // right tusk
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 18. 哥布林战酋 (goblinWarlord) =====
+        case "goblinWarlord":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let skin = VoxelCell(hex: 0x52993D)
+            let armor = VoxelCell(hex: 0x3D434F)
+            let crimson = VoxelCell(hex: 0xBF2C2C)
+            let eye = VoxelCell(hex: 0xFFD94A, material: .emissive)
+            let steel = VoxelCell(hex: 0xD6E0EB)
+            let fuse = VoxelCell(hex: 0xFF9428, material: .emissive)
+            // Boots & greaves
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, armor)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, armor)
+            // Broad spiked warplate torso & crimson war-sash + cape
+            g.fillBox(xRange: 5...16, yRange: 5...12, zRange: 5...15, armor)
+            g.fillBox(xRange: 6...15, yRange: 4...4, zRange: 8...12, crimson)
+            g.fillBox(xRange: 5...16, yRange: 13...14, zRange: 3...15, crimson)
+            // Left arm holding round fuse bomb!
+            g.fillBox(xRange: 1...4, yRange: 5...10, zRange: 6...15, skin)
+            g.fillSphere(cx: 2.5, cy: 3.5, cz: 7.5, rx: 2.4, ry: 2.4, rz: 2.4) { _, _, _, _ in armor }
+            g.set(2, 3, 10, fuse); g.set(3, 3, 11, fuse)
+            // Right arm swinging massive notched battle-axe!
+            g.fillBox(xRange: 17...20, yRange: 5...10, zRange: 6...15, skin)
+            g.fillBox(xRange: 19...19, yRange: 2...4, zRange: 5...21, woodDark)
+            g.fillBox(xRange: 16...21, yRange: 1...3, zRange: 15...21, steel)
+            // Head, horned iron war-helm & long pointed green goblin ears!
+            g.fillBox(xRange: 7...14, yRange: 5...11, zRange: 15...19, skin)
+            g.fillBox(xRange: 4...6, yRange: 7...9, zRange: 16...18, skin) // left ear
+            g.fillBox(xRange: 15...17, yRange: 7...9, zRange: 16...18, skin) // right ear
+            g.fillBox(xRange: 7...14, yRange: 4...11, zRange: 19...21, armor)
+            g.fillBox(xRange: 6...7, yRange: 6...8, zRange: 21...23, gold)
+            g.fillBox(xRange: 14...15, yRange: 6...8, zRange: 21...23, gold)
+            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 17...17, eye)
+            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 17...17, eye)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 19. 千年古树精 (thornTreant) =====
+        case "thornTreant":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let barkDark = VoxelCell(hex: 0x4A321F)
+            let barkMid = VoxelCell(hex: 0x6B482B)
+            let leafDark = VoxelCell(hex: 0x2F6E32, material: .foliage)
+            let leafBright = VoxelCell(hex: 0x58A646, material: .foliage)
+            let core = VoxelCell(hex: 0x66FF99, material: .emissive)
+            let amber = VoxelCell(hex: 0xFFCE45, material: .emissive)
+            g.fillBox(xRange: 4...7, yRange: 6...11, zRange: 0...5, barkDark)
+            g.fillBox(xRange: 14...17, yRange: 6...11, zRange: 0...5, barkDark)
+            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 6...16) { x, y, z in
+                (x + y + z) % 3 == 0 ? barkDark : barkMid
+            }
+            g.fillBox(xRange: 9...12, yRange: 4...5, zRange: 10...12, core)
+            g.fillBox(xRange: 0...3, yRange: 6...11, zRange: 5...15, barkDark)
+            g.fillBox(xRange: 18...21, yRange: 6...11, zRange: 5...15, barkDark)
+            g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 14...16, barkDark)
+            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 15...15, amber)
+            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 15...15, amber)
+            g.fillSphere(cx: 11, cy: 9, cz: 19, rx: 8.5, ry: 6.5, rz: 4.5) { x, y, z, _ in
+                (z >= 20 || fHash(x, y, z) > 0.55) ? leafBright : leafDark
+            }
+            g.fillBox(xRange: 10...11, yRange: 8...9, zRange: 23...23, gold)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 20. 遗迹魔龙 / 灭世古龙 (ruinDragon) =====
+        case "ruinDragon":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let scaleDark = VoxelCell(hex: 0x7A1C1C)
+            let scaleBright = VoxelCell(hex: 0xC93628)
+            let belly = VoxelCell(hex: 0xE8B448)
+            let eye = VoxelCell(hex: 0xFFE466, material: .emissive)
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, scaleDark)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, scaleDark)
+            g.fillBox(xRange: 5...16, yRange: 5...12, zRange: 5...15, scaleBright)
+            g.fillBox(xRange: 8...13, yRange: 4...5, zRange: 6...13, belly)
+            // Swept dragon wings (abs(x) > 5, y > 1, z > 8 for Mode 10 flap!)
+            g.fillBox(xRange: 0...4, yRange: 11...15, zRange: 10...21) { x, _, z in (x + z) % 2 == 0 ? scaleDark : scaleBright }
+            g.fillBox(xRange: 17...21, yRange: 11...15, zRange: 10...21) { x, _, z in (x + z) % 2 == 0 ? scaleDark : scaleBright }
+            // Head + snout + golden horns
+            g.fillBox(xRange: 7...14, yRange: 3...11, zRange: 16...20, scaleBright)
+            g.fillBox(xRange: 8...13, yRange: 1...3, zRange: 16...18, scaleDark)
+            g.fillBox(xRange: 8...9, yRange: 3...3, zRange: 19...19, eye)
+            g.fillBox(xRange: 12...13, yRange: 3...3, zRange: 19...19, eye)
+            g.fillBox(xRange: 6...7, yRange: 8...10, zRange: 21...23, gold)
+            g.fillBox(xRange: 14...15, yRange: 8...10, zRange: 21...23, gold)
+            // Spiked dragon tail at +Y
+            g.fillBox(xRange: 9...12, yRange: 13...17, zRange: 3...6, scaleDark)
+            g.set(10, 16, 7, gold); g.set(11, 14, 7, gold)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 21. 冰晶霜凰 (frostPhoenix) =====
+        case "frostPhoenix":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let pearl = VoxelCell(hex: 0xECF8FF)
+            let iceMid = VoxelCell(hex: 0x6EC8F5)
+            let iceDeep = VoxelCell(hex: 0x2F79B5)
+            let crystal = VoxelCell(hex: 0x7FF8FF, material: .emissive)
+            let beak = VoxelCell(hex: 0xFFD96B)
+            // Slender golden-ice talons
+            g.fillBox(xRange: 7...8, yRange: 7...10, zRange: 0...4, beak)
+            g.fillBox(xRange: 13...14, yRange: 7...10, zRange: 0...4, beak)
+            // Sleek avian body + glowing cyan chest star
+            g.fillSphere(cx: 10.5, cy: 8.5, cz: 10.0, rx: 4.5, ry: 4.2, rz: 5.5) { _, y, z, _ in
+                y < 6 ? pearl : (z > 11 ? iceMid : iceDeep)
+            }
+            g.fillBox(xRange: 9...12, yRange: 4...5, zRange: 10...12, crystal)
+            // Massive layered frost-feather wings (abs(x) > 5, y > 0.8, z > 8 for Mode 10 majestic flap!)
+            g.fillBox(xRange: 0...5, yRange: 10...14, zRange: 9...20) { x, _, z in
+                (z >= 18 || x <= 1) ? crystal : ((x + z) % 2 == 0 ? pearl : iceMid)
+            }
+            g.fillBox(xRange: 16...21, yRange: 10...14, zRange: 9...20) { x, _, z in
+                (z >= 18 || x >= 20) ? crystal : ((x + z) % 2 == 0 ? pearl : iceMid)
+            }
+            // Proud avian head, sharp golden beak & swept crystalline crest feathers!
+            g.fillBox(xRange: 8...13, yRange: 5...10, zRange: 16...20, pearl)
+            g.fillBox(xRange: 9...12, yRange: 2...4, zRange: 17...18, beak)
+            g.set(10, 1, 17, beak); g.set(11, 1, 17, beak)
+            g.set(8, 5, 19, crystal); g.set(13, 5, 19, crystal)
+            g.fillBox(xRange: 9...12, yRange: 9...13, zRange: 20...23, crystal)
+            // Cascading ice-crystal phoenix tail plumes (+Y)
+            g.fillBox(xRange: 8...13, yRange: 13...17, zRange: 4...8) { x, y, _ in
+                (x + y) % 2 == 0 ? crystal : iceMid
+            }
+            g.fillBox(xRange: 9...12, yRange: 15...17, zRange: 2...4, pearl)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        // ===== 22. 蚀星古巨像 / 星蚀巨兽 (eclipseBehemoth) =====
+        case "eclipseBehemoth":
+            var g = VoxelGrid(sizeX: 22, sizeY: 18, sizeZ: 24)
+            let ruby = VoxelCell(hex: 0xE6396B, material: .emissive)
+            let eyeMag = VoxelCell(hex: 0xFF3DA6, material: .emissive)
+            g.fillBox(xRange: 5...8, yRange: 6...11, zRange: 0...4, obsidian)
+            g.fillBox(xRange: 13...16, yRange: 6...11, zRange: 0...4, obsidian)
+            g.fillBox(xRange: 4...17, yRange: 5...12, zRange: 5...15) { x, _, z in
+                z == 5 ? goldDark : ((x == 4 || x == 17) ? obsidian : violet)
+            }
+            g.fillBox(xRange: 9...12, yRange: 4...4, zRange: 9...12, glowCyan)
+            g.set(10, 4, 10, glowCyanBright); g.set(11, 4, 11, glowCyanBright)
+            g.fillBox(xRange: 9...12, yRange: 4...4, zRange: 6...7, gold)
+            g.fillBox(xRange: 10...11, yRange: 4...4, zRange: 6...7, ruby)
+            g.fillBox(xRange: 0...4, yRange: 5...12, zRange: 13...16, goldDark)
+            g.fillBox(xRange: 1...3, yRange: 6...11, zRange: 17...17, gold)
+            g.fillBox(xRange: 17...21, yRange: 5...12, zRange: 13...16, goldDark)
+            g.fillBox(xRange: 18...20, yRange: 6...11, zRange: 17...17, gold)
+            g.fillBox(xRange: 1...3, yRange: 6...11, zRange: 5...12, obsidian)
+            g.fillBox(xRange: 18...20, yRange: 6...11, zRange: 5...12, obsidian)
+            g.fillBox(xRange: 6...15, yRange: 5...12, zRange: 16...20, obsidian)
+            g.fillBox(xRange: 7...14, yRange: 4...4, zRange: 16...20, violet)
+            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 18...18, eyeMag)
+            g.fillBox(xRange: 12...13, yRange: 4...4, zRange: 18...18, eyeMag)
+            g.fillBox(xRange: 7...14, yRange: 6...10, zRange: 21...21, gold)
+            g.set(10, 5, 22, ruby); g.set(11, 5, 22, ruby)
+            g.fillBox(xRange: 4...5, yRange: 7...9, zRange: 20...23, gold)
+            g.fillBox(xRange: 16...17, yRange: 7...9, zRange: 20...23, gold)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-11, -9, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+
+        default:
+            // Graceful fallback only for unknown future custom species IDs
+            if isBoss {
+                return buildSculptedCreature(species: "eclipseBehemoth", isBoss: true)
+            }
+            let palette: [UInt32] = [0x45C4F2, 0xE86452, 0x67C957, 0xA86CE8, 0xF5B63B]
+            let idx = abs(species.unicodeScalars.reduce(0) { $0 + Int($1.value) }) % palette.count
+            return buildSculptedSlime(hex: palette[idx])
+        }
     }
 
     static func buildCombatShieldShell() -> VoxelMeshData {

@@ -1305,11 +1305,11 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         for mon in snap.monsters where !mon.dead {
             let gpu = monsterGPU(mon.species, isBoss: mon.isBoss)
             let rawWP = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
-            let spLow = mon.species.lowercased()
-            let frontIsPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
+            let profile = VoxelSculptedLibrary.creatureProfile(for: mon.species, isBoss: mon.isBoss)
+            let frontIsPosY = profile.frontIsPosY
             let defaultYaw: Float
             if mon.isBoss {
-                defaultYaw = mon.facing >= 0 ? 1.15 : -1.15
+                defaultYaw = frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 1.15 : -1.15)
             } else if frontIsPosY {
                 defaultYaw = mon.facing >= 0 ? -2.20 : 2.20
             } else {
@@ -1320,22 +1320,11 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             let (wp, yaw, velSpeed) = smoothActor(id: keyID, targetPos: rawWP, targetYaw: rawYaw)
             seenActorIDs.insert(keyID)
             let dynMove = max(mon.moveIntensity, min(1.0, velSpeed / 4.5))
-            let animP: SIMD4<Float>
-            if mon.isBoss {
-                let isDragon = spLow.contains("dragon") || spLow.contains("drake") || spLow.contains("flame") || spLow.contains("fire") || spLow.contains("ember")
-                animP = SIMD4(isDragon ? 10 : 3, isDragon ? 3.2 : 2.3, mon.actionProgress, 1.0)
-            } else if spLow.contains("owl") || spLow.contains("wasp") || spLow.contains("bat") || spLow.contains("bird") || spLow.contains("fly") {
-                animP = SIMD4(1, spLow.contains("wasp") ? 16.0 : 9.5, mon.actionProgress, 2.90)
-            } else if frontIsPosY {
-                animP = SIMD4(4, 10.5, mon.actionProgress, max(0.35, dynMove))
-            } else if spLow.contains("goblin") || spLow.contains("archer") || spLow.contains("bandit") || spLow.contains("imp")
-                   || spLow.contains("guardian") || spLow.contains("golem") || spLow.contains("stone") || spLow.contains("rock") || spLow.contains("knight") {
-                animP = SIMD4(11, 9.0, mon.actionProgress, max(0.25, dynMove))
-            } else {
-                animP = SIMD4(7, 5.2, mon.actionProgress, 1.0) // Slime / Shroom squash-stretch bounce!
-            }
+            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing : ((profile.animMode == 4) ? max(0.35, dynMove) : ((profile.animMode == 11) ? max(0.25, dynMove) : profile.animMoveOrWing))
+            let animP = SIMD4<Float>(profile.animMode, profile.animSpeed, mon.actionProgress, animW)
+            let effectiveScale = mon.scale * profile.scaleMultiplier(forIsBoss: mon.isBoss)
             let totalZ = mon.hopOffset + mon.dropOffsetZ
-            let m = Self.translation(SIMD3(wp.x, wp.y, totalZ)) * Self.rotationZ(yaw) * Self.scale(mon.scale)
+            let m = Self.translation(SIMD3(wp.x, wp.y, totalZ)) * Self.rotationZ(yaw) * Self.scale(effectiveScale)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
                 model: m, normalMatrix: m, tint: mon.tint,
                 params: SIMD4(mon.isBoss ? 0.22 : 0.14, 1.0, mon.flashWhite, mon.animPhase),
@@ -1343,7 +1332,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             ), true))
 
             if mon.isBoss && mon.shieldActive {
-                let shieldCenter = SIMD3<Float>(wp.x, wp.y, totalZ + mon.scale * 11.2)
+                let shieldCenter = SIMD3<Float>(wp.x, wp.y, totalZ + effectiveScale * (profile.heightVoxels * 0.48))
                 let pulse = 1.0 + mon.shieldFlash * 0.09
                 let sScale = mon.shieldScale * pulse
                 let ringSpinBoost = mon.shieldFlash * 1.4

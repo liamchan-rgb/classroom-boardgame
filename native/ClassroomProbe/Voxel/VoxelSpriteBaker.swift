@@ -479,31 +479,19 @@ final class VoxelSpriteBaker {
         } else {
             mesh = isBoss ? VoxelSculptedLibrary.buildSculptedBoss(species: species) : VoxelSculptedLibrary.buildSculptedMonster(species: species)
         }
-        let low = species.lowercased()
-        let frontIsPosY = !isBoss && (low.contains("wolf") || low.contains("hound") || low.contains("boar") || low.contains("beast"))
-        let baseYaw: Float = isBoss ? 0.48 : (frontIsPosY ? -2.42 : 0.56)
+        let profile = VoxelSculptedLibrary.creatureProfile(for: species, isBoss: isBoss)
+        let frontIsPosY = profile.frontIsPosY
+        let baseYaw: Float = frontIsPosY ? -2.42 : (profile.isLargeMesh ? 0.48 : 0.56)
         let yaw: Float = mirrored ? -baseYaw : baseYaw
 
-        let mode: Float
-        if isBoss {
-            let isDragon = low.contains("dragon") || low.contains("drake") || low.contains("flame") || low.contains("fire") || low.contains("ember")
-            mode = isDragon ? 10 : 3
-        } else if low.contains("owl") || low.contains("wasp") || low.contains("bat") || low.contains("bird") {
-            mode = 1
-        } else if frontIsPosY {
-            mode = 4
-        } else if low.contains("goblin") || low.contains("archer") || low.contains("bandit") || low.contains("guardian") || low.contains("golem") || low.contains("knight") {
-            mode = 11
-        } else {
-            mode = 7
-        }
+        let mode = profile.animMode
         let act: Float = pose == .attack ? 0.48 : (pose == .hurt ? -0.75 : 0.0)
         let flash: Float = pose == .hurt ? 0.28 : 0.0
-        let animP = SIMD4<Float>(mode, mode == 1 ? 9.0 : 0.0, act, mode == 1 ? 2.90 : 1.0)
-        let tz: Float = isBoss ? 11.4 : 6.4
-        let dist: Float = isBoss ? 66.0 : 42.0
+        let animP = SIMD4<Float>(mode, mode == 1 ? profile.animSpeed : 0.0, act, mode == 1 ? profile.animMoveOrWing : 1.0)
+        let tz: Float = profile.heightVoxels * 0.48
+        let dist: Float = profile.isLargeMesh ? 68.0 : (profile.heightVoxels >= 14 ? 46.0 : 40.0)
 
-        guard let img = renderMesh(mesh, width: 256, height: 256, yaw: yaw, pitch: 0.30, fitScale: 1.0, targetZ: tz, distance: dist, animParams: animP, time: 0.16, flashWhite: flash, emissiveBoost: 0.36) else {
+        guard let img = renderMesh(mesh, width: 256, height: 256, yaw: yaw, pitch: 0.28, fitScale: 1.0, targetZ: tz, distance: dist, animParams: animP, time: 0.16, flashWhite: flash, emissiveBoost: 0.36) else {
             return nil
         }
         spriteCache.setObject(img, forKey: key)

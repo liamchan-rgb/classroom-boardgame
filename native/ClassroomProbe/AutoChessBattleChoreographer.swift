@@ -586,7 +586,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
             let meleeCount = max(1, laneMelees.count)
             let isTwoTeam = battle.kind == .standardWave && battle.lanes.count == 2
             let isThreeTeam = battle.kind == .standardWave && battle.lanes.count >= 3
-            let bossRadius: CGFloat = battle.kind == .finalBoss ? 112 : (isThreeTeam ? 54 : (isTwoTeam ? 72 : 90))
+            let bossRadius: CGFloat = battle.kind == .finalBoss ? 146 : (isThreeTeam ? 66 : (isTwoTeam ? 90 : 126))
 
             for idx in units.indices where units[idx].laneIndex == lane.laneIndex {
                 var u = units[idx]
@@ -596,16 +596,17 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     if u.isMelee {
                         if u.motion == .engaged && lane.mobHP <= 0 {
                             let arcT: CGFloat = meleeCount <= 1 ? 0 : (CGFloat(u.meleeSlotIndex) / CGFloat(meleeCount - 1)) * 2 - 1
-                            let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeam ? 20 : 46)
+                            let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeam ? 24 : 52)
                             u.x = bPos.x - span.facing * (bossRadius - arcBack)
-                            u.y = min(bounds.maxY, max(bounds.minY, bPos.y - 54 + arcT * (battle.kind == .finalBoss ? 92 : 76)))
+                            let spreadY: CGFloat = battle.kind == .finalBoss ? 134 : (isThreeTeam ? 76 : (isTwoTeam ? 96 : 124))
+                            u.y = min(bounds.maxY, max(bounds.minY, bPos.y - 44 + arcT * spreadY))
                             u.action = .attack
                             u.actionAt = now.addingTimeInterval(-0.22)
                             u.isMoving = false
                         } else if u.motion == .engaged, let mob = nearestAliveMob(for: u, in: lane.laneIndex) {
-                            let contact = (isThreeTeam ? 36 : (isTwoTeam ? 46 : 58)) * max(0.80, min(1.12, u.scale)) + CGFloat((u.meleeSlotIndex % 2) * 16)
+                            let contact = (isThreeTeam ? 48 : (isTwoTeam ? 60 : 72)) * max(0.80, min(1.12, u.scale)) + CGFloat((u.meleeSlotIndex % 2) * 18)
                             u.x = mob.x - span.facing * contact
-                            u.y = min(bounds.maxY, max(bounds.minY, mob.y + CGFloat((u.meleeSlotIndex % 3) - 1) * 26))
+                            u.y = min(bounds.maxY, max(bounds.minY, mob.y + CGFloat((u.meleeSlotIndex % 3) - 1) * 44))
                             u.action = .attack
                             u.actionAt = now.addingTimeInterval(-0.22)
                             u.isMoving = false
@@ -623,6 +624,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
                 units[idx] = u
             }
+            separateLaneUnits(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind, bounds: bounds, aliveOnlyIn: lane)
         }
     }
 
@@ -747,7 +749,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 let unit = units[idx]
                 return unit.isMelee && isPoseAlive(unit, in: lane)
             }.count)
-            let bossRadius: CGFloat = battle.kind == .finalBoss ? 112 : (isThreeTeamCols ? 54 : (isTwoTeamMirror ? 72 : 90))
+            let bossRadius: CGFloat = battle.kind == .finalBoss ? 146 : (isThreeTeamCols ? 66 : (isTwoTeamMirror ? 90 : 126))
             var aliveMeleeRank = 0
 
             for idx in laneUnitIndices {
@@ -780,8 +782,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     let arcT: CGFloat = aliveMeleeCount <= 1 ? 0 : (CGFloat(rank) / CGFloat(aliveMeleeCount - 1)) * 2 - 1
 
                     if lane.mobHP > 0, let mob = resolveLockedMob(for: &u, in: lane.laneIndex) {
-                        let contactDist = (isThreeTeamCols ? 36 : (isTwoTeamMirror ? 46 : 58)) * max(0.80, min(1.12, u.scale)) + CGFloat((rank % 2) * 16)
-                        let flankY = CGFloat((rank % 3) - 1) * 26
+                        let contactDist = (isThreeTeamCols ? 48 : (isTwoTeamMirror ? 60 : 72)) * max(0.80, min(1.12, u.scale)) + CGFloat((rank % 2) * 18)
+                        let flankY = CGFloat((rank % 3) - 1) * 44
                         let mobContactX = mob.x - baseFacing * contactDist
                         let mobContactY = min(bounds.maxY, max(bounds.minY, mob.y + flankY))
                         if syncedMotion == .engaged {
@@ -796,10 +798,10 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         meleeTarget = (mob.id, CGPoint(x: mob.x - u.facing * 12, y: mob.y - 34))
                     } else {
                         u.lockedMobID = nil
-                        let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeamCols ? 20 : 46)
+                        let arcBack = (1.0 - sqrt(max(0.12, 1.0 - arcT * arcT * 0.78))) * (isThreeTeamCols ? 24 : 52)
                         let bossContactX = bPos.x - baseFacing * (bossRadius - arcBack)
-                        let bossSpreadY: CGFloat = battle.kind == .finalBoss ? 92 : (isThreeTeamCols ? 58 : 76)
-                        let bossContactY = min(bounds.maxY, max(bounds.minY, bPos.y - 54 + arcT * bossSpreadY))
+                        let bossSpreadY: CGFloat = battle.kind == .finalBoss ? 134 : (isThreeTeamCols ? 76 : (isTwoTeamMirror ? 96 : 124))
+                        let bossContactY = min(bounds.maxY, max(bounds.minY, bPos.y - 44 + arcT * bossSpreadY))
                         if syncedMotion == .engaged {
                             destX = bossContactX
                         } else {
@@ -919,6 +921,52 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     now: now
                 )
                 units[idx] = u
+            }
+            separateLaneUnits(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind, bounds: bounds, aliveOnlyIn: lane)
+        }
+    }
+
+    /// Soft 2-pass elliptical separation preventing heroes & minions from visually overlapping hats/bodies/nameplates.
+    private func separateLaneUnits(
+        laneIndex: Int,
+        laneCount: Int,
+        kind: AutoChessBattleKind,
+        bounds: (minY: CGFloat, maxY: CGFloat),
+        aliveOnlyIn lane: AutoChessLaneBattle
+    ) {
+        let isThree = kind == .standardWave && laneCount >= 3
+        let isTwo = kind == .standardWave && laneCount == 2
+        let minX: CGFloat = isThree ? 40 : (isTwo ? 52 : 74)
+        let minY: CGFloat = isThree ? 40 : (isTwo ? 48 : 64)
+        let span = Self.laneSpan(laneIndex: laneIndex, laneCount: laneCount, kind: kind)
+        let xLo = min(span.rearX, span.enemyEdgeX) - (isThree ? 6 : 16)
+        let xHi = max(span.rearX, span.enemyEdgeX) + (isThree ? 12 : 40)
+        let activeIndices = units.indices.filter { units[$0].laneIndex == laneIndex && isPoseAlive(units[$0], in: lane) }
+        guard activeIndices.count >= 2 else { return }
+
+        for _ in 0..<2 {
+            for aPos in 0..<(activeIndices.count - 1) {
+                let ia = activeIndices[aPos]
+                for bPos in (aPos + 1)..<activeIndices.count {
+                    let ib = activeIndices[bPos]
+                    let dx = units[ib].x - units[ia].x
+                    let dy = units[ib].y - units[ia].y
+                    let nx = dx / max(1, minX)
+                    let ny = dy / max(1, minY)
+                    let d = hypot(nx, ny)
+                    if d < 1.0 {
+                        let safeD = max(0.05, d)
+                        let push = (1.0 - safeD) * 0.45
+                        let dirX: CGFloat = d < 0.05 ? ((aPos % 2 == 0) ? -0.6 : 0.6) : (nx / safeD)
+                        let dirY: CGFloat = d < 0.05 ? ((bPos % 2 == 0) ? 0.8 : -0.8) : (ny / safeD)
+                        let shiftX = dirX * push * minX
+                        let shiftY = dirY * push * minY
+                        units[ia].x = min(xHi, max(xLo, units[ia].x - shiftX))
+                        units[ia].y = min(bounds.maxY, max(bounds.minY, units[ia].y - shiftY))
+                        units[ib].x = min(xHi, max(xLo, units[ib].x + shiftX))
+                        units[ib].y = min(bounds.maxY, max(bounds.minY, units[ib].y + shiftY))
+                    }
+                }
             }
         }
     }
@@ -1046,6 +1094,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
             }
             units[idx] = u
         }
+        separateLaneUnits(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind, bounds: (minY: 310, maxY: 610), aliveOnlyIn: lane)
     }
 
     private func pickTarget(in lane: AutoChessLaneBattle, near unit: AutoChessUnitPose, battle: AutoChessBattleState) -> (mobID: UUID?, point: CGPoint) {
@@ -1593,10 +1642,10 @@ final class AutoChessBattleChoreographer: ObservableObject {
         for i in 0..<max(0, count) {
             let species = pool[Int(nextRand() % UInt64(pool.count))]
             let slotFrac = (Double(i) + 0.5) / Double(max(1, count))
-            let jitterY = (randUnit() - 0.5) * 0.14
-            let fracY = CGFloat(min(0.90, max(0.14, 0.14 + slotFrac * 0.72 + jitterY)))
+            let jitterY = (randUnit() - 0.5) * 0.10
+            let fracY = CGFloat(min(0.90, max(0.10, 0.10 + slotFrac * 0.80 + jitterY)))
             let y = laneBounds.minY + (laneBounds.maxY - laneBounds.minY) * fracY
-            let depthJitter = -0.02 + randUnit() * 0.10
+            let depthJitter = -0.04 + randUnit() * 0.18
             let rawTargetX = Self.projectDepth(
                 lane.enemyFrontX + depthJitter,
                 laneIndex: lane.laneIndex,
@@ -1784,19 +1833,27 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     return lhs.id < rhs.id
                 }
             let count = max(1, rowItems.count)
-            let staggerAmp: CGFloat = isThreeTeamCols ? 18 : (isTwoTeamMirror ? 24 : 38)
+            let staggerAmp: CGFloat = isThreeTeamCols ? 20 : (isTwoTeamMirror ? 32 : 54)
+            let bandScale: CGFloat = isThreeTeamCols ? 0.35 : (isTwoTeamMirror ? 0.60 : 1.0)
+            let rowBandOffset: CGFloat = {
+                switch row {
+                case .back: return -18 * bandScale * facing
+                case .mid: return 4 * bandScale * facing
+                case .front: return 26 * bandScale * facing
+                }
+            }()
             for (i, item) in rowItems.enumerated() {
                 let frac = Double(i + 1) / Double(count + 1)
                 let yPad: CGFloat = row == .front ? 6 : 0
                 let hy = (bounds.minY + yPad) + (bounds.maxY - bounds.minY - yPad * 2) * CGFloat(frac)
-                // Gentle alternating stagger keeps tall sprites & owner nameplates crisp when a row holds 3–6 units.
+                // Clean alternating stagger + row band offset keeps tall voxel sprites & overhead bars crisp.
                 let staggerX: CGFloat
                 if count <= 1 {
-                    staggerX = 0
+                    staggerX = rowBandOffset
                 } else if count >= 4 {
-                    staggerX = ((i % 2 == 0) ? -staggerAmp : staggerAmp * 0.85) * facing
+                    staggerX = rowBandOffset + ((i % 2 == 0) ? -staggerAmp : staggerAmp * 0.85) * facing
                 } else {
-                    staggerX = (CGFloat(i) / CGFloat(count - 1) - 0.5) * staggerAmp * 1.4 * facing
+                    staggerX = rowBandOffset + (CGFloat(i) / CGFloat(count - 1) - 0.5) * staggerAmp * 1.4 * facing
                 }
                 let engPos = lane.unitPositions[item.id]
                 let depthX = engPos?.depthX ?? row.deployDepth
@@ -1853,11 +1910,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
     }
 
     private func laneYBounds(laneIndex: Int, laneCount: Int, kind: AutoChessBattleKind) -> (minY: CGFloat, maxY: CGFloat) {
-        // ALL modes stand cleanly on ONE natural ground plane above the foreground daisies & rocks!
+        // Generous vertical spread keeps every hero, minion, mob & overhead HP bar cleanly separated!
         if kind == .standardWave && laneCount >= 2 {
-            return (392, 566)
+            return (354, 590)
         }
-        return (384, 564)
+        return (344, 598)
     }
 
     private func bossAnchor(lane: AutoChessLaneBattle, battle: AutoChessBattleState, teamCount: Int) -> CGPoint {

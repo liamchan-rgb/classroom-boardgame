@@ -992,23 +992,15 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         for mon in snap.monsters where !mon.dead {
             let gpu = monsterGPU(mon.species, isBoss: mon.isBoss)
             let wp = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
-            let spLow = mon.species.lowercased()
-            let frontIsPosY = spLow.contains("wolf") || spLow.contains("hound") || spLow.contains("boar") || spLow.contains("beast")
-            let yaw: Float = mon.isBoss ? (mon.facing >= 0 ? 0.62 : -0.62) : (frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 0.95 : -0.95))
-            let animP: SIMD4<Float>
-            if mon.isBoss {
-                let isDragon = spLow.contains("dragon") || spLow.contains("drake") || spLow.contains("flame") || spLow.contains("phoenix")
-                animP = SIMD4(isDragon ? 10 : 3, isDragon ? 3.2 : 2.3, mon.actionProgress, 1.0)
-            } else if spLow.contains("owl") || spLow.contains("wasp") || spLow.contains("bat") || spLow.contains("bird") || spLow.contains("phoenix") {
-                animP = SIMD4(1, spLow.contains("wasp") ? 16.0 : 9.5, mon.actionProgress, 2.90)
-            } else if frontIsPosY {
-                animP = SIMD4(4, 10.5, mon.actionProgress, max(0.35, mon.moveIntensity))
-            } else if spLow.contains("goblin") || spLow.contains("archer") || spLow.contains("bandit") || spLow.contains("guardian") || spLow.contains("golem") || spLow.contains("knight") {
-                animP = SIMD4(11, 9.0, mon.actionProgress, max(0.25, mon.moveIntensity))
-            } else {
-                animP = SIMD4(7, 5.2, mon.actionProgress, 1.0)
-            }
-            let m = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw) * Self.scale3(mon.scale * mon.squashX, mon.scale * mon.squashX, mon.scale * mon.squashY)
+            let profile = VoxelSculptedLibrary.creatureProfile(for: mon.species, isBoss: mon.isBoss)
+            let frontIsPosY = profile.frontIsPosY
+            let yaw: Float = mon.isBoss
+                ? (frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 0.62 : -0.62))
+                : (frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 0.95 : -0.95))
+            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing : ((profile.animMode == 4) ? max(0.35, mon.moveIntensity) : ((profile.animMode == 11) ? max(0.25, mon.moveIntensity) : profile.animMoveOrWing))
+            let animP = SIMD4<Float>(profile.animMode, profile.animSpeed, mon.actionProgress, animW)
+            let effectiveScale = mon.scale * profile.scaleMultiplier(forIsBoss: mon.isBoss)
+            let m = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw) * Self.scale3(effectiveScale * mon.squashX, effectiveScale * mon.squashX, effectiveScale * mon.squashY)
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(
                 model: m, normalMatrix: m, tint: mon.tint,
                 params: SIMD4(mon.isBoss ? 0.24 : 0.16, 1.0, mon.flashWhite, mon.animPhase),
@@ -1017,12 +1009,12 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
 
             if mon.auraKind > 0, let ringGPU = meshLibrary["fxShockRing"] {
                 let col: SIMD4<Float> = mon.auraKind == 1 ? SIMD4(0.76, 0.42, 1.0, 0.85) : (mon.auraKind == 2 ? SIMD4(1.0, 0.36, 0.16, 0.90) : SIMD4(0.32, 0.95, 1.0, 0.88))
-                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.12)) * Self.rotationZ(time * 2.4 + mon.animPhase) * Self.scale3(mon.scale * 1.15, mon.scale * 1.15, 0.30)
+                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.12)) * Self.rotationZ(time * 2.4 + mon.animPhase) * Self.scale3(effectiveScale * 1.15, effectiveScale * 1.15, 0.30)
                 transDraws.append((ringGPU, MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: col, params: SIMD4(1.25, 0, 0, 0))))
             }
 
             if mon.shieldActive {
-                let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + mon.scale * (mon.isBoss ? 11.2 : 6.2))
+                let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + effectiveScale * (profile.heightVoxels * 0.48))
                 let sScale = mon.shieldScale
                 if let shell = meshLibrary["shieldShell"] {
                     let sm = Self.translation(shieldCenter) * Self.scale(sScale)
