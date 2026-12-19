@@ -746,7 +746,7 @@ enum VoxelSculptedLibrary {
             let r = 1.6 + pow(t, 0.72) * 10.2
             g.fillCylinder(cx: 12, cy: 12, z0: z, z1: z, radius: r) { x, y, zz, d in
                 if d > 0.85 && fHash(x, y, zz) > 0.55 { return nil }
-                return (zz >= 13) ? VoxelCell(hex: 0x8F6B48) : ((x + y + zz) % 2 == 0 ? lime : limeDark)
+                return (zz >= 13) ? VoxelCell(hex: 0xB8B09D) : ((x + y + zz) % 2 == 0 ? lime : limeDark)
             }
         }
         return VoxelMesher.mesh(g, originOffset: SIMD3(-12, -12, -16), voxelScale: 1.0)

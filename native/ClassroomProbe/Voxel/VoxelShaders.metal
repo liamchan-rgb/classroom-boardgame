@@ -275,8 +275,9 @@ fragment float4 voxelMainFragment(
 // =============================================================================
 
 struct VoxelTerrainVertexIn {
-    float4 position; // xyz = world pos (z includes gentle hill / sunken riverbed relief), w = slope/normal hint
-    float4 uvExtra;  // xy = maskUV (0...1), zw = worldXY
+    float4 position;    // xyz = world pos (multi-tier terraced elevation / sunken riverbed), w = normalized elevation hint
+    float4 normalExtra; // xyz = exact 3D geometric unit normal, w = unused
+    float4 uvExtra;     // xy = maskUV (0...1), zw = worldXY
 };
 
 struct VoxelTerrainUniforms {
@@ -287,6 +288,7 @@ struct VoxelTerrainUniforms {
 struct VoxelTerrainRaster {
     float4 position [[position]];
     float3 worldPos;
+    float3 worldNormal;
     float2 maskUV;
     float2 worldXY;
 };
@@ -320,6 +322,15 @@ static float vtVoronoi(float2 p) {
     return smoothstep(0.02, 0.24, sqrt(d2) - sqrt(d1));
 }
 
+vertex float4 voxelTerrainShadowVertex(
+    uint id [[vertex_id]],
+    device const VoxelTerrainVertexIn *verts [[buffer(0)]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]]
+) {
+    VoxelTerrainVertexIn v = verts[id];
+    return frame.lightViewProj * float4(v.position.xyz, 1.0);
+}
+
 vertex VoxelTerrainRaster voxelTerrainVertex(
     uint id [[vertex_id]],
     device const VoxelTerrainVertexIn *verts [[buffer(0)]],
@@ -328,6 +339,7 @@ vertex VoxelTerrainRaster voxelTerrainVertex(
     VoxelTerrainVertexIn v = verts[id];
     VoxelTerrainRaster out;
     out.worldPos = v.position.xyz;
+    out.worldNormal = normalize(v.normalExtra.xyz);
     out.position = frame.viewProj * float4(v.position.xyz, 1.0);
     out.maskUV = v.uvExtra.xy;
     out.worldXY = v.uvExtra.zw;
@@ -356,13 +368,14 @@ fragment float4 voxelTerrainFragment(
     }
 
     float3 col;
-    float3 surfNormal = float3(0.0, 0.0, 1.0);
+    float3 geomN = normalize(in.worldNormal);
 
-    // Subtle procedural hillslope normal variation from fBM height field
+    // Subtle procedural hillslope micro-normal variation blended with exact 3D geometric normal
     float hC = vtNoise(wp * 0.095 + phase) * 0.65 + vtNoise(wp * 0.23 - phase) * 0.35;
     float hX = vtNoise((wp + float2(0.45, 0.0)) * 0.095 + phase) * 0.65 + vtNoise((wp + float2(0.45, 0.0)) * 0.23 - phase) * 0.35;
     float hY = vtNoise((wp + float2(0.0, 0.45)) * 0.095 + phase) * 0.65 + vtNoise((wp + float2(0.0, 0.45)) * 0.23 - phase) * 0.35;
-    surfNormal = normalize(float3(-(hX - hC) * 0.42, -(hY - hC) * 0.42, 1.0));
+    float microFade = smoothstep(0.66, 0.94, geomN.z);
+    float3 surfNormal = normalize(geomN + float3(-(hX - hC) * 0.38, -(hY - hC) * 0.38, 0.0) * microFade);
 
     if (isSky) {
         // Zelda TotK-inspired sunlit golden-emerald highland turf
@@ -496,17 +509,60 @@ fragment float4 voxelTerrainFragment(
             col = mix(col, bedCol, damp * 0.85);
             col *= mix(1.0, 0.62, smoothstep(0.10, 0.85, waterDepth));
         }
+
+        // Subtle sunlit warmth on higher terraced plateaus so elevation reads unmistakably
+        float highTint = smoothstep(1.2, 3.8, in.worldPos.z);
+        col = mix(col, col * float3(1.06, 1.04, 0.94), highTint * 0.42);
     }
 
-    // Receive real 2048×2048 9-tap Gaussian PCF shadows from all 3D trees, buildings, mountains & heroes!
-    float vis = voxelShadowVisibility(in.worldPos, float3(0.0, 0.0, 1.0), frame, shadowMap);
+    // Automatic 3D Layered Cliff Walls on steep terrace slopes (granite for Meadow, limestone for Sky Island)
+    float cliffSlope = smoothstep(0.90, 0.60, geomN.z);
+    float roadOrPlaza = max(smoothstep(0.24, 0.64, roadCov), smoothstep(0.24, 0.64, plazaCov));
+    float cliffMask = cliffSlope * (1.0 - roadOrPlaza * 0.86);
+    if (cliffMask > 0.01) {
+        float strataWave = sin(in.worldPos.z * 2.6 + vtNoise(wp * 0.55) * 2.4) * 0.5 + 0.5;
+        float strataFine = vtNoise(float2((wp.x + wp.y) * 0.85, in.worldPos.z * 3.9));
+        float crackN = vtNoise(float2(wp.x * 1.45 - wp.y * 1.15, in.worldPos.z * 1.05) * 1.75);
+        float crevice = smoothstep(0.18, 0.52, crackN);
+
+        float3 rockDark, rockMid, rockLight, lipMoss;
+        if (isSky) {
+            rockDark  = float3(0.54, 0.55, 0.53);
+            rockMid   = float3(0.75, 0.74, 0.69);
+            rockLight = float3(0.89, 0.86, 0.78);
+            lipMoss   = float3(0.50, 0.70, 0.36);
+        } else {
+            rockDark  = float3(0.30, 0.31, 0.33);
+            rockMid   = float3(0.49, 0.45, 0.39);
+            rockLight = float3(0.62, 0.56, 0.46);
+            lipMoss   = float3(0.26, 0.44, 0.19);
+        }
+
+        float3 rockCol = mix(rockDark, rockMid, strataWave * 0.65 + strataFine * 0.35);
+        rockCol = mix(rockCol, rockLight, smoothstep(0.58, 0.92, strataWave) * 0.52);
+        rockCol *= mix(0.68, 1.04, crevice);
+
+        // Directional cliff-face contrast (south/west warm sunlit, north/east cool shade)
+        float faceBias = geomN.y < -0.15 ? 1.08 : (geomN.x > 0.25 ? 0.95 : 0.80);
+        rockCol *= faceBias;
+
+        // Crisp overhanging mossy grass lip right at the upper terrace edge
+        float lipBand = smoothstep(0.06, 0.26, cliffSlope) * (1.0 - smoothstep(0.34, 0.62, cliffSlope));
+        float lipBreak = smoothstep(0.25, 0.75, vtNoise(wp * 1.9 + 4.3));
+        rockCol = mix(rockCol, lipMoss, lipBand * (0.45 + 0.45 * lipBreak));
+
+        col = mix(col, rockCol, cliffMask);
+    }
+
+    // Receive real 2048×2048 9-tap Gaussian PCF shadows from all 3D trees, buildings, mountains, cliffs & heroes!
+    float vis = voxelShadowVisibility(in.worldPos, geomN, frame, shadowMap);
     float3 sunDir = normalize(frame.sunDirTime.xyz);
     float ndl = max(dot(surfNormal, sunDir), 0.0);
-    float3 ambient = float3(0.43, 0.48, 0.52);
-    float3 sunCol = float3(1.10, 1.01, 0.84);
-    float3 shadowTint = float3(0.70, 0.80, 0.94);
+    float3 ambient = mix(float3(0.34, 0.39, 0.46), float3(0.44, 0.49, 0.53), clamp(geomN.z * 0.5 + 0.5, 0.0, 1.0));
+    float3 sunCol = float3(1.12, 1.02, 0.84);
+    float3 shadowTint = float3(0.69, 0.79, 0.94);
     float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(vis * 0.55 + 0.45, 0.0, 1.0))
-                    + sunCol * (ndl * vis * 0.60);
+                    + sunCol * (ndl * vis * 0.64);
     col *= lightSum;
 
     // Warm/cool aerial perspective fog toward horizon
