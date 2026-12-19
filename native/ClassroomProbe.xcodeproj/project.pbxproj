@@ -1186,6 +1186,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "DA442E67B8BA7C47CEBBB5DD";
 		};
+		"A7A880ACA5B14DE28904E2EB" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Voxel/MiniGameVoxelStage.swift";
+			"sourceTree" = "<group>";
+		};
+		"C801BC6F3789BEFFD36D6F0D" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "A7A880ACA5B14DE28904E2EB";
+		};
 		"06271BAF49532C879AA3C58B" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "text.plist.xml";
@@ -1446,6 +1456,7 @@
 				"358852936ACE26BECCB83680",
 				"D3CBA6E5945F41ADEF36AAAE",
 				"DA442E67B8BA7C47CEBBB5DD",
+				"A7A880ACA5B14DE28904E2EB",
 				"06271BAF49532C879AA3C58B",
 				"4542926132E7FA3756767F02",
 				"6BFC76380CC79F82566884C6",
@@ -1655,6 +1666,7 @@
 				"4716B1946A4F8888E669755D",
 				"5FB0D532E17AA07E710C239D",
 				"D847E4C2D9894A1CCC92FAC5",
+				"C801BC6F3789BEFFD36D6F0D",
 			);
 			"runOnlyForDeploymentPostprocessing" = "0";
 		};

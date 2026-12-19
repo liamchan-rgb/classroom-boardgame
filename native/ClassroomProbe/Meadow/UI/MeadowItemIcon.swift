@@ -9,7 +9,9 @@ enum MeadowItemIcon {
 
     static func image(_ id:String,item:ItemDefinition?=nil)->UIImage {
         if let image=cache[id] { return image }
-        // 像素图标（和人物同一套像素画法）：稀有以上带发光动画（PixelIconFX<Id>，24 帧横排，12 帧 / 秒），其余是静态图
+        // 统一纯 Metal 3D 体素装备/道具图标（覆盖自走棋、经典模式、转盘与小游戏掉落）
+        if let voxel=VoxelSpriteBaker.shared.itemIconImage(id: id, item: item) { cache[id]=voxel; return voxel }
+        // 像素图标回退（仅当 Metal 不可用时启用）
         let cap=id.prefix(1).uppercased()+id.dropFirst()
         if let animated=animatedPixelIcon(cap) ?? UIImage(named:"PixelIcon"+cap) { cache[id]=animated;return animated }
         let asset=HeroFrames.weaponVisual(id)?.iconAsset ?? HeroFrames.armorVisual(id)?.iconAsset ?? HeroFrames.accessoryVisual(id)?.iconAsset
@@ -72,7 +74,7 @@ enum MeadowItemIcon {
         let source=image(id,item:item)
         func scaled(_ frame:UIImage)->UIImage {
             UIGraphicsImageRenderer(size:CGSize(width:side,height:side)).image { r in
-                r.cgContext.interpolationQuality = .none
+                r.cgContext.interpolationQuality = .high
                 let k=min(side/frame.size.width,side/frame.size.height),w=frame.size.width*k,h=frame.size.height*k
                 frame.draw(in:CGRect(x:(side-w)/2,y:(side-h)/2,width:w,height:h))
             }

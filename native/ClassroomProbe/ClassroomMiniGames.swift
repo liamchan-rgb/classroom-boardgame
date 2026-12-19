@@ -55,6 +55,17 @@ import MeadowBattleSupport
     struct Student: Identifiable {
         enum AttackStyle { case melee, bow, magic }
         let id: String; let name: String; let look: PixelHeroLook; let seat: Int; let style: AttackStyle
+
+        var voxelHeroStyle: VoxelHeroStyle {
+            let arch: VoxelHeroArchetype = {
+                switch style {
+                case .bow: return .ranger
+                case .magic: return .mage
+                case .melee: return seat % 2 == 0 ? .knight : .paladin
+                }
+            }()
+            return VoxelHeroStyle.fromGeneric(archetype: arch, sideIndex: seat, hairColor: nil, star: 2)
+        }
     }
     enum MemoryFXKind: Equatable { case flip, pairReady, claimed, mismatch }
     struct MemoryFXEvent: Equatable { let id: Int; let indices: [Int]; let kind: MemoryFXKind; let sideID: String? }
@@ -109,6 +120,8 @@ import MeadowBattleSupport
     @Published var arena: ArenaKing?
     /// 怪物大乱斗: the values, matched monsters and the fight being played back.
     @Published var brawl: BrawlRun?
+    /// Shared pure-Metal 3D Voxel stage controller for all 7 mini-games & Endless Trial Tower (dual-screen safe!).
+    let voxelController = MiniGameVoxelStageController()
     /// Bumped each time a round is applied (the TV animates on it).
     @Published var beat = 0
     /// The line under the board: what just happened.
@@ -220,27 +233,17 @@ import MeadowBattleSupport
         memoryLevels = MemoryMatch.levels(bank, among: course)
         memoryAvailablePairs = min(12, pool.count)
         memorySides = sides
-        // Prewarm full-body battle sprites & all mini-game pixel VFX in background for zero first-hit hitch.
-        PixelHeroAtlas.prepare(battle: students.map(\.look) + (hostHeroStudent.map { [$0.look] } ?? []))
-        MeadowPixelFX.prewarm()
-        DispatchQueue.global(qos: .utility).async {
-            let clips = Self.miniGameFXClips.compactMap { MeadowPixelFX.clips[$0] }
-            DispatchQueue.main.async {
-                for c in clips { _ = MeadowPixelFX.images(c) }
-            }
-        }
+        // Pure-Metal 3D Voxel engine handles all mini-game heroes, monsters, backdrops & FX without 2D frame prewarming.
         switch kind {
         case .boss:
             let bossPool = ["mushroomKing", "caveTroll", "goblinWarlord", "thornTreant", "ruinDragon", "frostPhoenix", "eclipseBehemoth", "crystalGolem", "frostAlphaWolf"]
             let chosen = dice.shuffle(bossPool)[0]
-            MeadowMonsterFrames.retain([chosen])
             boss = BossRaid(monster: chosen, students: ordered.count)
         case .camp:
             let wave1 = dice.shuffle(["slime", "hopShroom", "acornBandit", "bubbleCrab"])[0]
             let wave2 = dice.shuffle(["wolf", "goblinArcher", "stingWasp", "brambleSprite", "goblinShaman", "stoneGuardian", "emberLizard", "shadowOwl", "runeKnight"])[0]
             let wave3 = dice.shuffle(["crystalGolem", "frostAlphaWolf", "mushroomKing", "caveTroll", "goblinWarlord", "thornTreant", "ruinDragon", "frostPhoenix", "eclipseBehemoth"])[0]
             campWaveSpecies = [wave1, wave2, wave3]
-            MeadowMonsterFrames.retain(Set(campWaveSpecies))
             camp = CampDefense()
         case .race: race = RaceTrack(sides: sides, seed: seed)
         case .memory:
@@ -249,7 +252,6 @@ import MeadowBattleSupport
             memory = MemoryMatch(pairs: Array(pairs), sides: sides, seed: seed)
         case .arena: arena = ArenaKing(players: ordered.map(\.id))
         case .tower:
-            MeadowMonsterFrames.retain(Set(["slime", "hopShroom", "acornBandit", "bubbleCrab", "wolf", "goblinArcher", "stingWasp", "brambleSprite", "goblinShaman", "stoneGuardian", "emberLizard", "shadowOwl", "mushroomKing", "caveTroll", "goblinWarlord", "runeKnight", "crystalGolem", "frostAlphaWolf", "thornTreant", "ruinDragon", "frostPhoenix", "eclipseBehemoth"]))
             let built = try? TrialTower(state: state, catalog: self.catalog, includeHost: includeHostInTower, durationMinutes: towerDurationMinutes, dice: &initialDice)
             self.dice = initialDice
             self.tower = built
@@ -2519,18 +2521,18 @@ private struct BattleFloatingNumbers: View {
     }
 }
 
-/// A student's pixel face (baked in the background; initials meanwhile).
+/// 3D Voxel student portrait bust (baked cleanly via pure-Metal `VoxelSpriteBaker.heroPortraitImage`).
 struct MiniGameFace: View {
     let student: MiniGameModel.Student?
     let size: CGFloat
     var tint: Color = .white
-    @State private var image: UIImage?
     var body: some View {
+        let img = student.flatMap { VoxelSpriteBaker.shared.heroPortraitImage(style: $0.voxelHeroStyle) }
         ZStack {
             Circle().fill(LinearGradient(colors: [tint.opacity(0.95), tint.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-            if let image {
-                Image(uiImage: image).interpolation(.none).resizable().scaledToFill()
-                    .frame(width: size * 0.88, height: size * 0.88).clipShape(Circle())
+            if let img {
+                Image(uiImage: img).interpolation(.high).resizable().scaledToFill()
+                    .frame(width: size * 0.90, height: size * 0.90).clipShape(Circle())
             } else {
                 Text(String(student?.name.prefix(1) ?? "?"))
                     .font(.system(size: size * 0.44, weight: .heavy, design: .rounded)).foregroundStyle(.white)
@@ -2539,12 +2541,17 @@ struct MiniGameFace: View {
         .frame(width: size, height: size)
         .overlay(Circle().stroke(.white, lineWidth: max(2, size * 0.065)))
         .shadow(color: .black.opacity(0.28), radius: size * 0.08, y: size * 0.05)
-        .onAppear(perform: load)
     }
-    private func load() {
-        guard let look = student?.look else { return }
-        if let hit = PixelHeroAtlas.portrait(look, ready: { image = PixelHeroAtlas.portrait(look) }) { image = hit }
-    }
+}
+
+private func miniGameTintRGB(_ color: Color) -> SIMD3<Float> {
+    var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+    UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+    return SIMD3(Float(r), Float(g), Float(b))
+}
+
+private func miniGameTintRGBA(_ color: Color, alpha: Float = 1.0) -> SIMD4<Float> {
+    SIMD4(miniGameTintRGB(color), alpha)
 }
 
 /// Glossy crimson RPG heart with cream-gold battle rim.
@@ -2575,37 +2582,32 @@ private struct RPGHeartView: View {
     }
 }
 
-// MARK: - TV stage (1280 × 720 HD-2D canvas, scaled by `unit`)
+// MARK: - TV stage (1280 × 720 Pure-Metal 3D Voxel canvas, scaled by `unit`)
 
 struct MiniGameStage: View {
     @ObservedObject var model: MiniGameModel
+    var isMirror: Bool = false
+    var staticBackdropOverride: UIImage? = nil
     var body: some View {
-        let towerBiome: TrialTowerBiome? = model.kind == .tower ? TrialTowerBiome.forFloor(model.towerDisplayFloor) : nil
         GeometryReader { g in
             let unit = min(g.size.height / 720, g.size.width / 1280)
             let stageSize = CGSize(width: 1280 * unit, height: 720 * unit)
-            let isUltrawide = g.size.width > stageSize.width + 6
             ZStack {
-                // Layer 0: Full-bleed soft blurred ambient fill for ultrawide / tall viewports (zero black bars, zero coordinate drift!)
-                HD2DAmbientBackdrop(kind: model.kind, towerBiome: towerBiome, size: g.size)
+                // Clean dark atmospheric letterbox behind the pixel-locked 16:9 pure-Metal 3D stage
+                LinearGradient(
+                    colors: [Color(red: 0.06, green: 0.08, blue: 0.11), Color(red: 0.03, green: 0.04, blue: 0.06)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .frame(width: g.size.width, height: g.size.height)
 
-                // Layers 1-4: Pixel-locked 16:9 HD-2D Stage (`1280*unit × 720*unit`)
+                // Pixel-locked 16:9 Pure-Metal 3D Voxel Stage (`1280*unit × 720*unit`)
                 ZStack {
-                    // Layer 1: Dedicated HD-2D per-game scene (with per-floor biome transitions for Trial Tower)
-                    HD2DMeadowBackdrop(kind: model.kind, towerBiome: towerBiome, size: stageSize, featherEdges: isUltrawide)
-
-                    // Layer 2: Grounded interactive props, full-body animated heroes, monsters, shadows & pixel VFX
-                    MiniGameWorldLayer(model: model, unit: unit)
+                    MiniGameWorldLayer(model: model, unit: unit, isMirror: isMirror, staticBackdropOverride: staticBackdropOverride)
                         .frame(width: stageSize.width, height: stageSize.height)
 
-                    // Layer 3: Drifting volumetric sun/moon shafts, embers/snow/motes & optical vignette
-                    HD2DAtmosphereOverlay(kind: model.kind, towerBiome: towerBiome, size: stageSize)
-
-                    // Layer 4: Crisp minimal UI HUD (no verbose explanatory bottom banners on public screen)
                     MiniGameChromeLayer(model: model, unit: unit)
                         .frame(width: stageSize.width, height: stageSize.height)
 
-                    // Layer 5: the boss's drop card, the same card as after a battle.
                     if let card = model.lootCard {
                         MiniGameLootCardView(card: card) { model.closeLootCard() }
                             .frame(width: 1280, height: 720)
@@ -2626,15 +2628,17 @@ struct MiniGameStage: View {
 private struct MiniGameWorldLayer: View {
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticBackdropOverride: UIImage? = nil
     var body: some View {
         switch model.kind {
-        case .boss: BossStage(model: model, unit: unit)
-        case .camp: CampStage(model: model, unit: unit)
-        case .race: RaceStage(model: model, unit: unit)
-        case .memory: MemoryStage(model: model, unit: unit)
-        case .arena: ArenaStage(model: model, unit: unit)
-        case .tower: TrialTowerStage(model: model, unit: unit)
-        case .brawl: if let run = model.brawl { BrawlStage(model: model, run: run, unit: unit) }
+        case .boss: BossStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .camp: CampStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .race: RaceStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .memory: MemoryStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .arena: ArenaStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .tower: TrialTowerStage(model: model, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride)
+        case .brawl: if let run = model.brawl { BrawlStage(model: model, run: run, unit: unit, isMirror: isMirror, staticOverride: staticBackdropOverride) }
         }
     }
 }
@@ -2660,10 +2664,10 @@ private struct MiniGameChromeLayer: View {
 
     private var titlePill: some View {
         HStack(spacing: 9 * unit) {
-            if model.kind == .memory {
-                Image("MiniGameChestOpen").resizable().interpolation(.none).scaledToFit().frame(width: 30 * unit, height: 30 * unit)
-            } else if model.kind == .arena {
-                Image("MiniGameCrown").resizable().interpolation(.none).scaledToFit().frame(width: 30 * unit, height: 30 * unit)
+            if model.kind == .memory, let img = VoxelSpriteBaker.shared.uiIconImage(kind: .chestOpen) {
+                Image(uiImage: img).resizable().interpolation(.high).scaledToFit().frame(width: 30 * unit, height: 30 * unit)
+            } else if model.kind == .arena, let img = VoxelSpriteBaker.shared.uiIconImage(kind: .crown) {
+                Image(uiImage: img).resizable().interpolation(.high).scaledToFit().frame(width: 30 * unit, height: 30 * unit)
             } else {
                 Image(systemName: model.kind.icon)
                     .font(.system(size: 22 * unit, weight: .heavy))
@@ -2691,11 +2695,15 @@ private struct MiniGameFinale: View {
         ZStack {
             Color.black.opacity(0.24)
             VStack(spacing: 12 * unit) {
-                if won {
-                    Image(model.kind == .memory ? "MiniGameChestOpen" : "MiniGameCrown")
-                        .resizable().interpolation(.none).scaledToFit()
+                if won, let img = VoxelSpriteBaker.shared.uiIconImage(kind: model.kind == .memory ? .chestOpen : .crown) {
+                    Image(uiImage: img)
+                        .resizable().interpolation(.high).scaledToFit()
                         .frame(width: 92 * unit, height: 92 * unit)
                         .shadow(color: MiniGamePalette.gold.opacity(0.75), radius: 14 * unit)
+                } else if won {
+                    Image(systemName: "crown.fill")
+                        .font(.system(size: 62 * unit, weight: .bold))
+                        .foregroundStyle(MiniGamePalette.goldDeep)
                 } else {
                     Image(systemName: "shield.slash.fill")
                         .font(.system(size: 62 * unit, weight: .bold))
@@ -2756,14 +2764,7 @@ private struct BossLootShower: View {
                     }
                 }
             }
-            // Pickup light on the student when the piece arrives.
-            ForEach(drops) { d in
-                if let target = targets[d.student] {
-                    let r = rarity(d.item)
-                    HD2DPixelFXEffect(clipID: "collect" + (r.clipSuffix ?? "Rare"), playedAt: startedAt, anchor: target,
-                                      pixelScale: 2.2 * unit, delay: 0.12 * Double(d.id) + Self.fly + Self.bounce + Self.rest + Self.collect)
-                }
-            }
+            // Pure-Metal 3D glow replaces legacy 2D pickup burst.
         }
         .allowsHitTesting(false)
     }
@@ -2793,21 +2794,15 @@ private struct BossLootShower: View {
             let settled = t >= Self.fly && t < collectAt
             let side = (r >= .rare ? 84 : 66) * unit
             ZStack(alignment: .topLeading) {
-                if settled, let suffix = r.clipSuffix, let clip = MeadowPixelFX.clips["lootBeam" + suffix] {
-                    let images = MeadowPixelFX.images(clip)
-                    let f = Int((t - Self.fly) * 20) % max(1, clip.n)
-                    let idx = f + (clip.back && clip.front ? clip.n : 0)
-                    let px = 2.0 * unit
-                    if idx < images.count {
-                        Image(uiImage: UIImage(cgImage: images[idx])).resizable().interpolation(.none)
-                            .frame(width: CGFloat(clip.w) * px, height: CGFloat(clip.h) * px)
-                            .position(x: land.x - (CGFloat(clip.ox) - CGFloat(clip.w) / 2) * px, y: land.y - (CGFloat(clip.oy) - CGFloat(clip.h) / 2) * px)
-                            .opacity(min(1, (t - Self.fly) / 0.25))
-                    }
+                if settled && r >= .rare {
+                    Ellipse()
+                        .fill(RadialGradient(colors: [Color(r.color).opacity(0.65), .clear], center: .center, startRadius: 4 * unit, endRadius: 56 * unit))
+                        .frame(width: 112 * unit, height: 34 * unit)
+                        .position(x: land.x, y: land.y - 6 * unit)
                 }
-                Image(uiImage: icon(d.item)).resizable().interpolation(.none)
+                Image(uiImage: icon(d.item)).resizable().interpolation(.high)
                     .frame(width: side, height: side)
-                    .shadow(color: Color(r.color).opacity(r >= .rare ? 0.8 : 0), radius: 10 * unit)
+                    .shadow(color: Color(r.color).opacity(r >= .rare ? 0.85 : 0.3), radius: 10 * unit)
                     .scaleEffect(scale)
                     .position(x: pos.x, y: pos.y - side / 2)
                 if settled {
@@ -2852,101 +2847,45 @@ private struct MiniGameLootCardView: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-// MARK: - 1. 全班打Boss (HD-2D Twilight Boss Sanctum Battle — Left Party vs Right Boss!)
+// MARK: - 1. 全班打Boss (Pure-Metal 3D Voxel Twilight Sanctum — Live Actions & Effects!)
 
 private struct BossStage: View {
-    private struct ShotCue: Identifiable {
-        let id: Int
-        let from: CGPoint
-        let clip: String
-        let delay: Double
-        let arc: CGFloat
-    }
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
     @State private var hurtAt: Date?
     @State private var deadAt: Date?
     @State private var bossCastAt: Date?
-    @State private var bossAttackAt: Date?
     @State private var fxAt: Date?
     @State private var counterFXAt: Date?
     @State private var victoryFXAt: Date?
     @State private var maxHitSides = 4
-    @State private var shots: [ShotCue] = []
-    @State private var shotStartAt: Date?
     @State private var diceAt: Date?
     @State private var numbersAt: Date?
     @State private var attackAt: Date?
     @State private var heroHurtAt: Date?
-    @State private var shake = false
     @State private var counterFlash = false
     @State private var shatteredHeart: Int?
-    @State private var dashingIDs: Set<String> = []
+    @State private var attackingIDs: Set<String> = []
     @State private var rolledDice: [BattleDie] = []
-
-    /// Species-authentic counterattack VFX (cast with direction = -1 from Boss toward hero party!).
-    private func bossCounterCue(_ monster: String) -> (anchor: String, clip: String, followClip: String?, projectile: String?) {
-        switch monster {
-        case "ruinDragon": return ("casterMouth", "fire_fire_breath_5", "status_burning_7", nil)
-        case "frostPhoenix": return ("casterMouth", "ice_breath_cone", "frost_nova_ring", nil)
-        case "eclipseBehemoth": return ("casterChest", "astral_eclipse_beam", "shadow_dark_explosion", nil)
-        case "mushroomKing": return ("partyCenter", "cap_spore_slam", "thorn_spore_cloud", nil)
-        case "goblinWarlord": return ("partyCenter", "bomb_firework_blast", "bomb_star_smoke", "bomb_lob_proj")
-        case "thornTreant": return ("partyCenter", "thorn_root_sweep", "nature_vine_whip", nil)
-        case "frostAlphaWolf": return ("partyCenter", "frost_fang_bite", "frost_shard_burst", nil)
-        case "crystalGolem": return ("casterFoot", "nature_boulder_smash", "impacts_ground_slam_57", nil)
-        default: return ("partyCenter", "nature_quake_rift", "impacts_ground_slam_57", nil)
-        }
-    }
 
     var body: some View {
         if let b = model.boss {
-            let spec = MonsterVisualSpec.find(b.monster) ?? MonsterVisualSpec(id: b.monster)
-            // Strength-graded colossal boss height in Boss Raid (towering right up toward top banner!)
-            let bossH = CGFloat(min(460.0, max(285.0, 245.0 + max(0.0, spec.scale - 0.8) * 125.0))) * unit
-            // Keep Boss feet solidly grounded on the stone courtyard flagstones (`footY ≈ 576`).
-            let bossFoot = CGPoint(x: 946 * unit, y: 576 * unit)
-            let bossCenterY = bossFoot.y - bossH * 0.44
-            let bossHitPt = CGPoint(
-                x: bossFoot.x - bossH * 0.14,
-                y: bossFoot.y - bossH * 0.42
-            )
-            let bossMouthPt = CGPoint(x: bossFoot.x - bossH * 0.30, y: bossFoot.y - bossH * 0.48)
-            let spots = partyFormation(count: model.students.count)
+            let bossFoot = CGPoint(x: 946, y: 568)
+            let spots = partyFormationLogical(count: model.students.count)
             let partyCenter = CGPoint(
-                x: spots.isEmpty ? 320 * unit : spots.map(\.x).reduce(0, +) / CGFloat(spots.count),
-                y: spots.isEmpty ? 520 * unit : spots.map(\.y).reduce(0, +) / CGFloat(spots.count) + 52 * unit
+                x: spots.isEmpty ? 320 : spots.map(\.x).reduce(0, +) / CGFloat(spots.count),
+                y: spots.isEmpty ? 500 : spots.map(\.y).reduce(0, +) / CGFloat(spots.count)
             )
-            let cue = bossCounterCue(b.monster)
-            let fxScale = CGFloat(min(2.65, 1.45 * spec.fxScale)) * unit
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let now = ctx.date
+                let snap = buildSnapshot(b: b, spots: spots, bossFoot: bossFoot, partyCenter: partyCenter, now: now)
+                ZStack(alignment: .topLeading) {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-            ZStack(alignment: .topLeading) {
-                // 1) Twin Glowing Pixel Stone Braziers planted solidly on the mossy ruins flagstones flanking the Boss
-                brazierWithGlow(x: 708 * unit, y: 484 * unit, height: 118 * unit)
-                brazierWithGlow(x: 1172 * unit, y: 500 * unit, height: 122 * unit)
-
-                // 2) Left Tactical Party Formation — REAL Full-Body Animated Battle Heroes grounded on left flagstones!
-                ForEach(Array(model.students.enumerated()), id: \.element.id) { idx, s in
-                    let p = spots[idx]
-                    let isAttacker = dashingIDs.contains(s.id)
-                    let action: HD2DBattleHero.Action = {
-                        if b.outcome == .won { return .victory }
-                        if isAttacker { return .attack }
-                        if heroHurtAt != nil { return .hurt }
-                        return .ready
-                    }()
-                    let triggerDate: Date? = isAttacker ? attackAt : (heroHurtAt ?? (b.outcome == .won ? hurtAt : nil))
-                    let heroH = (model.students.count > 4 ? 174 : 196) * unit
-                    let dashShift: CGFloat = isAttacker ? (s.style == .melee ? 92 * unit : 28 * unit) : 0
-                    HD2DBattleHero(
-                        student: s,
-                        height: heroH,
-                        mirrored: false,
-                        action: action,
-                        actionAt: triggerDate,
-                        ringColor: model.studentTint(s.id)
-                    )
-                    .overlay(alignment: .bottom) {
+                    ForEach(Array(model.students.enumerated()), id: \.element.id) { idx, s in
+                        let p = spots[idx]
                         Text(s.name)
                             .font(.system(size: 14 * unit, weight: .heavy, design: .rounded))
                             .foregroundStyle(.white)
@@ -2954,138 +2893,57 @@ private struct BossStage: View {
                             .padding(.horizontal, 9 * unit).padding(.vertical, 2.5 * unit)
                             .background(RoundedRectangle(cornerRadius: 6 * unit).fill(MiniGamePalette.battlePlate.opacity(0.86)))
                             .overlay(RoundedRectangle(cornerRadius: 6 * unit).stroke(model.studentTint(s.id).opacity(0.92), lineWidth: 1.5 * unit))
-                            .offset(y: 4 * unit)
+                            .position(x: p.x * unit, y: (p.y + 18) * unit)
                     }
-                    .position(x: p.x + dashShift, y: p.y)
-                    .zIndex(Double(p.y))
-                }
 
-                // 3) Right Boss Monster with back-layer VFX behind it and front-layer impact FX directly on torso!
-                HD2DPixelFXEffect(
-                    clipID: maxHitSides >= 10 ? "fire_flame_pillar" : "melee_heavy_cleave_51",
-                    playedAt: fxAt, anchor: bossFoot, pixelScale: fxScale, direction: 1, layer: .back
-                )
-                .zIndex(460)
-
-                HD2DMonster(
-                    id: b.monster, height: bossH, mirrored: false,
-                    hurtAt: hurtAt, attackAt: bossAttackAt, castAt: bossCastAt, deadAt: deadAt, dead: b.outcome == .won
-                )
-                .offset(x: shake ? 14 * unit : 0)
-                .position(x: bossFoot.x, y: bossCenterY)
-                .zIndex(480)
-
-                // Hero flying weapon projectiles (arrows / holy orbs / fireballs / wind bolts -> exact Boss torso!)
-                ForEach(shots) { shot in
-                    HD2DPixelFXProjectile(
-                        clipID: shot.clip, playedAt: shotStartAt,
-                        from: shot.from, to: bossHitPt,
-                        pixelScale: 1.85 * unit, delay: shot.delay, flight: 0.24, arc: shot.arc
-                    )
-                    .zIndex(515)
-                }
-
-                // Escalating Star-Level Hero Impact VFX anchored squarely on Boss foot/torso
-                HD2DPixelFXEffect(
-                    clipID: maxHitSides >= 10 ? "skybreaker_lance" : maxHitSides >= 6 ? "lightning_bolt_strike" : "melee_heavy_cleave_51",
-                    playedAt: fxAt, anchor: bossFoot, pixelScale: fxScale, direction: 1, layer: .front
-                )
-                .zIndex(520)
-                HD2DPixelFXEffect(
-                    clipID: maxHitSides >= 6 ? "impacts_crit_hit_3" : "impacts_hit_spark_55",
-                    playedAt: fxAt, anchor: CGPoint(x: bossHitPt.x, y: bossHitPt.y + 42 * unit), pixelScale: 1.95 * unit, direction: 1
-                )
-                .zIndex(530)
-
-                // Boss Victory Dissolution Sunburst + Legendary Collect
-                HD2DPixelFXEffect(clipID: "holy_sunburst_39", playedAt: victoryFXAt, anchor: bossHitPt, pixelScale: 2.3 * unit)
-                    .zIndex(540)
-                HD2DPixelFXEffect(clipID: "collectLegendary", playedAt: victoryFXAt, anchor: bossFoot, pixelScale: 2.1 * unit, delay: 0.14)
-                    .zIndex(545)
-
-                // The boss's drop: each student's piece pops out, waits in its rarity beam, then flies to them.
-                if let lootAt = model.lootAt, !model.lootDrops.isEmpty {
-                    let heroH = (model.students.count > 4 ? 174 : 196) * unit
-                    BossLootShower(
-                        drops: model.lootDrops, startedAt: lootAt, from: bossHitPt,
-                        landCenterX: 640 * unit, ground: 604 * unit,
-                        targets: Dictionary(uniqueKeysWithValues: model.students.enumerated().map { i, s in
-                            (s.id, CGPoint(x: spots[i].x, y: spots[i].y - heroH * 0.06))
-                        }),
-                        names: Dictionary(uniqueKeysWithValues: model.students.map { ($0.id, $0.name) }),
-                        catalog: model.lootCatalog, unit: unit
-                    )
-                    .zIndex(900)
-                }
-
-                // Authentic Species Boss Counterattack VFX (direction: -1 facing LEFT toward heroes!)
-                if let proj = cue.projectile {
-                    HD2DPixelFXProjectile(
-                        clipID: proj, playedAt: counterFXAt,
-                        from: bossMouthPt, to: CGPoint(x: partyCenter.x, y: partyCenter.y - 52 * unit),
-                        pixelScale: 2.0 * unit, delay: 0.08, flight: 0.30, arc: 46 * unit
-                    )
-                    .zIndex(550)
-                }
-                let primaryAnchor: CGPoint = {
-                    switch cue.anchor {
-                    case "casterMouth": return bossMouthPt
-                    case "casterChest": return CGPoint(x: bossFoot.x - 42 * unit, y: bossFoot.y - 36 * unit)
-                    case "casterFoot": return CGPoint(x: bossFoot.x - 24 * unit, y: bossFoot.y - 10 * unit)
-                    default: return partyCenter
+                    if let lootAt = model.lootAt, !model.lootDrops.isEmpty {
+                        BossLootShower(
+                            drops: model.lootDrops, startedAt: lootAt,
+                            from: CGPoint(x: (bossFoot.x - 36) * unit, y: (bossFoot.y - 140) * unit),
+                            landCenterX: 640 * unit, ground: 604 * unit,
+                            targets: Dictionary(uniqueKeysWithValues: model.students.enumerated().map { i, s in
+                                (s.id, CGPoint(x: spots[i].x * unit, y: (spots[i].y - 36) * unit))
+                            }),
+                            names: Dictionary(uniqueKeysWithValues: model.students.map { ($0.id, $0.name) }),
+                            catalog: model.lootCatalog, unit: unit
+                        )
+                        .zIndex(900)
                     }
-                }()
-                let primaryDelay = cue.projectile != nil ? 0.36 : 0.14
-                HD2DPixelFXEffect(
-                    clipID: cue.clip, playedAt: counterFXAt,
-                    anchor: primaryAnchor, pixelScale: 2.05 * unit, direction: -1, delay: primaryDelay
-                )
-                .zIndex(555)
-                if let follow = cue.followClip {
-                    HD2DPixelFXEffect(
-                        clipID: follow, playedAt: counterFXAt,
-                        anchor: partyCenter, pixelScale: 1.9 * unit, direction: -1, delay: primaryDelay + 0.12
-                    )
-                    .zIndex(560)
-                }
 
-                // Floating Battle Damage Numbers right above Boss head
-                BattleFloatingNumbers(hits: b.lastHits, startedAt: numbersAt, model: model, unit: unit)
-                    .position(x: bossFoot.x - 10 * unit, y: bossFoot.y - bossH * 0.92)
-                    .zIndex(600)
+                    BattleFloatingNumbers(hits: b.lastHits, startedAt: numbersAt, model: model, unit: unit)
+                        .position(x: (bossFoot.x - 10) * unit, y: 205 * unit)
+                        .zIndex(600)
 
-                // 4) Top-Left Class Hearts & Top-Right Battle-Style Boss Vitals HUD
-                HStack(spacing: 6 * unit) {
-                    ForEach(0..<BossRaid.hearts, id: \.self) { i in
-                        RPGHeartView(filled: i < b.hearts, bursting: shatteredHeart == i, unit: unit)
+                    HStack(spacing: 6 * unit) {
+                        ForEach(0..<BossRaid.hearts, id: \.self) { i in
+                            RPGHeartView(filled: i < b.hearts, bursting: shatteredHeart == i, unit: unit)
+                        }
                     }
-                }
-                .padding(.horizontal, 14 * unit).padding(.vertical, 8 * unit)
-                .background(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).fill(MiniGamePalette.battlePlate.opacity(0.86)))
-                .overlay(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).stroke(MiniGamePalette.battleRim.opacity(0.68), lineWidth: 1.5 * unit))
-                .position(x: 148 * unit, y: 52 * unit)
-                .zIndex(700)
-
-                BattleVitalsBar(name: MiniGameModel.monsterName(b.monster), hp: b.hp, maxHP: b.maxHP, width: 320 * unit, unit: unit)
-                    .position(x: 1094 * unit, y: 56 * unit)
+                    .padding(.horizontal, 14 * unit).padding(.vertical, 8 * unit)
+                    .background(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).fill(MiniGamePalette.battlePlate.opacity(0.86)))
+                    .overlay(RoundedRectangle(cornerRadius: 14 * unit, style: .continuous).stroke(MiniGamePalette.battleRim.opacity(0.68), lineWidth: 1.5 * unit))
+                    .position(x: 148 * unit, y: 52 * unit)
                     .zIndex(700)
 
-                // Native 3D Gem Polyhedral Dice Roll Strip (d4 / d6 / d10 right from `MeadowBattleDiceView`!)
-                HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
-                    .position(x: 640 * unit, y: 122 * unit)
-                    .zIndex(750)
+                    BattleVitalsBar(name: MiniGameModel.monsterName(b.monster), hp: b.hp, maxHP: b.maxHP, width: 320 * unit, unit: unit)
+                        .position(x: 1094 * unit, y: 56 * unit)
+                        .zIndex(700)
 
-                if counterFlash {
-                    RadialGradient(colors: [.clear, Color.red.opacity(0.36)], center: .center, startRadius: 210 * unit, endRadius: 720 * unit)
-                        .transition(.opacity)
-                        .zIndex(800)
+                    HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
+                        .position(x: 640 * unit, y: 122 * unit)
+                        .zIndex(750)
+
+                    if counterFlash {
+                        RadialGradient(colors: [.clear, Color.red.opacity(0.36)], center: .center, startRadius: 210 * unit, endRadius: 720 * unit)
+                            .allowsHitTesting(false)
+                            .zIndex(800)
+                    }
                 }
             }
             .frame(width: 1280 * unit, height: 720 * unit)
             .onChange(of: model.beat) { _, _ in
                 guard let b = model.boss else { return }
                 let now = Date()
-                let spots = partyFormation(count: model.students.count)
                 if !b.lastHits.isEmpty {
                     let colors = ["red", "yellow", "green", "blue"]
                     rolledDice = b.lastHits.enumerated().map { idx, h in
@@ -3094,27 +2952,7 @@ private struct BossStage: View {
                     maxHitSides = b.lastHits.map(\.sides).max() ?? 4
                     diceAt = now
                     attackAt = now
-                    // Build authentic weapon-matched projectiles for ranged/magic attackers
-                    var newShots: [ShotCue] = []
-                    for (k, h) in b.lastHits.enumerated() {
-                        if let sIdx = model.students.firstIndex(where: { $0.id == h.player }), sIdx < spots.count {
-                            let s = model.students[sIdx]
-                            let chest = CGPoint(x: spots[sIdx].x + 36 * unit, y: spots[sIdx].y - 12 * unit)
-                            let clip: String = switch s.style {
-                            case .bow: h.sides >= 10 ? "wind_thunder_bolt" : "projectiles_arrow_42"
-                            case .magic: h.sides >= 10 ? "fire_fireball_47" : "holy_orb_proj"
-                            case .melee: h.sides >= 6 ? "wind_thunder_bolt" : "holy_orb_proj"
-                            }
-                            if s.style != .melee || k == 0 {
-                                newShots.append(ShotCue(id: k, from: chest, clip: clip, delay: Double(k) * 0.05, arc: s.style == .bow ? 14 * unit : 22 * unit))
-                            }
-                        }
-                    }
-                    shots = newShots
-                    shotStartAt = now
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.65)) {
-                        dashingIDs = Set(b.lastHits.map(\.player))
-                    }
+                    attackingIDs = Set(b.lastHits.map(\.player))
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                         hurtAt = Date()
                         fxAt = Date()
@@ -3123,11 +2961,10 @@ private struct BossStage: View {
                             deadAt = Date()
                             victoryFXAt = Date()
                         }
-                        withAnimation(.default.repeatCount(5, autoreverses: true).speed(4)) { shake = true }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) { shake = false }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) { dashingIDs = [] }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.90) {
+                        attackingIDs = []
+                        attackAt = nil
                     }
                 }
                 if b.lastCounter {
@@ -3136,7 +2973,6 @@ private struct BossStage: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                         let cNow = Date()
                         bossCastAt = cNow
-                        bossAttackAt = cNow
                         counterFXAt = cNow
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
                             heroHurtAt = Date()
@@ -3156,43 +2992,137 @@ private struct BossStage: View {
         }
     }
 
-    private func brazierWithGlow(x: CGFloat, y: CGFloat, height: CGFloat) -> some View {
-        ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [Color(red: 1.0, green: 0.68, blue: 0.22).opacity(0.45), Color.orange.opacity(0.14), .clear], center: .center, startRadius: 6 * unit, endRadius: 90 * unit))
-                .frame(width: 180 * unit, height: 180 * unit)
-                .offset(y: -34 * unit)
-            HD2DProp(name: "MiniGameBrazier", height: height, depthBlur: 0, shadow: true)
+    private func buildSnapshot(b: BossRaid, spots: [CGPoint], bossFoot: CGPoint, partyCenter: CGPoint, now: Date) -> MiniGameVoxelSnapshot {
+        let atkAge = attackAt.map { now.timeIntervalSince($0) }
+        let hurtAge = heroHurtAt.map { now.timeIntervalSince($0) }
+        let bHurtAge = hurtAt.map { now.timeIntervalSince($0) }
+        let bCastAge = bossCastAt.map { now.timeIntervalSince($0) }
+        let fxAge = fxAt.map { now.timeIntervalSince($0) }
+        let cFxAge = counterFXAt.map { now.timeIntervalSince($0) }
+        let vFxAge = victoryFXAt.map { now.timeIntervalSince($0) }
+        let dAge = deadAt.map { now.timeIntervalSince($0) }
+
+        var heroes: [MiniGameVoxelHero] = []
+        var projectiles: [VoxelCombatProjectileActor] = []
+        for (idx, s) in model.students.enumerated() {
+            let base = spots[idx]
+            let isAtk = attackingIDs.contains(s.id)
+            var dashX: CGFloat = 0
+            var moveI: Float = 0
+            var act: Float = 0
+            var flash: Float = 0
+            if b.outcome == .won {
+                act = 1.35
+            } else if isAtk, let a = atkAge, a >= 0 && a < 0.78 {
+                let k = Float(a / 0.78)
+                act = k
+                if s.style == .melee {
+                    dashX = CGFloat(sin(Double(k) * .pi)) * 145
+                    moveI = (k < 0.25 || k > 0.75) ? 1.0 : 0.25
+                }
+                if k >= 0.08 && k <= 0.42 {
+                    let pk = (k - 0.08) / 0.34
+                    let col: SIMD3<Float> = s.style == .bow ? SIMD3(1, 0.88, 0.36) : (s.style == .magic ? SIMD3(0.45, 0.88, 1.0) : SIMD3(1, 0.72, 0.28))
+                    projectiles.append(VoxelCombatProjectileActor(
+                        id: "bp-\(s.id)",
+                        from: CGPoint(x: base.x + dashX + 26, y: base.y - 26),
+                        to: CGPoint(x: bossFoot.x - 36, y: bossFoot.y - 108),
+                        progress: pk,
+                        arcWorldZ: s.style == .bow ? 2.4 : 3.2,
+                        tint: col,
+                        isOrb: s.style != .bow,
+                        scale: maxHitSides >= 10 ? 0.56 : 0.44
+                    ))
+                }
+            } else if let ha = hurtAge, ha >= 0 && ha < 0.45 {
+                act = -Float(1.0 - ha / 0.45) * 0.78
+                flash = Float(max(0, 1.0 - ha / 0.20)) * 0.45
+            }
+            heroes.append(MiniGameVoxelHero(
+                id: s.id, style: s.voxelHeroStyle,
+                screenPos: CGPoint(x: base.x + dashX, y: base.y),
+                facing: 1, scale: model.students.count > 4 ? 0.23 : 0.26,
+                flashWhite: flash, moveIntensity: moveI, actionProgress: act,
+                animPhase: Float(idx) * 0.85,
+                ringColor: miniGameTintRGBA(model.studentTint(s.id), alpha: 0.72)
+            ))
         }
-        .position(x: x, y: y)
-        .zIndex(Double(y))
+
+        let bossAct: Float = {
+            if let da = dAge, da >= 0 { return 1.5 + Float(min(1.0, da / 0.9)) * 0.5 }
+            if let ha = bHurtAge, ha >= 0 && ha < 0.36 { return -Float(1.0 - ha / 0.36) * 0.78 }
+            if let ca = bCastAge, ca >= 0 && ca < 0.65 { return Float(ca / 0.65) }
+            return 0
+        }()
+        let bossFlash: Float = (bHurtAge.map { $0 >= 0 && $0 < 0.16 ? Float(1.0 - $0 / 0.16) * 0.75 : 0 } ?? 0)
+        let bossDead = (dAge ?? -1) >= 1.15
+        let bossPos = CGPoint(x: bossFoot.x + ((bHurtAge.map { $0 >= 0 && $0 < 0.25 ? CGFloat(sin($0 * 60) * 10) : 0 }) ?? 0), y: bossFoot.y)
+        let bossMon = MiniGameVoxelMonster(
+            id: "boss", species: b.monster, screenPos: bossPos, facing: -1, scale: 0.56,
+            flashWhite: bossFlash, dead: bossDead, isBoss: true,
+            shieldActive: false, actionProgress: bossAct, animPhase: 0.3
+        )
+
+        var effects: [MiniGameVoxelFX] = []
+        if let fa = fxAge, fa >= 0 && fa < 0.65 {
+            let k = Float(fa / 0.65)
+            let col: SIMD3<Float> = maxHitSides >= 10 ? SIMD3(1, 0.78, 0.26) : (maxHitSides >= 6 ? SIMD3(0.42, 0.90, 1.0) : SIMD3(1, 0.92, 0.65))
+            effects.append(MiniGameVoxelFX(id: "sl", style: .slashArc(dir: 1), screenPos: CGPoint(x: bossFoot.x - 56, y: bossFoot.y - 68), worldZ: 2.8, progress: k, tint: col, scale: maxHitSides >= 10 ? 1.65 : 1.3))
+            effects.append(MiniGameVoxelFX(id: "sp", style: .burstSparks, screenPos: CGPoint(x: bossFoot.x - 32, y: bossFoot.y - 78), worldZ: 2.6, progress: k, tint: col, scale: 1.25))
+            if maxHitSides >= 6 {
+                effects.append(MiniGameVoxelFX(id: "pl", style: .pillar, screenPos: bossFoot, worldZ: 0.2, progress: k, tint: col, scale: maxHitSides >= 10 ? 1.6 : 1.25))
+            }
+        }
+        if let cfa = cFxAge, cfa >= 0 && cfa < 0.75 {
+            let k = Float(cfa / 0.75)
+            let low = b.monster.lowercased()
+            let isDragon = low.contains("dragon") || low.contains("phoenix") || low.contains("behemoth")
+            let col: SIMD3<Float> = low.contains("frost") ? SIMD3(0.45, 0.92, 1.0) : (low.contains("eclipse") ? SIMD3(0.76, 0.44, 1.0) : (low.contains("treant") || low.contains("mushroom") ? SIMD3(0.46, 0.92, 0.42) : SIMD3(1, 0.45, 0.14)))
+            if isDragon {
+                effects.append(MiniGameVoxelFX(id: "bc", style: .breathCone(dir: -1), screenPos: CGPoint(x: bossFoot.x - 105, y: bossFoot.y - 96), worldZ: 3.0, progress: k, tint: col, scale: 1.15))
+            } else if low.contains("treant") {
+                effects.append(MiniGameVoxelFX(id: "vn", style: .vineErupt, screenPos: partyCenter, worldZ: 0.1, progress: k, tint: col, scale: 1.35))
+            } else {
+                effects.append(MiniGameVoxelFX(id: "cs", style: .shockRing, screenPos: partyCenter, worldZ: 0.2, progress: k, tint: col, scale: 1.65))
+            }
+        }
+        if let va = vFxAge, va >= 0 && va < 1.2 {
+            let k = Float(va / 1.2)
+            effects.append(MiniGameVoxelFX(id: "vp", style: .pillar, screenPos: bossFoot, worldZ: 0.2, progress: k, tint: SIMD3(1, 0.88, 0.34), scale: 1.9))
+            effects.append(MiniGameVoxelFX(id: "vs", style: .burstSparks, screenPos: CGPoint(x: bossFoot.x, y: bossFoot.y - 90), worldZ: 3.0, progress: k, tint: SIMD3(1, 0.90, 0.38), scale: 1.65))
+        }
+
+        let shakeMag: CGFloat = (bHurtAge.map { $0 >= 0 && $0 < 0.26 ? CGFloat((1.0 - $0 / 0.26) * 14) : 0 }) ?? 0
+        let shakePt = shakeMag > 0.2 ? CGPoint(x: CGFloat(sin(now.timeIntervalSinceReferenceDate * 64)) * shakeMag, y: CGFloat(cos(now.timeIntervalSinceReferenceDate * 58)) * shakeMag * 0.6) : .zero
+
+        return MiniGameVoxelSnapshot(preset: .bossSanctum, heroes: heroes, monsters: [bossMon], projectiles: projectiles, effects: effects, cameraShake: shakePt)
     }
 
-    /// Staggered left-side tactical battle positions grounded on the left ruins flagstones (zero nameplate overlap even with quiz dock open!).
-    private func partyFormation(count: Int) -> [CGPoint] {
+    private func partyFormationLogical(count: Int) -> [CGPoint] {
         switch count {
-        case 1: return [CGPoint(x: 345 * unit, y: 486 * unit)]
-        case 2: return [CGPoint(x: 232 * unit, y: 448 * unit), CGPoint(x: 425 * unit, y: 514 * unit)]
-        case 3: return [CGPoint(x: 184 * unit, y: 428 * unit), CGPoint(x: 442 * unit, y: 472 * unit), CGPoint(x: 296 * unit, y: 534 * unit)]
-        case 4: return [CGPoint(x: 175 * unit, y: 424 * unit), CGPoint(x: 388 * unit, y: 438 * unit), CGPoint(x: 260 * unit, y: 534 * unit), CGPoint(x: 478 * unit, y: 538 * unit)]
+        case 1: return [CGPoint(x: 345, y: 492)]
+        case 2: return [CGPoint(x: 232, y: 454), CGPoint(x: 425, y: 520)]
+        case 3: return [CGPoint(x: 184, y: 434), CGPoint(x: 442, y: 478), CGPoint(x: 296, y: 540)]
+        case 4: return [CGPoint(x: 175, y: 430), CGPoint(x: 388, y: 444), CGPoint(x: 260, y: 540), CGPoint(x: 478, y: 544)]
         default:
             return (0..<count).map { i in
-                let col = i % 2
-                let row = i / 2
+                let col = i % 2, row = i / 2
                 let rows = max(1, (count + 1) / 2)
                 let x = (col == 0 ? 182.0 : 408.0) + Double(row % 2) * 44.0
-                let y = 412.0 + Double(row) * (132.0 / Double(max(1, rows - 1)))
-                return CGPoint(x: x * unit, y: y * unit)
+                let y = 418.0 + Double(row) * (132.0 / Double(max(1, rows - 1)))
+                return CGPoint(x: x, y: y)
             }
         }
     }
 }
 
-// MARK: - 2. 守护营地 (Dedicated Sunlit Camp Fortification & Horizontal Dirt Defense Road!)
+// MARK: - 2. 守护营地 (Pure-Metal 3D Voxel Palisade Fort & 6 Carved Stepping Plinths!)
 
 private struct CampStage: View {
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
     @State private var hurtAt: Date?
     @State private var deadAt: Date?
     @State private var enteredAt: Date?
@@ -3200,78 +3130,52 @@ private struct CampStage: View {
     @State private var pushbackFXAt: Date?
     @State private var shieldFXAt: Date?
     @State private var breachFXAt: Date?
-    @State private var waveSpawnFXAt: Date?
     @State private var heroAttackAt: Date?
     @State private var cheerAt: Date?
     @State private var campWarn = false
     @State private var waveCallout: String?
     @State private var displayedWave = 0
+    @State private var prevDist = CampDefense.length
+    @State private var moveAt: Date?
     @State private var waveDying = false
     @State private var waveSeq = 0
 
     var body: some View {
         if let c = model.camp {
-            let cell = 132 * unit
-            let left = 420 * unit
-            // `MiniGameSceneCamp`'s sunlit dirt road runs cleanly through y ≈ 495...558
-            let trailY = 532 * unit
+            let cell: CGFloat = 132
+            let left: CGFloat = 420
+            let trailY: CGFloat = 532
             let dist = CampDefense.length - c.position
             let shownWave = min(displayedWave, max(0, model.campWaveSpecies.count - 1))
             let species = model.campWaveSpecies[shownWave]
-            let spec = MonsterVisualSpec.find(species) ?? MonsterVisualSpec(id: species)
-            let monsterH: CGFloat = CGFloat(min(325.0, max(145.0, 108.0 + spec.scale * 112.0))) * unit
-            let monsterFootX = dist > 0 ? (left + CGFloat(dist - 1) * cell + cell / 2) : 332 * unit
-            let monsterFootY = trailY - 2 * unit
-            let monsterCenterY = monsterFootY - monsterH * 0.44
-            let monsterChest = CGPoint(x: monsterFootX - monsterH * 0.10, y: monsterFootY - monsterH * 0.44)
-            let gateShieldPt = CGPoint(x: 368 * unit, y: trailY + 4 * unit)
-            let wave6Foot = CGPoint(x: left + CGFloat(CampDefense.length - 1) * cell + cell / 2, y: monsterFootY)
 
-            ZStack(alignment: .topLeading) {
-                // 1) Camp Gate Warning Glow (pulses over the camp timber gate built into `MiniGameSceneCamp` when breached!)
-                if campWarn {
-                    Circle()
-                        .fill(RadialGradient(colors: [Color.red.opacity(0.42), .clear], center: .center, startRadius: 10 * unit, endRadius: 190 * unit))
-                        .frame(width: 380 * unit, height: 380 * unit)
-                        .position(x: 245 * unit, y: 445 * unit)
-                        .zIndex(150)
-                }
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let now = ctx.date
+                let interpDist: CGFloat = {
+                    guard let ma = moveAt else { return CGFloat(dist) }
+                    let k = min(1, max(0, now.timeIntervalSince(ma) / 0.42))
+                    let ease = 1 - pow(1 - k, 3)
+                    return CGFloat(prevDist) + CGFloat(dist - prevDist) * CGFloat(ease)
+                }()
+                let monsterX = interpDist > 0 ? (left + (interpDist - 1) * cell + cell / 2) : 332
+                let moving = moveAt.map { now.timeIntervalSince($0) < 0.45 } ?? false
+                let snap = buildSnapshot(c: c, species: species, dist: dist, monsterX: monsterX, trailY: trailY, moving: moving, now: now)
 
-                // 2) Full-Body Animated Defending Heroes Standing Guard Outside the Open Timber Camp Gate!
-                let defenders = Array(model.students.prefix(4))
-                ForEach(Array(defenders.enumerated()), id: \.element.id) { idx, s in
-                    let dx = (276 + CGFloat(idx) * 34) * unit
-                    let dy = (488 + CGFloat(idx % 2) * 28) * unit
-                    let heroAct: HD2DBattleHero.Action =
-                        c.outcome == .won ? .victory
-                        : heroAttackAt != nil ? .attack
-                        : cheerAt != nil ? .victory
-                        : campWarn ? .hurt : .ready
-                    HD2DBattleHero(
-                        student: s,
-                        height: 168 * unit,
-                        mirrored: false,
-                        action: heroAct,
-                        actionAt: heroAttackAt ?? cheerAt,
-                        ringColor: model.studentTint(s.id)
-                    )
-                    .position(x: dx, y: dy)
-                    .zIndex(Double(dy))
-                }
+                ZStack(alignment: .topLeading) {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-                // 3) 6 Real Pixel-Art Stepping Stones (`MiniGameSteppingStone`) seated squarely along the dirt road!
-                ForEach(1...CampDefense.length, id: \.self) { step in
-                    let cx = left + CGFloat(step - 1) * cell + cell / 2
-                    let active = step == dist
-                    let danger = step <= 2
-                    ZStack {
-                        Image("MiniGameSteppingStone")
-                            .resizable()
-                            .interpolation(.none)
-                            .scaledToFit()
-                            .frame(width: cell - 10 * unit)
-                            .colorMultiply(danger ? Color(red: 1.0, green: 0.78, blue: 0.74) : .white)
-                            .shadow(color: active ? MiniGamePalette.gold.opacity(0.75) : .black.opacity(0.28), radius: (active ? 10 : 4) * unit, y: 3 * unit)
+                    if campWarn {
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.red.opacity(0.38), .clear], center: .center, startRadius: 10 * unit, endRadius: 190 * unit))
+                            .frame(width: 380 * unit, height: 380 * unit)
+                            .position(x: 245 * unit, y: 445 * unit)
+                            .allowsHitTesting(false)
+                    }
+
+                    ForEach(1...CampDefense.length, id: \.self) { step in
+                        let cx = left + CGFloat(step - 1) * cell + cell / 2
+                        let active = step == dist
+                        let danger = step <= 2
                         Text("\(step)")
                             .font(.system(size: 19 * unit, weight: .black, design: .rounded))
                             .monospacedDigit()
@@ -3279,174 +3183,93 @@ private struct CampStage: View {
                             .padding(.horizontal, 10 * unit).padding(.vertical, 2 * unit)
                             .background(Capsule().fill(danger ? Color(red: 0.84, green: 0.22, blue: 0.20).opacity(0.92) : MiniGamePalette.battlePlate.opacity(0.82)))
                             .overlay(Capsule().stroke(active ? MiniGamePalette.goldBright : MiniGamePalette.battleRim.opacity(0.75), lineWidth: 1.5 * unit))
-                            .offset(y: 16 * unit)
+                            .position(x: cx * unit, y: (trailY + 26) * unit)
                     }
-                    .position(x: cx, y: trailY)
-                    .zIndex(310)
-                }
 
-                // 4) Approaching Monster on its Stepping Stone + Real Multi-Phase PixelFX!
-                HD2DPixelFXEffect(clipID: "tribal_drum_chant", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 1.9 * unit, direction: -1, layer: .back)
-                    .zIndex(430)
+                    if !waveDying && c.outcome != .won {
+                        Text("第 \(shownWave + 1) 波 · \(MiniGameModel.monsterName(species))")
+                            .font(.system(size: 15 * unit, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11 * unit).padding(.vertical, 3 * unit)
+                            .background(RoundedRectangle(cornerRadius: 6 * unit).fill(MiniGamePalette.battlePlate.opacity(0.86)))
+                            .overlay(RoundedRectangle(cornerRadius: 6 * unit).stroke(MiniGamePalette.battleRim.opacity(0.82), lineWidth: 1.4 * unit))
+                            .position(x: monsterX * unit, y: 315 * unit)
+                    }
 
-                VStack(spacing: -10 * unit) {
-                    Text("第 \(shownWave + 1) 波 · \(MiniGameModel.monsterName(species))")
-                        .font(.system(size: 15 * unit, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11 * unit).padding(.vertical, 3 * unit)
-                        .background(RoundedRectangle(cornerRadius: 6 * unit).fill(MiniGamePalette.battlePlate.opacity(0.86)))
-                        .overlay(RoundedRectangle(cornerRadius: 6 * unit).stroke(MiniGamePalette.battleRim.opacity(0.82), lineWidth: 1.4 * unit))
-                        .opacity(waveDying || c.outcome == .won ? 0 : 1)
-                        .animation(.easeOut(duration: 0.25), value: waveDying)
-                    HD2DMonster(
-                        id: species, height: monsterH, mirrored: false,
-                        hurtAt: hurtAt, attackAt: monsterAttackAt, deadAt: deadAt, enteredAt: enteredAt,
-                        dead: waveDying || c.outcome == .won
-                    )
-                }
-                .position(x: monsterFootX, y: monsterCenterY)
-                .zIndex(450)
-
-                // Defender pushback projectile + shield bash wave landing right on monster!
-                HD2DPixelFXProjectile(
-                    clipID: "wind_thunder_bolt", playedAt: pushbackFXAt,
-                    from: CGPoint(x: 342 * unit, y: 472 * unit), to: monsterChest,
-                    pixelScale: 1.9 * unit, delay: 0.04, flight: 0.22, arc: 12 * unit
-                )
-                .zIndex(510)
-                HD2DPixelFXEffect(
-                    clipID: "shield_bash_wave", playedAt: pushbackFXAt,
-                    anchor: CGPoint(x: monsterFootX - 36 * unit, y: monsterFootY - 6 * unit),
-                    pixelScale: 1.95 * unit, direction: 1, delay: 0.20
-                )
-                .zIndex(520)
-                HD2DPixelFXEffect(
-                    clipID: "wind_spark_impact", playedAt: pushbackFXAt,
-                    anchor: monsterChest, pixelScale: 1.9 * unit, direction: 1, delay: 0.24
-                )
-                .zIndex(525)
-
-                // Hold-the-line defensive barrier rising right in front of camp gate defenders!
-                HD2DPixelFXEffect(
-                    clipID: "iron_bastion_wall", playedAt: shieldFXAt,
-                    anchor: gateShieldPt, pixelScale: 2.2 * unit, direction: 1
-                )
-                .zIndex(525)
-                HD2DPixelFXEffect(
-                    clipID: "astral_dome_barrier", playedAt: shieldFXAt,
-                    anchor: CGPoint(x: 274 * unit, y: trailY + 2 * unit), pixelScale: 2.0 * unit, direction: 1, delay: 0.08
-                )
-                .zIndex(528)
-
-                // Monster advance slam facing LEFT toward camp gate!
-                HD2DPixelFXEffect(
-                    clipID: "nature_quake_rift", playedAt: breachFXAt,
-                    anchor: CGPoint(x: max(360 * unit, monsterFootX - 58 * unit), y: monsterFootY + 4 * unit),
-                    pixelScale: 1.9 * unit, direction: -1, delay: 0.14
-                )
-                .zIndex(530)
-                HD2DPixelFXEffect(
-                    clipID: "melee_heavy_cleave_36", playedAt: breachFXAt,
-                    anchor: CGPoint(x: monsterFootX - 18 * unit, y: monsterFootY),
-                    pixelScale: 1.95 * unit, direction: -1, delay: 0.10
-                )
-                .zIndex(532)
-
-                // New Wave arrival landing & drum ring
-                HD2DPixelFXEffect(clipID: "impacts_heavy_landing_34", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 2.0 * unit, direction: -1, delay: 0.12)
-                    .zIndex(535)
-                HD2DPixelFXEffect(clipID: "shadow_dark_explosion", playedAt: waveSpawnFXAt, anchor: wave6Foot, pixelScale: 1.65 * unit, direction: -1)
-                    .zIndex(536)
-
-                // 5) Frosted Meadow-Glass Progress & Distance HUD (compact, zero verbose prose)
-                HStack(spacing: 12 * unit) {
-                    HStack(spacing: 5 * unit) {
-                        ForEach(0..<CampDefense.rounds, id: \.self) { i in
-                            Circle()
-                                .fill(i < c.round ? MiniGamePalette.gold : Color.black.opacity(0.14))
-                                .frame(width: 15 * unit, height: 15 * unit)
-                                .overlay(Circle().stroke(i == c.round ? MiniGamePalette.goldDeep : Color.white.opacity(0.8), lineWidth: 1.5 * unit))
+                    HStack(spacing: 12 * unit) {
+                        HStack(spacing: 5 * unit) {
+                            ForEach(0..<CampDefense.rounds, id: \.self) { i in
+                                Circle()
+                                    .fill(i < c.round ? MiniGamePalette.gold : Color.black.opacity(0.14))
+                                    .frame(width: 15 * unit, height: 15 * unit)
+                                    .overlay(Circle().stroke(i == c.round ? MiniGamePalette.goldDeep : Color.white.opacity(0.8), lineWidth: 1.5 * unit))
+                            }
                         }
+                        Text("\(c.round)/\(CampDefense.rounds)")
+                            .font(.system(size: 18 * unit, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(MiniGamePalette.ink)
+                        Text(dist == 0 ? "失守" : "\(dist) 步")
+                            .font(.system(size: 18 * unit, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12 * unit).padding(.vertical, 4 * unit)
+                            .background(Capsule().fill(dist <= 2 ? Color(red: 0.86, green: 0.22, blue: 0.20) : Color(red: 0.16, green: 0.56, blue: 0.36)))
                     }
-                    Text("\(c.round)/\(CampDefense.rounds)")
-                        .font(.system(size: 18 * unit, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(MiniGamePalette.ink)
-                    Text(dist == 0 ? "失守" : "\(dist) 步")
-                        .font(.system(size: 18 * unit, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12 * unit).padding(.vertical, 4 * unit)
-                        .background(Capsule().fill(dist <= 2 ? Color(red: 0.86, green: 0.22, blue: 0.20) : Color(red: 0.16, green: 0.56, blue: 0.36)))
-                }
-                .padding(.horizontal, 16 * unit).padding(.vertical, 8 * unit)
-                .background(Capsule().fill(Color.white.opacity(0.86)))
-                .overlay(Capsule().stroke(.white, lineWidth: 1.5 * unit))
-                .shadow(color: .black.opacity(0.20), radius: 8 * unit, y: 3 * unit)
-                .position(x: 640 * unit, y: 98 * unit)
-                .zIndex(700)
+                    .padding(.horizontal, 16 * unit).padding(.vertical, 8 * unit)
+                    .background(Capsule().fill(Color.white.opacity(0.86)))
+                    .overlay(Capsule().stroke(.white, lineWidth: 1.5 * unit))
+                    .shadow(color: .black.opacity(0.20), radius: 8 * unit, y: 3 * unit)
+                    .position(x: 640 * unit, y: 98 * unit)
 
-                // Transient Wave Callout Ribbon
-                if let callout = waveCallout {
-                    Text(callout)
-                        .font(.system(size: 26 * unit, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 24 * unit).padding(.vertical, 9 * unit)
-                        .background(Capsule().fill(Color(red: 0.68, green: 0.14, blue: 0.16).opacity(0.92)))
-                        .overlay(Capsule().stroke(MiniGamePalette.battleRim, lineWidth: 2 * unit))
-                        .shadow(color: .black.opacity(0.35), radius: 10 * unit, y: 4 * unit)
-                        .position(x: 640 * unit, y: 196 * unit)
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
-                        .zIndex(760)
+                    if let callout = waveCallout {
+                        Text(callout)
+                            .font(.system(size: 26 * unit, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 24 * unit).padding(.vertical, 9 * unit)
+                            .background(Capsule().fill(Color(red: 0.68, green: 0.14, blue: 0.16).opacity(0.92)))
+                            .overlay(Capsule().stroke(MiniGamePalette.battleRim, lineWidth: 2 * unit))
+                            .shadow(color: .black.opacity(0.35), radius: 10 * unit, y: 4 * unit)
+                            .position(x: 640 * unit, y: 196 * unit)
+                    }
                 }
             }
             .frame(width: 1280 * unit, height: 720 * unit)
             .onAppear {
-                displayedWave = c.wave
-                enteredAt = Date()
+                displayedWave = c.wave; prevDist = dist; enteredAt = Date()
             }
             .onChange(of: model.beat) { _, _ in
                 guard let c = model.camp else { return }
                 let now = Date()
+                prevDist = dist; moveAt = now
                 if c.lastMove == -1 {
-                    heroAttackAt = now
-                    pushbackFXAt = now
+                    heroAttackAt = now; pushbackFXAt = now
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                        hurtAt = Date()
-                        if c.outcome == .won { deadAt = Date() }
+                        hurtAt = Date(); if c.outcome == .won { deadAt = Date() }
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                        heroAttackAt = nil
-                        cheerAt = Date()
+                        heroAttackAt = nil; cheerAt = Date()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { cheerAt = nil }
                     }
                 } else if c.lastMove == 0 {
-                    shieldFXAt = now
-                    if c.outcome == .won { deadAt = now }
+                    shieldFXAt = now; if c.outcome == .won { deadAt = now }
                 } else {
-                    monsterAttackAt = now
-                    breachFXAt = now
-                    withAnimation(.default.repeatCount(3, autoreverses: true).speed(4)) { campWarn = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { campWarn = false }
+                    monsterAttackAt = now; breachFXAt = now
+                    withAnimation(.easeOut(duration: 0.15)) { campWarn = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { withAnimation(.easeOut(duration: 0.25)) { campWarn = false } }
                 }
                 if c.wave != displayedWave {
                     waveSeq += 1
                     let seq = waveSeq
                     let targetWave = c.wave
                     let nextSpecies = model.campWaveSpecies[min(targetWave, max(0, model.campWaveSpecies.count - 1))]
-                    // Let outgoing wave monster dissolve cleanly before new wave leaps in!
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
                         guard waveSeq == seq else { return }
-                        waveDying = true
-                        deadAt = Date()
+                        waveDying = true; deadAt = Date()
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) {
                         guard waveSeq == seq else { return }
-                        waveDying = false
-                        deadAt = nil
-                        displayedWave = targetWave
-                        enteredAt = Date()
-                        waveSpawnFXAt = Date()
+                        waveDying = false; deadAt = nil; displayedWave = targetWave; enteredAt = Date()
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
                             waveCallout = "第 \(targetWave + 1) 波 · \(MiniGameModel.monsterName(nextSpecies))"
                         }
@@ -3459,184 +3282,237 @@ private struct CampStage: View {
             }
         }
     }
+
+    private func buildSnapshot(c: CampDefense, species: String, dist: Int, monsterX: CGFloat, trailY: CGFloat, moving: Bool, now: Date) -> MiniGameVoxelSnapshot {
+        let atkAge = heroAttackAt.map { now.timeIntervalSince($0) }
+        let chAge = cheerAt.map { now.timeIntervalSince($0) }
+        let mHurtAge = hurtAt.map { now.timeIntervalSince($0) }
+        let mAtkAge = monsterAttackAt.map { now.timeIntervalSince($0) }
+        let dAge = deadAt.map { now.timeIntervalSince($0) }
+        let eAge = enteredAt.map { now.timeIntervalSince($0) }
+        let pushAge = pushbackFXAt.map { now.timeIntervalSince($0) }
+        let shieldAge = shieldFXAt.map { now.timeIntervalSince($0) }
+        let breachAge = breachFXAt.map { now.timeIntervalSince($0) }
+
+        let defenders = Array(model.students.prefix(4))
+        let heroes: [MiniGameVoxelHero] = defenders.enumerated().map { idx, s in
+            let act: Float = {
+                if c.outcome == .won || (chAge.map { $0 >= 0 && $0 < 1.0 } ?? false) { return 1.35 }
+                if let a = atkAge, a >= 0 && a < 0.65 { return Float(a / 0.65) }
+                if campWarn { return -0.65 }
+                return 0
+            }()
+            return MiniGameVoxelHero(
+                id: s.id, style: s.voxelHeroStyle,
+                screenPos: CGPoint(x: 270 + CGFloat(idx) * 34, y: 492 + CGFloat(idx % 2) * 28),
+                facing: 1, scale: 0.24, actionProgress: act, animPhase: Float(idx) * 0.9,
+                ringColor: miniGameTintRGBA(model.studentTint(s.id), alpha: 0.72)
+            )
+        }
+
+        let enterHop: Float = (eAge.map { $0 >= 0 && $0 < 0.55 ? Float(sin($0 / 0.55 * .pi)) * 4.5 : 0 }) ?? 0
+        let monAct: Float = {
+            if let da = dAge, da >= 0 { return 1.5 + Float(min(1.0, da / 0.85)) * 0.5 }
+            if let ha = mHurtAge, ha >= 0 && ha < 0.40 { return -Float(1.0 - ha / 0.40) * 0.78 }
+            if let ma = mAtkAge, ma >= 0 && ma < 0.65 { return Float(ma / 0.65) }
+            return 0
+        }()
+        let mon = MiniGameVoxelMonster(
+            id: "wave", species: species,
+            screenPos: CGPoint(x: monsterX, y: trailY - 4),
+            facing: -1, hopOffset: enterHop, scale: 0.40,
+            flashWhite: (mHurtAge.map { $0 >= 0 && $0 < 0.16 ? Float(1 - $0 / 0.16) * 0.7 : 0 }) ?? 0,
+            dead: (dAge ?? -1) >= 1.05, isBoss: false, moveIntensity: moving ? 1.0 : 0.0, actionProgress: monAct
+        )
+
+        var projectiles: [VoxelCombatProjectileActor] = []
+        var effects: [MiniGameVoxelFX] = []
+        if let pa = pushAge, pa >= 0 && pa < 0.55 {
+            let k = Float(pa / 0.55)
+            if k < 0.55 {
+                projectiles.append(VoxelCombatProjectileActor(id: "cp", from: CGPoint(x: 345, y: 472), to: CGPoint(x: monsterX, y: trailY - 56), progress: k / 0.55, arcWorldZ: 2.0, tint: SIMD3(0.45, 0.92, 1.0), isOrb: true, scale: 0.48))
+            } else {
+                effects.append(MiniGameVoxelFX(id: "ps", style: .shockRing, screenPos: CGPoint(x: monsterX, y: trailY), worldZ: 0.2, progress: (k - 0.55) / 0.45, tint: SIMD3(0.45, 0.92, 1.0), scale: 1.45))
+                effects.append(MiniGameVoxelFX(id: "pb", style: .burstSparks, screenPos: CGPoint(x: monsterX, y: trailY - 50), worldZ: 2.4, progress: (k - 0.55) / 0.45, tint: SIMD3(1, 0.9, 0.4), scale: 1.25))
+            }
+        }
+        if let sa = shieldAge, sa >= 0 && sa < 0.95 {
+            effects.append(MiniGameVoxelFX(id: "sw", style: .barrierWall, screenPos: CGPoint(x: 405, y: trailY), worldZ: 0.2, progress: Float(sa / 0.95), tint: SIMD3(0.45, 0.94, 1.0), scale: 1.3))
+        }
+        if let ba = breachAge, ba >= 0 && ba < 0.65 {
+            effects.append(MiniGameVoxelFX(id: "br", style: .shockRing, screenPos: CGPoint(x: max(360, monsterX - 45), y: trailY), worldZ: 0.2, progress: Float(ba / 0.65), tint: SIMD3(1, 0.34, 0.16), scale: 1.5))
+        }
+
+        return MiniGameVoxelSnapshot(preset: .campDefense, heroes: heroes, monsters: [mon], projectiles: projectiles, effects: effects, campActiveStep: dist, campWarnFlash: campWarn ? 1.0 : 0.0)
+    }
 }
 
-// MARK: - 3. 答题赛跑 (HD-2D Sunlit Meadow Festival Racetrack + Finish Arch + Native 3D Gem d6!)
+// MARK: - 3. 答题赛跑 (Pure-Metal 3D Voxel Sunlit Festival Racetrack + 3D Finish Arch!)
 
 private struct RaceStage: View {
-    private struct RaceFXCue: Identifiable {
-        let id: Int
-        let clip: String
-        let anchor: CGPoint
-        let scale: CGFloat
-        let delay: Double
-    }
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
     @State private var rolledDice: [BattleDie] = []
     @State private var diceAt: Date?
+    @State private var prevPositions: [String: Int] = [:]
+    @State private var moveAt: Date?
     @State private var fxAt: Date?
-    @State private var fxCues: [RaceFXCue] = []
+    @State private var activeFX: [(id: String, clip: String, pt: CGPoint)] = []
     @State private var runningSideID: String?
 
     var body: some View {
         if let r = model.race {
             let lanes = max(1, r.sides.count)
-            // Keep lanes cleanly on the sunlit emerald meadow with generous bottom breathing room (no banner below!).
-            let top: CGFloat = (lanes <= 3 ? 196 : lanes <= 5 ? 124 : 96) * unit
-            let bottom: CGFloat = (lanes <= 3 ? 52 : 42) * unit
-            let laneAreaH = 720 * unit - top - bottom
-            let laneH = min(142 * unit, laneAreaH / CGFloat(lanes))
+            let top: CGFloat = (lanes <= 3 ? 196 : lanes <= 5 ? 124 : 96)
+            let bottom: CGFloat = (lanes <= 3 ? 52 : 42)
+            let laneAreaH = 720 - top - bottom
+            let laneH = min(142, laneAreaH / CGFloat(lanes))
             let firstLaneY = top + (laneAreaH - laneH * CGFloat(lanes)) / 2
-            let laneW = 1196 * unit
-            let laneLeft = 36 * unit
-            let plateW = 132 * unit
-            let trackLeft = laneLeft + plateW + 10 * unit
-            let trackW = laneW - plateW - 18 * unit
+            let laneW: CGFloat = 1196
+            let laneLeft: CGFloat = 36
+            let plateW: CGFloat = 132
+            let trackLeft = laneLeft + plateW + 10
+            let trackW = laneW - plateW - 18
             let cellW = trackW / CGFloat(RaceTrack.length + 1)
             let finishX = trackLeft + CGFloat(RaceTrack.length) * cellW + cellW / 2
             let leadPos = r.positions.values.max() ?? 0
+            let crownImg = VoxelSpriteBaker.shared.uiIconImage(kind: .crown)
 
-            ZStack(alignment: .topLeading) {
-                // 1) Translucent Frosted-Glass Lanes Letting Sunlit HD-2D Grass Shine Through
-                ForEach(Array(r.sides.enumerated()), id: \.element.id) { lane, side in
-                    let y = firstLaneY + CGFloat(lane) * laneH
-                    let midY = y + laneH / 2
-                    let current = r.current?.id == side.id && r.winner == nil
-                    let at = r.positions[side.id] ?? 0
-                    let leading = leadPos > 0 && at == leadPos
-                    let sideColor = model.tint(side.id)
-                    let cellH = min(72 * unit, laneH - 18 * unit)
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let now = ctx.date
+                let snap = buildSnapshot(r: r, firstLaneY: firstLaneY, laneH: laneH, trackLeft: trackLeft, cellW: cellW, finishX: finishX, now: now)
+                ZStack(alignment: .topLeading) {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-                    RoundedRectangle(cornerRadius: 16 * unit, style: .continuous)
-                        .fill(Color.white.opacity(current ? 0.84 : 0.66))
-                        .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).fill(sideColor.opacity(current ? 0.14 : 0.06)))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16 * unit, style: .continuous)
-                                .stroke(current ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(Color.white.opacity(0.8)), lineWidth: (current ? 3.5 : 1.5) * unit)
-                        )
-                        .shadow(color: current ? MiniGamePalette.gold.opacity(0.45) : .black.opacity(0.16), radius: (current ? 10 : 5) * unit, y: 3 * unit)
-                        .frame(width: laneW, height: laneH - 8 * unit)
-                        .position(x: laneLeft + laneW / 2, y: midY)
-                        .zIndex(200)
+                    ForEach(Array(r.sides.enumerated()), id: \.element.id) { lane, side in
+                        let y = firstLaneY + CGFloat(lane) * laneH
+                        let midY = y + laneH / 2
+                        let current = r.current?.id == side.id && r.winner == nil
+                        let at = r.positions[side.id] ?? 0
+                        let leading = leadPos > 0 && at == leadPos
+                        let sideColor = model.tint(side.id)
+                        let cellH = min(72, laneH - 18)
 
-                    // Left Team Nameplate with leader crown badge
-                    HStack(spacing: 6 * unit) {
-                        RoundedRectangle(cornerRadius: 4 * unit)
-                            .fill(sideColor)
-                            .frame(width: 6 * unit, height: max(26 * unit, laneH - 30 * unit))
-                        VStack(alignment: .leading, spacing: 2 * unit) {
-                            HStack(spacing: 4 * unit) {
-                                if leading {
-                                    Image("MiniGameCrown").resizable().interpolation(.none).scaledToFit()
-                                        .frame(width: 16 * unit, height: 16 * unit)
-                                } else if current {
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 11 * unit, weight: .black))
-                                        .foregroundStyle(MiniGamePalette.goldDeep)
+                        RoundedRectangle(cornerRadius: 16 * unit, style: .continuous)
+                            .fill(Color.white.opacity(current ? 0.56 : 0.40))
+                            .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).fill(sideColor.opacity(current ? 0.14 : 0.06)))
+                            .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).stroke(current ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(Color.white.opacity(0.75)), lineWidth: (current ? 3.5 : 1.5) * unit))
+                            .frame(width: laneW * unit, height: (laneH - 8) * unit)
+                            .position(x: (laneLeft + laneW / 2) * unit, y: midY * unit)
+
+                        HStack(spacing: 6 * unit) {
+                            RoundedRectangle(cornerRadius: 4 * unit)
+                                .fill(sideColor)
+                                .frame(width: 6 * unit, height: max(26 * unit, (laneH - 30) * unit))
+                            VStack(alignment: .leading, spacing: 2 * unit) {
+                                HStack(spacing: 4 * unit) {
+                                    if leading, let crownImg {
+                                        Image(uiImage: crownImg).resizable().interpolation(.high).scaledToFit().frame(width: 18 * unit, height: 18 * unit)
+                                    } else if current {
+                                        Image(systemName: "play.fill").font(.system(size: 11 * unit, weight: .black)).foregroundStyle(MiniGamePalette.goldDeep)
+                                    }
+                                    Text(side.name).font(.system(size: min(20, max(14, laneH * 0.21)) * unit, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(MiniGamePalette.ink).lineLimit(1).minimumScaleFactor(0.6)
                                 }
-                                Text(side.name)
-                                    .font(.system(size: min(20, max(14, laneH / unit * 0.21)) * unit, weight: .heavy, design: .rounded))
-                                    .foregroundStyle(MiniGamePalette.ink)
-                                    .lineLimit(1).minimumScaleFactor(0.6)
+                                Text("\(at) / \(RaceTrack.length)").font(.system(size: 13 * unit, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(sideColor)
                             }
-                            Text("\(at) / \(RaceTrack.length)")
-                                .font(.system(size: 13 * unit, weight: .bold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(sideColor)
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
-                    }
-                    .frame(width: plateW - 8 * unit)
-                    .position(x: laneLeft + plateW / 2 + 4 * unit, y: midY)
-                    .zIndex(260)
+                        .frame(width: (plateW - 8) * unit)
+                        .position(x: (laneLeft + plateW / 2 + 4) * unit, y: midY * unit)
 
-                    // 21 Symmetric Track Tiles
-                    ForEach(0...RaceTrack.length, id: \.self) { i in
-                        let passed = i > 0 && i <= at
-                        cellView(r.cells[i], index: i, passed: passed, sideColor: sideColor)
-                            .frame(width: cellW - 4 * unit, height: cellH)
-                            .position(x: trackLeft + CGFloat(i) * cellW + cellW / 2, y: midY)
-                            .zIndex(240)
+                        ForEach(0...RaceTrack.length, id: \.self) { i in
+                            let passed = i > 0 && i <= at
+                            cellView(r.cells[i], index: i, passed: passed, sideColor: sideColor)
+                                .frame(width: (cellW - 4) * unit, height: cellH * unit)
+                                .position(x: (trackLeft + CGFloat(i) * cellW + cellW / 2) * unit, y: midY * unit)
+                        }
                     }
 
-                    // Crisp Larger Pixel Hero Runner Token grounded directly on tile `at`
-                    let runnerH = min(106 * unit, max(72 * unit, laneH * 0.94))
-                    runnerToken(side, height: runnerH, trapped: r.trapped.contains(side.id), active: current, sprinting: runningSideID == side.id)
-                        .position(x: trackLeft + CGFloat(at) * cellW + cellW / 2, y: midY - runnerH * 0.10)
-                        .zIndex(Double(300 + lane))
+                    HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
+                        .position(x: 1130 * unit, y: 62 * unit)
+                        .zIndex(760)
                 }
-
-                // 3) Wooden Festival Finish-Line Arch planted cleanly above the finish column (scales cleanly for any team count!)
-                let archH = min(132 * unit, max(62 * unit, firstLaneY - 72 * unit))
-                if archH >= 60 * unit {
-                    HD2DProp(name: "MiniGameFinishArch", height: archH, depthBlur: 0, shadow: true)
-                        .position(x: finishX, y: firstLaneY + 8 * unit - archH / 2)
-                        .zIndex(190)
-                }
-
-                // Pinpoint Tile-Anchored PixelFX (wind dash / lightning boost / reward burst / trap vines / finish firework!)
-                ForEach(fxCues) { cue in
-                    HD2DPixelFXEffect(clipID: cue.clip, playedAt: fxAt, anchor: cue.anchor, pixelScale: cue.scale, delay: cue.delay)
-                        .zIndex(560)
-                }
-
-                // 4) Real Native 3D Gem d6 Dice Roll (`MeadowBattleDiceView`) at Top-Right!
-                HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
-                    .position(x: 1130 * unit, y: 62 * unit)
-                    .zIndex(760)
             }
             .frame(width: 1280 * unit, height: 720 * unit)
+            .onAppear { prevPositions = r.positions }
             .onChange(of: model.beat) { _, _ in
                 guard let r = model.race else { return }
                 let now = Date()
-                var cues: [RaceFXCue] = []
-                var nextID = 0
-                func tilePoint(side: String, at tile: Int) -> CGPoint? {
+                var fxList: [(id: String, clip: String, pt: CGPoint)] = []
+                func tilePt(_ side: String, _ tile: Int) -> CGPoint? {
                     guard let lane = r.sides.firstIndex(where: { $0.id == side }) else { return nil }
-                    let y = firstLaneY + CGFloat(lane) * laneH + laneH / 2 + min(26 * unit, laneH * 0.24)
-                    let x = trackLeft + CGFloat(min(RaceTrack.length, max(0, tile))) * cellW + cellW / 2
-                    return CGPoint(x: x, y: y)
+                    return CGPoint(x: trackLeft + CGFloat(min(RaceTrack.length, max(0, tile))) * cellW + cellW / 2,
+                                   y: firstLaneY + CGFloat(lane) * laneH + laneH / 2 + 12)
                 }
                 for e in r.events {
                     switch e {
                     case .moved(let side, let roll, let to):
                         let color = (model.tints[side] ?? 0) == 0 ? "red" : (model.tints[side] ?? 0) == 1 ? "blue" : "yellow"
                         rolledDice = [BattleDie(color, sides: 6, value: roll, label: "D6")]
-                        diceAt = now
-                        runningSideID = side
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { if runningSideID == side { runningSideID = nil } }
-                        if let pt = tilePoint(side: side, at: to) {
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "wind_dash_step", anchor: pt, scale: 1.35 * unit, delay: 0.04))
-                        }
+                        diceAt = now; moveAt = now; runningSideID = side
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.78) { if runningSideID == side { runningSideID = nil } }
+                        if let pt = tilePt(side, to) { fxList.append(("mv-\(side)", "spark", pt)) }
                     case .landed(let side, let cell):
-                        let finalPos = r.positions[side] ?? 0
-                        if cell == .boost, let pt = tilePoint(side: side, at: max(0, finalPos - 3)), let destPt = tilePoint(side: side, at: finalPos) {
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "lightning_bolt_strike", anchor: pt, scale: 1.2 * unit, delay: 0.14))
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "wind_dash_step", anchor: destPt, scale: 1.65 * unit, delay: 0.28))
-                        } else if cell == .reward, let pt = tilePoint(side: side, at: finalPos) {
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "collectLegendary", anchor: pt, scale: 1.75 * unit, delay: 0.16))
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "holy_sunburst_16", anchor: CGPoint(x: pt.x, y: pt.y - 24 * unit), scale: 1.55 * unit, delay: 0.22))
-                        } else if cell == .trap, let pt = tilePoint(side: side, at: finalPos) {
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "thorn_vine_erupt", anchor: pt, scale: 1.8 * unit, delay: 0.16))
+                        if let pt = tilePt(side, r.positions[side] ?? 0) {
+                            fxList.append(("ln-\(side)", cell == .trap ? "vine" : (cell == .reward ? "pillar" : "boost"), pt))
                         }
                     case .trapFailed(let side, let to):
-                        if let pt = tilePoint(side: side, at: to) {
-                            nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "thorn_vine_erupt", anchor: pt, scale: 1.85 * unit, delay: 0.06))
-                        }
+                        if let pt = tilePt(side, to) { fxList.append(("tr-\(side)", "vine", pt)) }
                     case .missed: break
                     }
                 }
-                if let winner = r.winner, let winPt = tilePoint(side: winner, at: RaceTrack.length) {
-                    nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "bomb_firework_blast", anchor: CGPoint(x: winPt.x, y: winPt.y - 54 * unit), scale: 1.85 * unit, delay: 0.22))
-                    nextID += 1; cues.append(RaceFXCue(id: nextID, clip: "holy_sunburst_39", anchor: CGPoint(x: winPt.x, y: winPt.y - 26 * unit), scale: 2.0 * unit, delay: 0.28))
+                if let winner = r.winner, let pt = tilePt(winner, RaceTrack.length) {
+                    fxList.append(("win", "firework", pt))
                 }
-                if !cues.isEmpty {
-                    fxCues = cues
-                    fxAt = now
+                activeFX = fxList; fxAt = now
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { prevPositions = r.positions }
+            }
+        }
+    }
+
+    private func buildSnapshot(r: RaceTrack, firstLaneY: CGFloat, laneH: CGFloat, trackLeft: CGFloat, cellW: CGFloat, finishX: CGFloat, now: Date) -> MiniGameVoxelSnapshot {
+        let moveK: CGFloat = moveAt.map { CGFloat(min(1, max(0, now.timeIntervalSince($0) / 0.52))) } ?? 1.0
+        var heroes: [MiniGameVoxelHero] = []
+        for (lane, side) in r.sides.enumerated() {
+            let fromT = CGFloat(prevPositions[side.id] ?? r.positions[side.id] ?? 0)
+            let toT = CGFloat(r.positions[side.id] ?? 0)
+            let curT = fromT + (toT - fromT) * (1 - pow(1 - moveK, 3))
+            let midY = firstLaneY + CGFloat(lane) * laneH + laneH / 2 + 12
+            let x = trackLeft + curT * cellW + cellW / 2
+            let sprinting = (runningSideID == side.id && moveK < 0.98)
+            let winner = r.winner == side.id
+            if let sid = side.members.first, let stu = model.student(sid) {
+                heroes.append(MiniGameVoxelHero(
+                    id: side.id, style: stu.voxelHeroStyle,
+                    screenPos: CGPoint(x: x, y: midY), facing: 1,
+                    scale: min(0.24, max(0.16, Float(laneH) * 0.0020)),
+                    moveIntensity: sprinting ? 1.0 : 0.0,
+                    actionProgress: winner ? 1.35 : 0.0,
+                    animPhase: Float(lane) * 1.1,
+                    hasCrown: winner,
+                    ringColor: miniGameTintRGBA(model.tint(side.id), alpha: 0.78)
+                ))
+            }
+        }
+        var effects: [MiniGameVoxelFX] = []
+        if let fa = fxAt, now.timeIntervalSince(fa) < 0.95 {
+            let k = Float(now.timeIntervalSince(fa) / 0.95)
+            for cue in activeFX {
+                switch cue.clip {
+                case "vine":
+                    effects.append(MiniGameVoxelFX(id: cue.id, style: .vineErupt, screenPos: cue.pt, worldZ: 0.2, progress: k, tint: SIMD3(0.45, 0.92, 0.35), scale: 1.05))
+                case "pillar", "firework":
+                    effects.append(MiniGameVoxelFX(id: cue.id, style: .pillar, screenPos: cue.pt, worldZ: 0.2, progress: k, tint: SIMD3(1, 0.86, 0.28), scale: 1.4))
+                    effects.append(MiniGameVoxelFX(id: cue.id + "s", style: .burstSparks, screenPos: CGPoint(x: cue.pt.x, y: cue.pt.y - 36), worldZ: 2.2, progress: k, tint: SIMD3(1, 0.82, 0.32), scale: 1.3))
+                default:
+                    effects.append(MiniGameVoxelFX(id: cue.id, style: .shockRing, screenPos: cue.pt, worldZ: 0.2, progress: k, tint: SIMD3(0.55, 0.92, 1.0), scale: 1.1))
                 }
             }
         }
+        return MiniGameVoxelSnapshot(preset: .festivalRace(finishX: Int(finishX)), heroes: heroes, effects: effects)
     }
 
     @ViewBuilder private func cellView(_ cell: RaceTrack.Cell, index: Int, passed: Bool, sideColor: Color) -> some View {
@@ -3647,16 +3523,18 @@ private struct RaceStage: View {
         case .finish: MiniGamePalette.battlePlate
         case .plain: .white
         }
+        let chestClosed = VoxelSpriteBaker.shared.uiIconImage(kind: .chestClosed)
         RoundedRectangle(cornerRadius: 8 * unit, style: .continuous)
-            .fill(cell == .plain ? (passed ? sideColor.opacity(0.24) : Color.white.opacity(0.86)) : color.opacity(0.92))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8 * unit, style: .continuous)
-                    .stroke(cell == .finish ? MiniGamePalette.battleRim : (cell == .plain ? Color.black.opacity(0.08) : Color.white.opacity(0.55)), lineWidth: (cell == .finish ? 2 : 1) * unit)
-            )
+            .fill(cell == .plain ? (passed ? sideColor.opacity(0.24) : Color.white.opacity(0.76)) : color.opacity(0.90))
+            .overlay(RoundedRectangle(cornerRadius: 8 * unit, style: .continuous).stroke(cell == .finish ? MiniGamePalette.battleRim : (cell == .plain ? Color.black.opacity(0.08) : Color.white.opacity(0.55)), lineWidth: (cell == .finish ? 2 : 1) * unit))
             .overlay {
                 switch cell {
                 case .reward:
-                    Image("MiniGameChestClosed").resizable().interpolation(.none).scaledToFit().frame(width: 28 * unit, height: 28 * unit)
+                    if let chestClosed {
+                        Image(uiImage: chestClosed).resizable().interpolation(.high).scaledToFit().frame(width: 28 * unit, height: 28 * unit)
+                    } else {
+                        Image(systemName: "gift.fill").font(.system(size: 18 * unit, weight: .bold)).foregroundStyle(.white)
+                    }
                 case .trap:
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 18 * unit, weight: .bold)).foregroundStyle(.white)
                 case .boost:
@@ -3664,247 +3542,134 @@ private struct RaceStage: View {
                 case .finish:
                     Image(systemName: "flag.checkered").font(.system(size: 18 * unit, weight: .bold)).foregroundStyle(MiniGamePalette.goldBright)
                 case .plain:
-                    Text(index == 0 ? "起" : "\(index)")
-                        .font(.system(size: 13 * unit, weight: .heavy, design: .rounded))
-                        .foregroundStyle(passed ? sideColor : MiniGamePalette.ink.opacity(0.45))
+                    Text(index == 0 ? "起" : "\(index)").font(.system(size: 13 * unit, weight: .heavy, design: .rounded)).foregroundStyle(passed ? sideColor : MiniGamePalette.ink.opacity(0.45))
                 }
             }
-    }
-
-    private func runnerToken(_ side: MiniGameSide, height: CGFloat, trapped: Bool, active: Bool, sprinting: Bool) -> some View {
-        HStack(spacing: -height * 0.24) {
-            ForEach(side.members.prefix(3), id: \.self) { id in
-                if let student = model.student(id) {
-                    RaceHeroSprite(student: student, height: side.members.count > 1 ? height * 0.86 : height, tint: model.tint(side.id), sprinting: sprinting)
-                }
-            }
-        }
-        .scaleEffect(active ? 1.07 : 1.0)
-        .overlay(alignment: .bottomTrailing) {
-            if trapped {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 16 * unit, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(4 * unit)
-                    .background(Circle().fill(Color.orange))
-                    .overlay(Circle().stroke(.white, lineWidth: 1.5 * unit))
-                    .offset(x: 4 * unit, y: 4 * unit)
-            }
-        }
     }
 }
 
-/// Animated side-facing full-body pixel runner for Quiz Race (live breathing + sprint stride bounce).
-private struct RaceHeroSprite: View {
-    let student: MiniGameModel.Student
-    let height: CGFloat
-    let tint: Color
-    var sprinting = false
-    @State private var sprite: PixelHeroAtlas.BattleSprite?
-    @State private var fallback: UIImage?
-
-    var body: some View {
-        let boxW = height * (256.0 / 320.0)
-        TimelineView(.animation(minimumInterval: 1.0 / 12)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            let bounce = sprinting ? abs(sin(t * 14)) * height * 0.08 : 0
-            let readyList = sprite?.frames["ready"] ?? []
-            let frame = readyList.isEmpty ? nil : readyList[Int(t * (sprinting ? 8 : 2.2)) % readyList.count]
-            ZStack(alignment: .bottom) {
-                Ellipse()
-                    .fill(tint.opacity(0.28))
-                    .overlay(Ellipse().stroke(tint.opacity(0.9), lineWidth: 1.6))
-                    .frame(width: boxW * 0.68, height: boxW * 0.22)
-                    .offset(y: -height * 0.08)
-                if let frame {
-                    Image(uiImage: frame.tall)
-                        .resizable().interpolation(.none).scaledToFit()
-                        .frame(width: boxW, height: height)
-                        .shadow(color: .black.opacity(0.32), radius: 3, y: 2)
-                        .offset(y: -bounce)
-                } else if let fallback {
-                    Image(uiImage: fallback)
-                        .resizable().interpolation(.none).scaledToFit()
-                        .frame(height: height * 0.72)
-                        .offset(y: -height * 0.08 - bounce)
-                } else {
-                    MiniGameFace(student: student, size: height * 0.56, tint: tint)
-                        .offset(y: -height * 0.14 - bounce)
-                }
-            }
-            .frame(width: boxW, height: height)
-        }
-        .onAppear {
-            if PixelHeroAtlas.isBattleReady(student.look) {
-                sprite = PixelHeroAtlas.battle(student.look)
-            } else {
-                if let f = PixelHeroAtlas.fullBody(student.look, ready: { fallback = PixelHeroAtlas.fullBody(student.look) }) { fallback = f }
-                PixelHeroAtlas.prepare(battle: [student.look]) { sprite = PixelHeroAtlas.battle(student.look) }
-            }
-        }
-    }
-}
-
-// MARK: - 4. 翻牌寻宝 (Direct-Click Oak Table Cards + Adaptive 4–24 Scale + Pinpoint Per-Card PixelFX!)
+// MARK: - 4. 翻牌寻宝 (Pure-Metal 3D Voxel Golden Garden + 3D Chest Icons & Match Pillars!)
 
 private struct MemoryStage: View {
-    private struct CardBurst: Identifiable {
-        let id: Int
-        let clip: String
-        let anchor: CGPoint
-        let scale: CGFloat
-        let delay: Double
-    }
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
     @State private var fxAt: Date?
-    @State private var bursts: [CardBurst] = []
+    @State private var bursts: [(id: String, pt: CGPoint, isClaim: Bool)] = []
     @State private var mismatchShake = false
 
     var body: some View {
         if let m = model.memory {
             let layout = MemoryBoardLayout(count: m.cards.count, unit: unit)
-            ZStack(alignment: .topLeading) {
-                // 1) Warm Antique-Gold Recessed Parchment Card Mat seated harmoniously on `MiniGameSceneMemory`'s oak tabletop
-                let matPad = 15 * unit
-                RoundedRectangle(cornerRadius: 20 * unit, style: .continuous)
-                    .fill(LinearGradient(colors: [MiniGamePalette.parchmentTop.opacity(0.92), MiniGamePalette.parchmentBottom.opacity(0.88)], startPoint: .top, endPoint: .bottom))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20 * unit, style: .continuous)
-                            .stroke(MiniGamePalette.goldStroke, lineWidth: 2.5 * unit)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16 * unit, style: .continuous)
-                            .stroke(MiniGamePalette.woodBottom.opacity(0.28), lineWidth: 1.2 * unit)
-                            .padding(5 * unit)
-                    )
-                    .shadow(color: .black.opacity(0.45), radius: 14 * unit, y: 6 * unit)
-                    .frame(width: layout.gridSize.width + matPad * 2, height: layout.gridSize.height + matPad * 2)
-                    .position(x: layout.gridOrigin.x + layout.gridSize.width / 2, y: layout.gridOrigin.y + layout.gridSize.height / 2)
+            let chestOpen = VoxelSpriteBaker.shared.uiIconImage(kind: .chestOpen)
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let snap = buildMemorySnapshot(now: ctx.date)
 
-                // 2) Card Grid — exact coordinates shared with MiniGameTapLayer (direct click to flip!)
-                ForEach(m.cards.indices, id: \.self) { i in
-                    let up = m.faceUp.contains(i)
-                    let state: MemoryCardView.Highlight = {
-                        if m.owner[m.cards[i].pair] != nil { return .matched }
-                        if up && m.phase == .judging { return .pairReady }
-                        if up && m.phase == .mismatch { return .mismatch }
-                        return .normal
-                    }()
-                    let hovered = model.hoveredMemoryCard == i && m.canFlip(i)
-                    MemoryCardView(
-                        card: m.cards[i],
-                        number: i + 1,
-                        up: up,
-                        owner: m.owner[m.cards[i].pair].map(model.tint),
-                        highlight: state,
-                        hovered: hovered,
-                        shaking: state == .mismatch && mismatchShake,
-                        size: layout.cardSize,
-                        unit: unit
-                    )
-                    .position(layout.cardCenter(i))
-                    .zIndex(hovered ? 420 : (up ? 380 : 300))
-                }
+                ZStack(alignment: .topLeading) {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-                // 3) Right-Side Frosted Meadow-Glass Treasure Standings + Scale Badge
-                VStack(alignment: .leading, spacing: 10 * unit) {
-                    HStack(spacing: 6 * unit) {
-                        Image("MiniGameChestOpen").resizable().interpolation(.none).scaledToFit()
-                            .frame(width: 22 * unit, height: 22 * unit)
-                        Text("\(m.owner.count) / \(m.pairCount)")
-                            .font(.system(size: 18 * unit, weight: .black, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(MiniGamePalette.ink)
-                        Spacer(minLength: 0)
-                        Text("\(m.cards.count)张")
-                            .font(.system(size: 13 * unit, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8 * unit).padding(.vertical, 2 * unit)
-                            .background(Capsule().fill(MiniGamePalette.goldDeep))
-                    }
-                    .padding(.horizontal, 12 * unit).padding(.vertical, 7 * unit)
-                    .frame(width: layout.sideWidth)
-                    .background(RoundedRectangle(cornerRadius: 12 * unit, style: .continuous).fill(Color.white.opacity(0.86)))
-                    .overlay(RoundedRectangle(cornerRadius: 12 * unit, style: .continuous).stroke(MiniGamePalette.gold.opacity(0.55), lineWidth: 1.5 * unit))
+                    let matPad = 15 * unit
+                    RoundedRectangle(cornerRadius: 20 * unit, style: .continuous)
+                        .fill(LinearGradient(colors: [MiniGamePalette.parchmentTop.opacity(0.92), MiniGamePalette.parchmentBottom.opacity(0.88)], startPoint: .top, endPoint: .bottom))
+                        .overlay(RoundedRectangle(cornerRadius: 20 * unit, style: .continuous).stroke(MiniGamePalette.goldStroke, lineWidth: 2.5 * unit))
+                        .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).stroke(MiniGamePalette.woodBottom.opacity(0.28), lineWidth: 1.2 * unit).padding(5 * unit))
+                        .shadow(color: .black.opacity(0.45), radius: 14 * unit, y: 6 * unit)
+                        .frame(width: layout.gridSize.width + matPad * 2, height: layout.gridSize.height + matPad * 2)
+                        .position(x: layout.gridOrigin.x + layout.gridSize.width / 2, y: layout.gridOrigin.y + layout.gridSize.height / 2)
 
-                    ForEach(m.sides) { side in
-                        let turn = m.current?.id == side.id && !m.finished
-                        let sideColor = model.tint(side.id)
-                        let compactRow = m.sides.count >= 6
-                        HStack(spacing: 10 * unit) {
-                            HStack(spacing: -10 * unit) {
-                                ForEach(side.members.prefix(2), id: \.self) { id in
-                                    MiniGameFace(student: model.student(id), size: (compactRow ? 32 : 38) * unit, tint: sideColor)
-                                }
-                            }
-                            Text(side.name)
-                                .font(.system(size: (compactRow ? 17 : 20) * unit, weight: .heavy, design: .rounded))
-                                .foregroundStyle(MiniGamePalette.ink)
-                                .lineLimit(1).minimumScaleFactor(0.65)
-                            Spacer(minLength: 4 * unit)
-                            Image("MiniGameChestOpen")
-                                .resizable().interpolation(.none).scaledToFit()
-                                .frame(width: (compactRow ? 24 : 28) * unit, height: (compactRow ? 24 : 28) * unit)
-                            Text("\(m.pairs(of: side.id))")
-                                .font(.system(size: (compactRow ? 23 : 27) * unit, weight: .black, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(MiniGamePalette.ink)
-                        }
-                        .padding(.horizontal, 13 * unit).padding(.vertical, (compactRow ? 7 : 9) * unit)
-                        .frame(width: layout.sideWidth)
-                        .background(RoundedRectangle(cornerRadius: 15 * unit, style: .continuous).fill(Color.white.opacity(turn ? 0.92 : 0.74)))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 15 * unit, style: .continuous)
-                                .stroke(turn ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(Color.white.opacity(0.8)), lineWidth: (turn ? 3.5 : 1.5) * unit)
+                    ForEach(m.cards.indices, id: \.self) { i in
+                        let up = m.faceUp.contains(i)
+                        let state: MemoryCardView.Highlight = {
+                            if m.owner[m.cards[i].pair] != nil { return .matched }
+                            if up && m.phase == .judging { return .pairReady }
+                            if up && m.phase == .mismatch { return .mismatch }
+                            return .normal
+                        }()
+                        let hovered = model.hoveredMemoryCard == i && m.canFlip(i)
+                        MemoryCardView(
+                            card: m.cards[i], number: i + 1, up: up,
+                            owner: m.owner[m.cards[i].pair].map(model.tint),
+                            highlight: state, hovered: hovered,
+                            shaking: state == .mismatch && mismatchShake,
+                            size: layout.cardSize, unit: unit
                         )
-                        .shadow(color: turn ? MiniGamePalette.gold.opacity(0.45) : .black.opacity(0.18), radius: (turn ? 12 : 6) * unit, y: 3 * unit)
-                        .scaleEffect(turn ? 1.03 : 1.0)
+                        .position(layout.cardCenter(i))
+                        .zIndex(hovered ? 420 : (up ? 380 : 300))
                     }
-                }
-                .position(x: layout.sideX, y: 358 * unit)
-                .zIndex(340)
 
-                // 4) Pinpoint Per-Card PixelFX bursts (flip spark / pair resonance / treasure chest claim!)
-                ForEach(bursts) { b in
-                    HD2DPixelFXEffect(clipID: b.clip, playedAt: fxAt, anchor: b.anchor, pixelScale: b.scale, delay: b.delay)
-                        .zIndex(540)
+                    VStack(alignment: .leading, spacing: 10 * unit) {
+                        HStack(spacing: 6 * unit) {
+                            if let chestOpen {
+                                Image(uiImage: chestOpen).resizable().interpolation(.high).scaledToFit().frame(width: 24 * unit, height: 24 * unit)
+                            }
+                            Text("\(m.owner.count) / \(m.pairCount)").font(.system(size: 18 * unit, weight: .black, design: .rounded)).monospacedDigit().foregroundStyle(MiniGamePalette.ink)
+                            Spacer(minLength: 0)
+                            Text("\(m.cards.count)张").font(.system(size: 13 * unit, weight: .black, design: .rounded)).foregroundStyle(.white)
+                                .padding(.horizontal, 8 * unit).padding(.vertical, 2 * unit).background(Capsule().fill(MiniGamePalette.goldDeep))
+                        }
+                        .padding(.horizontal, 12 * unit).padding(.vertical, 7 * unit)
+                        .frame(width: layout.sideWidth)
+                        .background(RoundedRectangle(cornerRadius: 12 * unit, style: .continuous).fill(Color.white.opacity(0.86)))
+                        .overlay(RoundedRectangle(cornerRadius: 12 * unit, style: .continuous).stroke(MiniGamePalette.gold.opacity(0.55), lineWidth: 1.5 * unit))
+
+                        ForEach(m.sides) { side in
+                            let turn = m.current?.id == side.id && !m.finished
+                            let sideColor = model.tint(side.id)
+                            let compactRow = m.sides.count >= 6
+                            HStack(spacing: 10 * unit) {
+                                HStack(spacing: -10 * unit) {
+                                    ForEach(side.members.prefix(2), id: \.self) { id in
+                                        MiniGameFace(student: model.student(id), size: (compactRow ? 32 : 38) * unit, tint: sideColor)
+                                    }
+                                }
+                                Text(side.name).font(.system(size: (compactRow ? 17 : 20) * unit, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(MiniGamePalette.ink).lineLimit(1).minimumScaleFactor(0.65)
+                                Spacer(minLength: 4 * unit)
+                                if let chestOpen {
+                                    Image(uiImage: chestOpen).resizable().interpolation(.high).scaledToFit().frame(width: (compactRow ? 24 : 28) * unit, height: (compactRow ? 24 : 28) * unit)
+                                }
+                                Text("\(m.pairs(of: side.id))").font(.system(size: (compactRow ? 23 : 27) * unit, weight: .black, design: .rounded)).monospacedDigit().foregroundStyle(MiniGamePalette.ink)
+                            }
+                            .padding(.horizontal, 13 * unit).padding(.vertical, (compactRow ? 7 : 9) * unit)
+                            .frame(width: layout.sideWidth)
+                            .background(RoundedRectangle(cornerRadius: 15 * unit, style: .continuous).fill(Color.white.opacity(turn ? 0.92 : 0.74)))
+                            .overlay(RoundedRectangle(cornerRadius: 15 * unit, style: .continuous).stroke(turn ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(Color.white.opacity(0.8)), lineWidth: (turn ? 3.5 : 1.5) * unit))
+                            .shadow(color: turn ? MiniGamePalette.gold.opacity(0.45) : .black.opacity(0.18), radius: (turn ? 12 : 6) * unit, y: 3 * unit)
+                            .scaleEffect(turn ? 1.03 : 1.0)
+                        }
+                    }
+                    .position(x: layout.sideX, y: 358 * unit)
+                    .zIndex(340)
                 }
             }
             .frame(width: 1280 * unit, height: 720 * unit)
             .onChange(of: model.memoryFX) { _, event in
                 guard let event, let m = model.memory else { return }
-                let layout = MemoryBoardLayout(count: m.cards.count, unit: unit)
-                let now = Date()
-                var list: [CardBurst] = []
-                var nid = 0
+                let layout = MemoryBoardLayout(count: m.cards.count, unit: 1.0)
                 switch event.kind {
-                case .flip:
-                    for idx in event.indices {
-                        let c = layout.cardCenter(idx)
-                        nid += 1; list.append(CardBurst(id: nid, clip: "impacts_hit_spark_10", anchor: CGPoint(x: c.x, y: c.y + 12 * unit), scale: 1.25 * unit, delay: 0))
-                    }
-                case .pairReady:
-                    for (k, idx) in event.indices.enumerated() {
-                        let c = layout.cardCenter(idx)
-                        nid += 1; list.append(CardBurst(id: nid, clip: "holy_blessing_17", anchor: CGPoint(x: c.x, y: c.y + layout.cardSize.height * 0.42), scale: 1.35 * unit, delay: Double(k) * 0.05))
-                    }
+                case .flip, .pairReady:
+                    bursts = event.indices.map { ("m-\($0)", layout.cardCenter($0), event.kind == .pairReady) }; fxAt = Date()
                 case .claimed:
-                    for (k, idx) in event.indices.enumerated() {
-                        let c = layout.cardCenter(idx)
-                        nid += 1; list.append(CardBurst(id: nid, clip: "collectGold", anchor: CGPoint(x: c.x, y: c.y + 24 * unit), scale: 1.75 * unit, delay: Double(k) * 0.06))
-                    }
-                    nid += 1; list.append(CardBurst(id: nid, clip: "sonic_anthem_burst", anchor: CGPoint(x: layout.sideX, y: 382 * unit), scale: 1.55 * unit, delay: 0.14))
+                    bursts = event.indices.map { ("c-\($0)", layout.cardCenter($0), true) }; fxAt = Date()
                 case .mismatch:
                     withAnimation(.default.repeatCount(4, autoreverses: true).speed(6)) { mismatchShake = true }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) { mismatchShake = false }
                 }
-                if !list.isEmpty {
-                    bursts = list
-                    fxAt = now
-                }
             }
         }
+    }
+
+    private func buildMemorySnapshot(now: Date) -> MiniGameVoxelSnapshot {
+        var fx: [MiniGameVoxelFX] = []
+        if let fa = fxAt, now.timeIntervalSince(fa) < 0.85 {
+            let k = Float(now.timeIntervalSince(fa) / 0.85)
+            for b in bursts {
+                if b.isClaim { fx.append(MiniGameVoxelFX(id: b.id, style: .pillar, screenPos: b.pt, worldZ: 0.2, progress: k, tint: SIMD3(1, 0.86, 0.30), scale: 1.25)) }
+                fx.append(MiniGameVoxelFX(id: b.id + "s", style: .burstSparks, screenPos: b.pt, worldZ: 2.2, progress: k, tint: SIMD3(1, 0.90, 0.42), scale: 1.1))
+            }
+        }
+        return MiniGameVoxelSnapshot(preset: .memoryGarden, effects: fx)
     }
 }
 
@@ -3948,10 +3713,11 @@ private struct MemoryCardView: View {
                 )
                 .overlay {
                     HStack(spacing: (compact ? 6 : 10) * unit) {
-                        Image("MiniGameChestClosed")
-                            .resizable().interpolation(.none).scaledToFit()
-                            .frame(width: chestSide, height: chestSide)
-                            .shadow(color: .black.opacity(0.45), radius: 4 * unit, y: 2 * unit)
+                        if let cc = VoxelSpriteBaker.shared.uiIconImage(kind: .chestClosed) {
+                            Image(uiImage: cc).resizable().interpolation(.high).scaledToFit()
+                                .frame(width: chestSide, height: chestSide)
+                                .shadow(color: .black.opacity(0.45), radius: 4 * unit, y: 2 * unit)
+                        }
                         Text("\(number)")
                             .font(.system(size: (compact ? 17 : 22) * unit, weight: .black, design: .rounded))
                             .monospacedDigit()
@@ -3990,9 +3756,8 @@ private struct MemoryCardView: View {
                         .padding(5 * unit)
                 }
                 .overlay(alignment: .topTrailing) {
-                    if owner != nil {
-                        Image("MiniGameChestOpen")
-                            .resizable().interpolation(.none).scaledToFit()
+                    if owner != nil, let co = VoxelSpriteBaker.shared.uiIconImage(kind: .chestOpen) {
+                        Image(uiImage: co).resizable().interpolation(.high).scaledToFit()
                             .frame(width: (compact ? 22 : 28) * unit, height: (compact ? 22 : 28) * unit)
                             .padding(5 * unit)
                     } else {
@@ -4021,238 +3786,160 @@ private struct MemoryCardView: View {
     }
 }
 
-// MARK: - 5. 擂台王 (100% Native HD-2D PvP Meadow Tournament on `MiniGameArenaRing`!)
+// MARK: - 5. 擂台王 (Pure-Metal 3D Voxel White-Marble Tournament Dais + Floating 3D Crown!)
 
 private struct ArenaStage: View {
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
     @State private var clashAt: Date?
     @State private var fxAt: Date?
     @State private var lastResult: ArenaKing.Result?
-    @State private var lastBonus = false
-    @State private var champAction: HD2DBattleHero.Action = .ready
-    @State private var chalAction: HD2DBattleHero.Action = .ready
+    @State private var champAct: Float = 0
+    @State private var chalAct: Float = 0
 
     var body: some View {
         if let a = model.arena {
-            let champFoot = CGPoint(x: 468 * unit, y: 506 * unit)
-            let chalFoot = CGPoint(x: 812 * unit, y: 506 * unit)
-            let clashPoint = CGPoint(x: 640 * unit, y: 458 * unit)
+            let crownImg = VoxelSpriteBaker.shared.uiIconImage(kind: .crown)
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                let now = ctx.date
+                let snap = buildSnapshot(a: a, now: now)
+                ZStack(alignment: .topLeading) {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-            ZStack(alignment: .topLeading) {
-                // 1) Focal-Plane Circular Stone & Gold Tournament Stage (`MiniGameArenaRing`) planted solidly on
-                // `MiniGameSceneArena`'s flat sunlit packed-earth tournament courtyard!
-                HD2DProp(name: "MiniGameArenaRing", width: 720 * unit, depthBlur: 0, shadow: true)
-                    .position(x: 640 * unit, y: 482 * unit)
-                    .zIndex(280)
+                    vsEmblem
+                        .position(x: 640 * unit, y: 386 * unit)
+                        .allowsHitTesting(false)
 
-                // Back-layer victory / streak aura behind the Champion
-                if lastResult == .defended || lastResult == .dethroned {
-                    HD2DPixelFXEffect(
-                        clipID: lastBonus ? "seraph_aegis_descend" : (lastResult == .dethroned ? "oath_banner_plant" : "warlord_roar_wave"),
-                        playedAt: fxAt, anchor: champFoot, pixelScale: 2.05 * unit, delay: 0.18, layer: .back
-                    )
-                    .zIndex(390)
-                }
+                    duelistNameplate(id: a.champion, champion: true, streak: a.streak)
+                        .position(x: 468 * unit, y: 558 * unit)
+                    duelistNameplate(id: a.challenger, champion: false, streak: 0)
+                        .position(x: 812 * unit, y: 558 * unit)
 
-                // 2) Champion (Left, facing RIGHT) vs Challenger (Right, mirrored facing LEFT) — Real Animated Battle Heroes!
-                duelist(id: a.champion, champion: true, streak: a.streak, action: champAction)
-                    .id("champ-\(a.champion)")
-                    .position(x: champFoot.x, y: 400 * unit)
-                    .zIndex(420)
-
-                vsEmblem
-                    .position(x: 640 * unit, y: 386 * unit)
-                    .zIndex(430)
-
-                duelist(id: a.challenger, champion: false, streak: 0, action: chalAction)
-                    .id("chal-\(a.challenger)")
-                    .position(x: chalFoot.x, y: 400 * unit)
-                    .zIndex(420)
-
-                // 3) Pinpoint Authentic Outcome PixelFX (clash midpoint + champion coronation / streak glory / miss smoke!)
-                if lastResult == .dethroned {
-                    HD2DPixelFXEffect(clipID: "skybreaker_lance", playedAt: fxAt, anchor: clashPoint, pixelScale: 1.9 * unit, direction: -1)
-                        .zIndex(520)
-                    HD2DPixelFXEffect(clipID: "holy_sunburst_39", playedAt: fxAt, anchor: CGPoint(x: champFoot.x, y: champFoot.y - 76 * unit), pixelScale: 2.15 * unit, delay: 0.14)
-                        .zIndex(525)
-                    HD2DPixelFXEffect(clipID: "oath_banner_plant", playedAt: fxAt, anchor: champFoot, pixelScale: 1.95 * unit, delay: 0.18, layer: .front)
-                        .zIndex(530)
-                } else if lastResult == .defended {
-                    HD2DPixelFXEffect(clipID: "melee_heavy_cleave_51", playedAt: fxAt, anchor: CGPoint(x: clashPoint.x - 16 * unit, y: clashPoint.y + 18 * unit), pixelScale: 2.0 * unit, direction: 1)
-                        .zIndex(520)
-                    HD2DPixelFXEffect(clipID: "impacts_crit_hit_3", playedAt: fxAt, anchor: CGPoint(x: clashPoint.x + 28 * unit, y: clashPoint.y + 18 * unit), pixelScale: 1.85 * unit, delay: 0.08)
-                        .zIndex(524)
-                    HD2DPixelFXEffect(
-                        clipID: lastBonus ? "seraph_aegis_descend" : "warlord_roar_wave",
-                        playedAt: fxAt, anchor: champFoot, pixelScale: 2.05 * unit, delay: 0.18, layer: .front
-                    )
-                    .zIndex(530)
-                } else if lastResult == .nobody {
-                    HD2DPixelFXEffect(clipID: "bomb_star_smoke", playedAt: fxAt, anchor: CGPoint(x: clashPoint.x, y: clashPoint.y + 38 * unit), pixelScale: 1.85 * unit)
-                        .zIndex(520)
-                }
-
-                // 4) Top-Left `下一位` & Top-Right `胜场榜` in Frosted Meadow Glass (zero collision with fighters!)
-                if !a.line.isEmpty {
-                    VStack(alignment: .leading, spacing: 6 * unit) {
-                        Text("下一位")
-                            .font(.system(size: 14 * unit, weight: .heavy, design: .rounded))
-                            .foregroundStyle(MiniGamePalette.ink.opacity(0.75))
-                        HStack(spacing: 8 * unit) {
-                            ForEach(a.line.prefix(5), id: \.self) { id in
-                                VStack(spacing: 2 * unit) {
-                                    MiniGameFace(student: model.student(id), size: 42 * unit, tint: model.studentTint(id))
-                                    Text(model.name(id))
-                                        .font(.system(size: 12 * unit, weight: .bold, design: .rounded))
-                                        .foregroundStyle(MiniGamePalette.ink)
-                                        .lineLimit(1)
+                    if !a.line.isEmpty {
+                        VStack(alignment: .leading, spacing: 6 * unit) {
+                            Text("下一位").font(.system(size: 14 * unit, weight: .heavy, design: .rounded)).foregroundStyle(MiniGamePalette.ink.opacity(0.75))
+                            HStack(spacing: 8 * unit) {
+                                ForEach(a.line.prefix(5), id: \.self) { id in
+                                    VStack(spacing: 2 * unit) {
+                                        MiniGameFace(student: model.student(id), size: 42 * unit, tint: model.studentTint(id))
+                                        Text(model.name(id)).font(.system(size: 12 * unit, weight: .bold, design: .rounded)).foregroundStyle(MiniGamePalette.ink).lineLimit(1)
+                                    }
                                 }
                             }
                         }
+                        .padding(.horizontal, 14 * unit).padding(.vertical, 10 * unit)
+                        .background(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).fill(Color.white.opacity(0.86)))
+                        .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).stroke(.white, lineWidth: 1.5 * unit))
+                        .shadow(color: .black.opacity(0.18), radius: 8 * unit, y: 3 * unit)
+                        .position(x: 20 * unit + (CGFloat(min(5, a.line.count)) * 50 + 28) * unit / 2, y: 58 * unit)
                     }
+
+                    VStack(alignment: .leading, spacing: 5 * unit) {
+                        HStack(spacing: 6 * unit) {
+                            if let crownImg {
+                                Image(uiImage: crownImg).resizable().interpolation(.high).scaledToFit().frame(width: 22 * unit, height: 22 * unit)
+                            }
+                            Text("胜场榜").font(.system(size: 15 * unit, weight: .heavy, design: .rounded)).foregroundStyle(MiniGamePalette.ink)
+                        }
+                        ForEach(Array(a.ranking(model.students.map(\.id)).prefix(6).enumerated()), id: \.element) { rank, id in
+                            HStack(spacing: 6 * unit) {
+                                Text("\(rank + 1)").font(.system(size: 13 * unit, weight: .black, design: .rounded))
+                                    .foregroundStyle(rank == 0 ? MiniGamePalette.goldDeep : MiniGamePalette.ink.opacity(0.45)).frame(width: 16 * unit)
+                                Text(model.name(id)).lineLimit(1).foregroundStyle(MiniGamePalette.ink)
+                                Spacer()
+                                Text("\(a.wins[id] ?? 0)").monospacedDigit().foregroundStyle(MiniGamePalette.goldDeep)
+                            }
+                            .font(.system(size: 15 * unit, weight: .bold, design: .rounded))
+                        }
+                    }
+                    .frame(width: 176 * unit)
                     .padding(.horizontal, 14 * unit).padding(.vertical, 10 * unit)
                     .background(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).fill(Color.white.opacity(0.86)))
                     .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).stroke(.white, lineWidth: 1.5 * unit))
                     .shadow(color: .black.opacity(0.18), radius: 8 * unit, y: 3 * unit)
-                    .position(x: 20 * unit + (CGFloat(min(5, a.line.count)) * 50 + 28) * unit / 2, y: 58 * unit)
-                    .zIndex(700)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 14 * unit).padding(.trailing, 20 * unit)
                 }
-
-                VStack(alignment: .leading, spacing: 5 * unit) {
-                    HStack(spacing: 6 * unit) {
-                        Image("MiniGameCrown").resizable().interpolation(.none).scaledToFit().frame(width: 20 * unit, height: 20 * unit)
-                        Text("胜场榜").font(.system(size: 15 * unit, weight: .heavy, design: .rounded)).foregroundStyle(MiniGamePalette.ink)
-                    }
-                    ForEach(Array(a.ranking(model.students.map(\.id)).prefix(6).enumerated()), id: \.element) { rank, id in
-                        HStack(spacing: 6 * unit) {
-                            Text("\(rank + 1)")
-                                .font(.system(size: 13 * unit, weight: .black, design: .rounded))
-                                .foregroundStyle(rank == 0 ? MiniGamePalette.goldDeep : MiniGamePalette.ink.opacity(0.45))
-                                .frame(width: 16 * unit)
-                            Text(model.name(id))
-                                .lineLimit(1)
-                                .foregroundStyle(MiniGamePalette.ink)
-                            Spacer()
-                            Text("\(a.wins[id] ?? 0)")
-                                .monospacedDigit()
-                                .foregroundStyle(MiniGamePalette.goldDeep)
-                        }
-                        .font(.system(size: 15 * unit, weight: .bold, design: .rounded))
-                    }
-                }
-                .frame(width: 176 * unit)
-                .padding(.horizontal, 14 * unit).padding(.vertical, 10 * unit)
-                .background(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).fill(Color.white.opacity(0.86)))
-                .overlay(RoundedRectangle(cornerRadius: 16 * unit, style: .continuous).stroke(.white, lineWidth: 1.5 * unit))
-                .shadow(color: .black.opacity(0.18), radius: 8 * unit, y: 3 * unit)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 14 * unit).padding(.trailing, 20 * unit)
-                .zIndex(700)
             }
             .frame(width: 1280 * unit, height: 720 * unit)
             .onChange(of: model.beat) { _, _ in
                 guard let a = model.arena else { return }
                 let now = Date()
-                clashAt = now
-                lastResult = a.last
-                lastBonus = a.bonus
+                clashAt = now; fxAt = now; lastResult = a.last
                 switch a.last {
                 case .defended:
-                    champAction = .attack
-                    chalAction = .hurt
-                    fxAt = now
+                    champAct = 0.45; chalAct = -0.75
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                        champAction = .victory
-                        chalAction = .ready
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { champAction = .ready }
+                        champAct = 1.35; chalAct = 0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { champAct = 0 }
                     }
                 case .dethroned:
-                    champAction = .victory
-                    chalAction = .ready
-                    fxAt = now
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { champAction = .ready }
+                    champAct = 1.35; chalAct = 0
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { champAct = 0 }
                 case .nobody:
-                    champAction = .hurt
-                    chalAction = .hurt
-                    fxAt = now
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { champAction = .ready; chalAction = .ready }
+                    champAct = -0.65; chalAct = -0.65
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { champAct = 0; chalAct = 0 }
                 case nil: break
                 }
             }
         }
     }
 
+    private func buildSnapshot(a: ArenaKing, now: Date) -> MiniGameVoxelSnapshot {
+        let clashAge = clashAt.map { now.timeIntervalSince($0) }
+        let lunge: CGFloat = (clashAge.map { $0 >= 0 && $0 < 0.48 ? CGFloat(sin($0 / 0.48 * .pi)) * 78 : 0 }) ?? 0
+        var heroes: [MiniGameVoxelHero] = []
+        if let ch = model.student(a.champion) {
+            heroes.append(MiniGameVoxelHero(
+                id: a.champion, style: ch.voxelHeroStyle,
+                screenPos: CGPoint(x: 468 + lunge, y: 500), facing: 1, scale: 0.34,
+                moveIntensity: lunge > 8 ? 1.0 : 0.0, actionProgress: champAct,
+                hasCrown: true, ringColor: miniGameTintRGBA(MiniGamePalette.gold, alpha: 0.90)
+            ))
+        }
+        if let cl = model.student(a.challenger) {
+            heroes.append(MiniGameVoxelHero(
+                id: a.challenger, style: cl.voxelHeroStyle,
+                screenPos: CGPoint(x: 812 - lunge, y: 500), facing: -1, scale: 0.34,
+                moveIntensity: lunge > 8 ? 1.0 : 0.0, actionProgress: chalAct,
+                ringColor: miniGameTintRGBA(model.studentTint(a.challenger), alpha: 0.85)
+            ))
+        }
+        var effects: [MiniGameVoxelFX] = []
+        if let fa = fxAt, now.timeIntervalSince(fa) < 0.85 {
+            let k = Float(now.timeIntervalSince(fa) / 0.85)
+            let col: SIMD3<Float> = lastResult == .dethroned ? SIMD3(1, 0.86, 0.30) : (lastResult == .defended ? SIMD3(0.45, 0.92, 1.0) : SIMD3(0.85, 0.85, 0.90))
+            effects.append(MiniGameVoxelFX(id: "asl", style: .slashArc(dir: lastResult == .dethroned ? -1 : 1), screenPos: CGPoint(x: 640, y: 448), worldZ: 2.6, progress: k, tint: col, scale: 1.45))
+            effects.append(MiniGameVoxelFX(id: "asr", style: .shockRing, screenPos: CGPoint(x: 640, y: 498), worldZ: 0.2, progress: k, tint: col, scale: 1.4))
+            if lastResult == .dethroned || lastResult == .defended {
+                effects.append(MiniGameVoxelFX(id: "apl", style: .pillar, screenPos: CGPoint(x: 468, y: 500), worldZ: 0.2, progress: k, tint: SIMD3(1, 0.88, 0.32), scale: 1.35))
+            }
+        }
+        return MiniGameVoxelSnapshot(preset: .arenaTournament, heroes: heroes, effects: effects)
+    }
+
     private var vsEmblem: some View {
         ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [MiniGamePalette.gold.opacity(0.45), Color.orange.opacity(0.18), .clear], center: .center, startRadius: 4 * unit, endRadius: 68 * unit))
+            Circle().fill(RadialGradient(colors: [MiniGamePalette.gold.opacity(0.42), Color.orange.opacity(0.14), .clear], center: .center, startRadius: 4 * unit, endRadius: 68 * unit))
                 .frame(width: 136 * unit, height: 136 * unit)
-            Text("VS")
-                .font(.system(size: 68 * unit, weight: .black, design: .rounded))
-                .italic()
+            Text("VS").font(.system(size: 68 * unit, weight: .black, design: .rounded)).italic()
                 .foregroundStyle(LinearGradient(colors: [MiniGamePalette.goldBright, Color(red: 1.0, green: 0.44, blue: 0.16), Color(red: 0.84, green: 0.14, blue: 0.16)], startPoint: .top, endPoint: .bottom))
                 .shadow(color: MiniGamePalette.battlePlate.opacity(0.9), radius: 3 * unit, y: 3 * unit)
         }
     }
 
-    private func duelist(id: String, champion: Bool, streak: Int, action: HD2DBattleHero.Action) -> some View {
-        let crownSize = (48 + CGFloat(min(streak, 5)) * 5) * unit
-        return VStack(spacing: -8 * unit) {
-            ZStack {
-                if champion {
-                    Circle()
-                        .fill(RadialGradient(colors: [MiniGamePalette.gold.opacity(0.55), .clear], center: .center, startRadius: 4 * unit, endRadius: crownSize * 0.85))
-                        .frame(width: crownSize * 1.6, height: crownSize * 1.4)
-                    Image("MiniGameCrown")
-                        .resizable().interpolation(.none).scaledToFit()
-                        .frame(width: crownSize, height: crownSize)
-                        .shadow(color: .black.opacity(0.42), radius: 4 * unit, y: 2 * unit)
-                } else {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 36 * unit, weight: .black))
-                        .foregroundStyle(LinearGradient(colors: [MiniGamePalette.goldBright, .orange], startPoint: .top, endPoint: .bottom))
-                        .shadow(color: .black.opacity(0.55), radius: 4 * unit, y: 2 * unit)
-                }
-            }
-            .frame(height: 58 * unit)
-            .offset(y: 26 * unit)
-            .zIndex(5)
-
-            if let student = model.student(id) {
-                HD2DBattleHero(
-                    student: student,
-                    height: 242 * unit,
-                    mirrored: !champion,
-                    action: action,
-                    actionAt: clashAt,
-                    ringColor: champion ? MiniGamePalette.gold : model.studentTint(id)
-                )
-            }
-
-            // Battle-vitals-styled dark nameplate cleanly over the front stone rim
-            VStack(spacing: 1 * unit) {
-                Text(model.name(id))
-                    .font(.system(size: 24 * unit, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(champion ? (streak > 0 ? "擂主 · \(streak)连胜" : "擂主") : "挑战者")
-                    .font(.system(size: 13 * unit, weight: .heavy, design: .rounded))
-                    .foregroundStyle(champion ? MiniGamePalette.goldBright : MiniGamePalette.battleRim)
-            }
-            .padding(.horizontal, 18 * unit)
-            .padding(.vertical, 6 * unit)
-            .background(
-                RoundedRectangle(cornerRadius: 10 * unit, style: .continuous)
-                    .fill(MiniGamePalette.battlePlate.opacity(0.88))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10 * unit, style: .continuous)
-                    .stroke(champion ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(MiniGamePalette.battleRim.opacity(0.82)), lineWidth: 2 * unit)
-            )
-            .shadow(color: .black.opacity(0.4), radius: 6 * unit, y: 3 * unit)
-            .offset(y: 4 * unit)
+    private func duelistNameplate(id: String, champion: Bool, streak: Int) -> some View {
+        VStack(spacing: 1 * unit) {
+            Text(model.name(id)).font(.system(size: 24 * unit, weight: .black, design: .rounded)).foregroundStyle(.white).lineLimit(1)
+            Text(champion ? (streak > 0 ? "擂主 · \(streak)连胜" : "擂主") : "挑战者")
+                .font(.system(size: 13 * unit, weight: .heavy, design: .rounded))
+                .foregroundStyle(champion ? MiniGamePalette.goldBright : MiniGamePalette.battleRim)
         }
-        .transition(.asymmetric(insertion: .scale(scale: 0.82).combined(with: .opacity), removal: .opacity))
+        .padding(.horizontal, 18 * unit).padding(.vertical, 6 * unit)
+        .background(RoundedRectangle(cornerRadius: 10 * unit, style: .continuous).fill(MiniGamePalette.battlePlate.opacity(0.88)))
+        .overlay(RoundedRectangle(cornerRadius: 10 * unit, style: .continuous).stroke(champion ? AnyShapeStyle(MiniGamePalette.goldStroke) : AnyShapeStyle(MiniGamePalette.battleRim.opacity(0.82)), lineWidth: 2 * unit))
+        .shadow(color: .black.opacity(0.4), radius: 6 * unit, y: 3 * unit)
     }
 }

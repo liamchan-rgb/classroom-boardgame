@@ -370,7 +370,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .score(let amount):
                 return WheelSlice(
                     title: entry.title,
-                    icon: UIImage(systemName: "star.fill")?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal),
+                    icon: VoxelSpriteBaker.shared.uiIconImage(kind: .star) ?? UIImage(systemName: "star.fill")?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal),
                     badge: "+\(amount)",
                     rarity: fallbackRarity,
                     coins: true,
@@ -389,7 +389,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .minion(let species, let star):
                 return WheelSlice(
                     title: entry.title,
-                    icon: MeadowMonsterFrames.image(species, index: 0),
+                    icon: VoxelSpriteBaker.shared.monsterImage(species: species, isBoss: false, pose: .ready, mirrored: false),
                     badge: "\(star)★",
                     rarity: star >= 3 ? .legendary : (star == 2 ? .epic : .rare),
                     weight: Double(entry.weight)
@@ -397,7 +397,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .weaponForge(let levels):
                 return WheelSlice(
                     title: entry.title,
-                    icon: UIImage(systemName: "hammer.fill")?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal),
+                    icon: VoxelSpriteBaker.shared.uiIconImage(kind: .hammer) ?? UIImage(systemName: "hammer.fill")?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal),
                     badge: "+\(levels)",
                     rarity: .rare,
                     weight: Double(entry.weight)
@@ -405,7 +405,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .batteries(let count):
                 return WheelSlice(
                     title: entry.title,
-                    icon: UIImage(systemName: "bolt.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal),
+                    icon: VoxelSpriteBaker.shared.uiIconImage(kind: .battery) ?? UIImage(systemName: "bolt.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal),
                     badge: "+\(count)⚡",
                     rarity: .rare,
                     weight: Double(entry.weight)
@@ -413,7 +413,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .heroStarBoost:
                 return WheelSlice(
                     title: entry.title,
-                    icon: UIImage(systemName: "crown.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal),
+                    icon: VoxelSpriteBaker.shared.uiIconImage(kind: .crown) ?? UIImage(systemName: "crown.fill")?.withTintColor(.systemYellow, renderingMode: .alwaysOriginal),
                     badge: "升星",
                     rarity: .epic,
                     weight: Double(entry.weight)
@@ -421,7 +421,7 @@ struct AutoChessPrizeWheelView: UIViewRepresentable {
             case .teamBlessing:
                 return WheelSlice(
                     title: entry.title,
-                    icon: UIImage(systemName: "sparkles")?.withTintColor(.systemPurple, renderingMode: .alwaysOriginal),
+                    icon: VoxelSpriteBaker.shared.uiIconImage(kind: .blessing) ?? UIImage(systemName: "sparkles")?.withTintColor(.systemPurple, renderingMode: .alwaysOriginal),
                     badge: "祝福",
                     rarity: tier == .astral ? .legendary : .epic,
                     weight: Double(entry.weight)

@@ -1672,10 +1672,11 @@ private struct AutoChessHeroRosterStrip: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(itemID == nil ? Color.white.opacity(0.05) : borderColor.opacity(0.16))
             if let itemID, let itemDef {
-                Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: size - 4))
-                    .interpolation(.none)
+                Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: max(48, (size - 4) * 2)))
+                    .interpolation(.high)
                     .resizable()
-                    .frame(width: size - 4, height: size - 4)
+                    .scaledToFit()
+                    .frame(width: size - 2, height: size - 2)
             } else {
                 Image(systemName: slot == .weapon ? "flame" : (slot == .armor ? "shield" : "sparkles"))
                     .font(.system(size: size * 0.40, weight: .semibold))
@@ -1712,9 +1713,18 @@ private struct AutoChessHeroRosterStrip: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(minion == nil ? Color.white.opacity(0.04) : borderColor.opacity(0.16))
             if let m = minion {
-                HD2DMonster(id: m.species, height: size - 4, mirrored: false)
-                    .frame(width: size - 2, height: size - 2)
-                    .clipped()
+                if let img = VoxelSpriteBaker.shared.monsterImage(species: m.species, isBoss: false, pose: .ready, mirrored: false) {
+                    Image(uiImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: size - 2, height: size - 2)
+                        .clipped()
+                } else {
+                    Image(systemName: "pawprint.fill")
+                        .font(.system(size: size * 0.40, weight: .semibold))
+                        .foregroundStyle(borderColor)
+                }
                 Text("\(m.star)★")
                     .font(.system(size: 7.2, weight: .black, design: .rounded))
                     .foregroundStyle(m.star >= 3 ? .black : .white)

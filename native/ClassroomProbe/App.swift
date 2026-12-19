@@ -318,6 +318,9 @@ final class ClassroomAppDelegate: NSObject, UIApplicationDelegate {
         if let idx = args.firstIndex(of: "-voxelVisualReview"), idx + 1 < args.count {
             VoxelLabVisualAudit.runAndExit(outputDirectory: args[idx + 1])
         }
+        if let idx = args.firstIndex(of: "-miniGameVisualReview"), idx + 1 < args.count {
+            MiniGameVisualAudit.runAndExit(outputDirectory: args[idx + 1])
+        }
         return true
     }
 

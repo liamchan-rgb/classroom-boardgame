@@ -2072,4 +2072,594 @@ enum VoxelSculptedLibrary {
         }
         return VoxelMesher.mesh(g, originOffset: SIMD3(-9.0, -9.0, -1.5), voxelScale: 1.0)
     }
+
+    // MARK: - 3D Voxel Item & Equipment Icons (Shared across Auto-Chess, Classic Mode & Mini-Games)
+
+    enum VoxelItemIconShape: String {
+        case sword, greatsword, bow, staff, spear, axe, instrument
+        case plateArmor, robeArmor, shield
+        case ring, amulet, boots
+        case potion, revivalStone
+    }
+
+    static func buildItemIcon(
+        shape: VoxelItemIconShape,
+        primaryHex: UInt32,
+        accentHex: UInt32,
+        gemHex: UInt32
+    ) -> VoxelMeshData {
+        let pri = VoxelCell(hex: primaryHex)
+        let priHi = pri.shaded(factor: 1.18)
+        let priLo = pri.shaded(factor: 0.78)
+        let acc = VoxelCell(hex: accentHex)
+        let gem = VoxelCell(hex: gemHex, material: .emissive)
+        let leather = VoxelCell(hex: 0x6F4A2D)
+        let wood = VoxelCell(hex: 0x8F6238)
+        let steel = VoxelCell(hex: 0xD8E1EC)
+
+        switch shape {
+        case .sword, .greatsword:
+            let wide = shape == .greatsword
+            var g = VoxelGrid(sizeX: 16, sizeY: 6, sizeZ: 18)
+            // Pommel & grip
+            g.fillBox(xRange: 7...8, yRange: 2...3, zRange: 1...2, acc)
+            g.fillBox(xRange: 7...8, yRange: 2...3, zRange: 3...5, leather)
+            // Ornate crossguard
+            g.fillBox(xRange: 4...11, yRange: 2...3, zRange: 6...6, acc)
+            g.set(7, 2, 6, gem); g.set(8, 2, 6, gem)
+            g.set(3, 2, 7, acc); g.set(12, 2, 7, acc)
+            // Sculpted blade with bright fuller ridge
+            let bx0 = wide ? 5 : 6
+            let bx1 = wide ? 10 : 9
+            for z in 7...15 {
+                let isTip = z >= 14
+                let lx = isTip ? bx0 + (z - 13) : bx0
+                let rx = isTip ? bx1 - (z - 13) : bx1
+                if lx <= rx {
+                    for x in lx...rx {
+                        let edge = (x == lx || x == rx)
+                        g.set(x, 2, z, edge ? priHi : (x == 7 || x == 8 ? (z % 2 == 0 ? steel : pri) : priLo))
+                        if !edge || wide { g.set(x, 3, z, edge ? pri : priLo) }
+                    }
+                }
+            }
+            g.set(7, 2, 16, priHi); g.set(8, 2, 16, priHi)
+            g.set(7, 2, 17, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -3, -9), voxelScale: 1.0)
+
+        case .bow:
+            var g = VoxelGrid(sizeX: 14, sizeY: 6, sizeZ: 18)
+            let string = VoxelCell(hex: 0xF5F0E1)
+            for z in 2...15 {
+                let norm = (Float(z) - 8.5) / 6.5
+                let curveX = Int(round(9.5 - norm * norm * 5.2))
+                let isTip = z == 2 || z == 15
+                g.fillBox(xRange: curveX...min(12, curveX + 1), yRange: 2...3, zRange: z...z, isTip ? acc : (z >= 7 && z <= 10 ? leather : wood))
+                if abs(z - 8) == 4 { g.set(curveX, 2, z, priHi) }
+                g.set(4, 2, z, string)
+            }
+            // Glowing nocked arrow
+            g.fillBox(xRange: 4...11, yRange: 2...2, zRange: 8...8, priHi)
+            g.set(12, 2, 8, gem); g.set(11, 2, 7, gem); g.set(11, 2, 9, gem)
+            g.set(3, 2, 7, acc); g.set(3, 2, 9, acc)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -3, -9), voxelScale: 1.0)
+
+        case .staff:
+            var g = VoxelGrid(sizeX: 12, sizeY: 8, sizeZ: 18)
+            g.fillBox(xRange: 5...6, yRange: 3...4, zRange: 1...11, wood)
+            g.fillBox(xRange: 5...6, yRange: 3...4, zRange: 10...11, acc)
+            g.fillBox(xRange: 5...6, yRange: 3...4, zRange: 1...1, acc)
+            // Crown cradle
+            g.fillBox(xRange: 3...8, yRange: 3...4, zRange: 12...12, acc)
+            g.fillBox(xRange: 3...3, yRange: 3...4, zRange: 13...16, pri)
+            g.fillBox(xRange: 8...8, yRange: 3...4, zRange: 13...16, pri)
+            // Levitating crystal orb
+            g.fillSphere(cx: 5.5, cy: 3.5, cz: 14.5, rx: 1.9, ry: 1.9, rz: 2.1) { _, _, _, _ in gem }
+            g.set(5, 3, 17, priHi); g.set(6, 3, 17, priHi)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -4, -9), voxelScale: 1.0)
+
+        case .spear:
+            var g = VoxelGrid(sizeX: 10, sizeY: 6, sizeZ: 18)
+            g.fillBox(xRange: 4...5, yRange: 2...3, zRange: 1...11, wood)
+            g.fillBox(xRange: 4...5, yRange: 2...3, zRange: 10...11, acc)
+            g.fillBox(xRange: 3...6, yRange: 2...3, zRange: 12...13, pri)
+            g.fillBox(xRange: 4...5, yRange: 2...3, zRange: 14...16, priHi)
+            g.set(4, 2, 17, gem); g.set(5, 2, 17, gem)
+            g.set(2, 2, 11, acc); g.set(7, 2, 11, acc)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -3, -9), voxelScale: 1.0)
+
+        case .axe:
+            var g = VoxelGrid(sizeX: 16, sizeY: 6, sizeZ: 18)
+            g.fillBox(xRange: 7...8, yRange: 2...3, zRange: 1...15, wood)
+            g.fillBox(xRange: 7...8, yRange: 2...3, zRange: 1...2, acc)
+            g.fillBox(xRange: 6...9, yRange: 2...3, zRange: 12...14, acc)
+            // Twin crescent blades
+            for z in 9...16 {
+                let flare = (z == 12 || z == 13) ? 4 : (z == 11 || z == 14 ? 3 : 2)
+                for dx in 0...flare {
+                    let isEdge = dx == flare
+                    g.set(max(1, 6 - dx), 2, z, isEdge ? steel : pri)
+                    g.set(min(14, 9 + dx), 2, z, isEdge ? steel : pri)
+                    g.set(max(1, 6 - dx), 3, z, isEdge ? priHi : priLo)
+                    g.set(min(14, 9 + dx), 3, z, isEdge ? priHi : priLo)
+                }
+            }
+            g.set(7, 1, 13, gem); g.set(8, 1, 13, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -3, -9), voxelScale: 1.0)
+
+        case .instrument:
+            var g = VoxelGrid(sizeX: 12, sizeY: 6, sizeZ: 16)
+            g.fillBox(xRange: 3...8, yRange: 2...3, zRange: 2...4, acc)
+            g.fillBox(xRange: 2...2, yRange: 2...3, zRange: 4...12, wood)
+            g.fillBox(xRange: 9...9, yRange: 2...3, zRange: 4...12, wood)
+            g.fillBox(xRange: 2...9, yRange: 2...3, zRange: 12...13, acc)
+            for x in [4, 5, 6, 7] { g.fillBox(xRange: x...x, yRange: 2...2, zRange: 5...11, gem) }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -3, -8), voxelScale: 1.0)
+
+        case .plateArmor:
+            var g = VoxelGrid(sizeX: 16, sizeY: 9, sizeZ: 16)
+            g.fillBox(xRange: 4...11, yRange: 2...6, zRange: 3...12) { x, y, z in
+                let trim = z == 3 || z == 12 || x == 4 || x == 11
+                return trim ? acc : (y == 2 && z >= 8 && z <= 10 ? priHi : pri)
+            }
+            // Broad pauldrons
+            g.fillBox(xRange: 1...4, yRange: 2...6, zRange: 9...13) { _, _, z in z == 13 ? acc : priHi }
+            g.fillBox(xRange: 11...14, yRange: 2...6, zRange: 9...13) { _, _, z in z == 13 ? acc : priHi }
+            for z in 12...13 { for y in 3...5 { for x in 6...9 { g.set(x, y, z, .empty) } } } // Neck cutout
+            g.fillBox(xRange: 7...8, yRange: 2...2, zRange: 8...10, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -4.5, -8), voxelScale: 1.0)
+
+        case .robeArmor:
+            var g = VoxelGrid(sizeX: 16, sizeY: 9, sizeZ: 16)
+            for z in 1...12 {
+                let half = z < 6 ? 5 : 4
+                g.fillBox(xRange: (8 - half)...(7 + half), yRange: 2...6, zRange: z...z) { x, y, _ in
+                    (z == 1 || x == 7 || x == 8 || z == 6) ? acc : (y == 2 ? priHi : pri)
+                }
+            }
+            g.fillBox(xRange: 1...4, yRange: 2...6, zRange: 8...12, priLo)
+            g.fillBox(xRange: 11...14, yRange: 2...6, zRange: 8...12, priLo)
+            g.fillBox(xRange: 6...9, yRange: 2...6, zRange: 12...14, priHi)
+            g.set(7, 2, 11, gem); g.set(8, 2, 11, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -4.5, -8), voxelScale: 1.0)
+
+        case .shield:
+            var g = VoxelGrid(sizeX: 14, sizeY: 6, sizeZ: 16)
+            for z in 2...14 {
+                let half = z >= 6 ? 5 : max(1, z - 1)
+                for x in (7 - half)...(6 + half) {
+                    let isRim = x == 7 - half || x == 6 + half || z == 14 || z == 2
+                    g.set(x, 2, z, isRim ? acc : pri)
+                    g.set(x, 3, z, isRim ? acc : priLo)
+                }
+            }
+            g.fillBox(xRange: 6...7, yRange: 1...2, zRange: 8...10, gem)
+            g.fillBox(xRange: 5...8, yRange: 1...2, zRange: 9...9, acc)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -3, -8), voxelScale: 1.0)
+
+        case .ring:
+            var g = VoxelGrid(sizeX: 14, sizeY: 8, sizeZ: 14)
+            let c: Float = 6.5
+            for z in 1...11 {
+                for x in 1...12 {
+                    let d = hypot(Float(x) - c, Float(z) - 5.5)
+                    if d >= 3.2 && d <= 5.0 {
+                        g.fillBox(xRange: x...x, yRange: 2...4, zRange: z...z, (x + z) % 3 == 0 ? priHi : acc)
+                    }
+                }
+            }
+            g.fillSphere(cx: 6.5, cy: 3.0, cz: 11.2, rx: 2.3, ry: 2.0, rz: 2.2) { _, _, _, _ in gem }
+            g.fillBox(xRange: 5...8, yRange: 2...4, zRange: 9...9, pri)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -4, -7), voxelScale: 1.0)
+
+        case .amulet:
+            var g = VoxelGrid(sizeX: 14, sizeY: 6, sizeZ: 16)
+            for z in 8...14 {
+                let dx = max(1, Int(round(Float(14 - z) * 0.6)))
+                g.set(7 - dx, 2, z, acc); g.set(6 + dx, 2, z, acc)
+            }
+            g.fillBox(xRange: 4...9, yRange: 2...3, zRange: 2...8) { x, _, z in
+                let isRim = x == 4 || x == 9 || z == 2 || z == 8
+                return isRim ? acc : pri
+            }
+            g.fillBox(xRange: 5...8, yRange: 1...2, zRange: 3...7, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -3, -8), voxelScale: 1.0)
+
+        case .boots:
+            var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 14)
+            // Stylized pair of armored boots
+            g.fillBox(xRange: 3...6, yRange: 4...8, zRange: 2...11) { _, _, z in z >= 10 ? acc : (z <= 3 ? priLo : pri) }
+            g.fillBox(xRange: 3...6, yRange: 1...4, zRange: 2...5) { _, _, z in z == 2 ? leather : priHi }
+            g.fillBox(xRange: 8...11, yRange: 4...8, zRange: 2...11) { _, _, z in z >= 10 ? acc : (z <= 3 ? priLo : pri) }
+            g.fillBox(xRange: 8...11, yRange: 1...4, zRange: 2...5) { _, _, z in z == 2 ? leather : priHi }
+            g.set(4, 3, 10, gem); g.set(9, 3, 10, gem)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, -7), voxelScale: 1.0)
+
+        case .potion:
+            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 15)
+            let glass = VoxelCell(hex: 0xEEF9FF, alpha: 185, material: .translucent)
+            let liquid = VoxelCell(hex: primaryHex, material: .emissive)
+            let liquidHi = VoxelCell(hex: gemHex, material: .emissive)
+            g.fillSphere(cx: 5.5, cy: 5.5, cz: 5.2, rx: 4.5, ry: 4.5, rz: 4.2) { _, _, z, d in
+                if z <= 6 && d <= 0.86 { return z == 6 ? liquidHi : liquid }
+                return glass
+            }
+            g.fillBox(xRange: 4...7, yRange: 4...7, zRange: 9...11, glass)
+            g.fillBox(xRange: 4...7, yRange: 4...7, zRange: 9...9, acc)
+            g.fillBox(xRange: 4...7, yRange: 4...7, zRange: 12...13, leather)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, -7.5), voxelScale: 1.0)
+
+        case .revivalStone:
+            var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 16)
+            for z in 1...14 {
+                let norm = abs(Float(z) - 7.5) / 6.5
+                let r = max(1, Int(round((1.0 - norm) * 4.2)))
+                g.fillBox(xRange: (6 - r)...(5 + r), yRange: (6 - r)...(5 + r), zRange: z...z) { x, y, _ in
+                    (abs(x - 5) == r && abs(y - 5) == r) ? acc : (z % 3 == 0 ? gem : priHi)
+                }
+            }
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, -8), voxelScale: 1.0)
+        }
+    }
+
+    // MARK: - 3D Voxel UI & Reward Wheel Emblems
+
+    static func buildIconCrown() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 12, sizeZ: 10)
+        let goldHi = VoxelCell(hex: 0xFFE866)
+        let ruby = VoxelCell(hex: 0xFF3F5E, material: .emissive)
+        let sapph = VoxelCell(hex: 0x4ED8FF, material: .emissive)
+        let em = VoxelCell(hex: 0x4CFF9B, material: .emissive)
+        // Royal circular velvet + gold base rim
+        let cx: Float = 6.5, cy: Float = 5.5
+        for z in 1...4 {
+            for y in 1...10 {
+                for x in 1...12 {
+                    let d = hypot(Float(x) - cx, Float(y) - cy)
+                    if d >= 3.6 && d <= 5.2 {
+                        g.set(x, y, z, z == 1 ? goldDark : (z == 4 ? goldHi : gold))
+                    }
+                }
+            }
+        }
+        // Tall sculpted spikes
+        let peaks: [(Int, Int, VoxelCell)] = [(6, 1, ruby), (6, 10, ruby), (1, 5, sapph), (12, 5, sapph), (2, 2, em), (11, 2, em), (2, 9, em), (11, 9, em)]
+        for (px, py, gem) in peaks {
+            g.fillBox(xRange: px...px, yRange: py...py, zRange: 5...7, goldHi)
+            g.set(px, py, 8, gem)
+        }
+        // Front crown jewels
+        g.set(6, 1, 2, ruby); g.set(7, 1, 2, ruby)
+        g.set(3, 2, 2, sapph); g.set(10, 2, 2, sapph)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -6, 0), voxelScale: 1.0)
+    }
+
+    static func buildIconStar() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 6, sizeZ: 16)
+        let core = VoxelCell(hex: 0xFFF280, material: .emissive)
+        let face = VoxelCell(hex: 0xFFCC28)
+        let rim = VoxelCell(hex: 0xD98614)
+        let c: Float = 7.5
+        for z in 0...15 {
+            for x in 0...15 {
+                let dx = Float(x) - c
+                let dz = Float(z) - c
+                let ang = atan2(dz, dx) - Float.pi * 0.5
+                let sector = cos(5.0 * ang)
+                let maxR = 4.2 + 3.2 * (sector * 0.5 + 0.5)
+                let d = hypot(dx, dz)
+                if d <= maxR {
+                    let mat = d < 2.6 ? core : (d > maxR - 1.2 ? rim : face)
+                    g.set(x, 2, z, mat)
+                    g.set(x, 3, z, mat)
+                    if d < maxR - 1.5 { g.set(x, 1, z, d < 2.4 ? core : face); g.set(x, 4, z, face) }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -3, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconForgeHammer() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 8, sizeZ: 16)
+        let handle = VoxelCell(hex: 0x8F5E34)
+        let steel = VoxelCell(hex: 0x6F7D8C)
+        let steelHi = VoxelCell(hex: 0xBCC7D6)
+        let ember = VoxelCell(hex: 0xFF7B24, material: .emissive)
+        g.fillBox(xRange: 7...8, yRange: 3...4, zRange: 1...11, handle)
+        g.fillBox(xRange: 7...8, yRange: 3...4, zRange: 1...2, gold)
+        g.fillBox(xRange: 2...13, yRange: 1...6, zRange: 10...14) { x, _, z in
+            if x == 2 || x == 13 { return ember }
+            if z == 14 { return steelHi }
+            if x == 7 || x == 8 { return gold }
+            return steel
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -4, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconBattery() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 10, sizeY: 10, sizeZ: 16)
+        let cap = VoxelCell(hex: 0x4E5A68)
+        let cyan = VoxelCell(hex: 0x4AF2FF, material: .emissive)
+        let bolt = VoxelCell(hex: 0xFFE95C, material: .emissive)
+        g.fillBox(xRange: 2...7, yRange: 2...7, zRange: 1...2, cap)
+        g.fillBox(xRange: 2...7, yRange: 2...7, zRange: 12...13, cap)
+        g.fillBox(xRange: 4...5, yRange: 4...5, zRange: 14...15, gold)
+        g.fillBox(xRange: 2...7, yRange: 2...7, zRange: 3...11) { x, y, z in
+            if (x == 2 || x == 7) && (y == 2 || y == 7) { return goldDark }
+            if z >= 5 && z <= 9 && (x == 4 || x == 5) { return bolt }
+            return cyan
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-5, -5, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconBlessingCrystal() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 12, sizeY: 12, sizeZ: 16)
+        let violet = VoxelCell(hex: 0xB86BFF, material: .emissive)
+        let pale = VoxelCell(hex: 0xF0D8FF, material: .emissive)
+        for z in 1...14 {
+            let norm = abs(Float(z) - 7.5) / 6.5
+            let r = max(1, Int(round((1.0 - norm) * 4.0)))
+            g.fillBox(xRange: (6 - r)...(5 + r), yRange: (6 - r)...(5 + r), zRange: z...z) { x, y, _ in
+                (x == 5 || x == 6) && (y == 5 || y == 6) ? pale : violet
+            }
+        }
+        // Floating golden halo ring
+        for a in 0..<12 {
+            let ang = Float(a) * Float.pi / 6.0
+            g.set(Int(round(5.5 + cos(ang) * 4.8)), Int(round(5.5 + sin(ang) * 4.8)), 7, gold)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, -8), voxelScale: 1.0)
+    }
+
+    // MARK: - Mini-Game Bespoke 3D Architecture & Monster Brawl Assets
+
+    static func buildCampTimberPalisade() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 28, sizeY: 10, sizeZ: 20)
+        // Row of sharpened log stakes with cross-beam braces
+        for x in 1...26 {
+            let logH = 12 + (x % 3 == 0 ? 3 : (x % 2 == 0 ? 1 : 0))
+            let shade = (x % 2 == 0) ? woodMid : woodDark
+            g.fillBox(xRange: x...x, yRange: 3...5, zRange: 0...logH, shade)
+            g.set(x, 4, logH + 1, woodLight)
+            if x % 6 == 0 {
+                g.fillBox(xRange: x...x, yRange: 2...6, zRange: 0...(logH + 2), stoneDark)
+            }
+        }
+        g.fillBox(xRange: 1...26, yRange: 2...2, zRange: 4...5, woodDark)
+        g.fillBox(xRange: 1...26, yRange: 2...2, zRange: 9...10, woodDark)
+        g.fillBox(xRange: 1...26, yRange: 6...6, zRange: 4...5, woodDark)
+        // Iron rivets
+        let rivet = VoxelCell(hex: 0x3F464F)
+        for x in stride(from: 2, through: 25, by: 4) {
+            g.set(x, 1, 4, rivet); g.set(x, 1, 9, rivet)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-14, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildCampSteppingPlinth() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 14, sizeZ: 4)
+        let rune = VoxelCell(hex: 0xFFE388, material: .emissive)
+        g.fillCylinder(cx: 7.5, cy: 6.5, z0: 0, z1: 1, radius: 6.6) { x, y, z, d in
+            if z == 0 { return stoneDark }
+            if d > 0.85 { return rune }
+            return (x + y) % 3 == 0 ? stoneMid : stoneLight
+        }
+        g.fillCylinder(cx: 7.5, cy: 6.5, z0: 2, z1: 2, radius: 5.5) { x, y, _, _ in
+            (x % 2 == 0) ? stoneLight : stoneMid
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -7, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildRaceFinishArch() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 28, sizeY: 10, sizeZ: 24)
+        // Sturdy twin wooden posts with stone plinths
+        g.fillBox(xRange: 2...5, yRange: 3...6, zRange: 0...2, stoneMid)
+        g.fillBox(xRange: 22...25, yRange: 3...6, zRange: 0...2, stoneMid)
+        g.fillBox(xRange: 3...4, yRange: 4...5, zRange: 3...20, woodMid)
+        g.fillBox(xRange: 23...24, yRange: 4...5, zRange: 3...20, woodMid)
+        // Gold finials
+        g.fillBox(xRange: 2...5, yRange: 3...6, zRange: 21...22, gold)
+        g.fillBox(xRange: 22...25, yRange: 3...6, zRange: 21...22, gold)
+        // Overhead beam + crisp checkered festival banner
+        g.fillBox(xRange: 2...25, yRange: 3...6, zRange: 17...18, woodDark)
+        let white = VoxelCell(hex: 0xFAF7EE)
+        let dark = VoxelCell(hex: 0x202630)
+        for x in 5...22 {
+            for z in 13...16 {
+                let checker = ((x / 2) + z) % 2 == 0
+                g.set(x, 3, z, checker ? white : dark)
+                g.set(x, 6, z, checker ? white : dark)
+            }
+        }
+        // Festive pennant flags along top
+        let flagCols: [VoxelCell] = [VoxelCell(hex: 0xE64238), VoxelCell(hex: 0xFFD23E), VoxelCell(hex: 0x3D95EB)]
+        for x in stride(from: 6, through: 21, by: 3) {
+            let fc = flagCols[(x / 3) % flagCols.count]
+            g.fillBox(xRange: x...(x + 1), yRange: 4...5, zRange: 19...21, fc)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-14, -5, 0), voxelScale: 1.0, skipBottomFaceAtZ0: true)
+    }
+
+    static func buildTournamentArenaDais() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 40, sizeY: 40, sizeZ: 6)
+        let marbleHi = VoxelCell(hex: 0xF5F1E6)
+        let marbleMid = VoxelCell(hex: 0xDCD5C6)
+        let marbleLo = VoxelCell(hex: 0xB8AF9F)
+        let runeCyan = VoxelCell(hex: 0xFFE388, material: .emissive)
+        let c: Float = 19.5
+        for y in 0...39 {
+            for x in 0...39 {
+                let d = hypot(Float(x) - c, Float(y) - c)
+                if d <= 19.4 {
+                    g.set(x, y, 0, d > 18.0 ? goldDark : marbleLo)
+                }
+                if d <= 18.0 {
+                    g.set(x, y, 1, d > 16.8 ? gold : marbleMid)
+                }
+                if d <= 16.8 {
+                    let isOuterRim = d > 15.6
+                    let isInnerRing = abs(d - 8.2) < 0.8
+                    let isCenter = d < 2.2
+                    let isCross = (abs(Float(x) - c) < 0.7 || abs(Float(y) - c) < 0.7) && d < 15.5
+                    let cell: VoxelCell
+                    if isOuterRim { cell = gold }
+                    else if isInnerRing || isCenter { cell = runeCyan }
+                    else if isCross { cell = goldDark }
+                    else { cell = ((x / 2 + y / 2) % 2 == 0) ? marbleHi : marbleMid }
+                    g.set(x, y, 2, cell)
+                }
+            }
+        }
+        // Subtle 4 cardinal brazier pedestals
+        for (px, py) in [(19, 1), (19, 37), (1, 19), (37, 19)] {
+            g.fillBox(xRange: px...(px + 1), yRange: py...(py + 1), zRange: 1...4, gold)
+            g.set(px, py, 5, glowWarm)
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-20, -20, -2.5), voxelScale: 1.0)
+    }
+
+    static func buildBrawlColosseumIsland() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 44, sizeY: 44, sizeZ: 20)
+        let sandHi = VoxelCell(hex: 0xE6C68C)
+        let sandMid = VoxelCell(hex: 0xC9A36B)
+        let cliffDark = VoxelCell(hex: 0x4E3F39)
+        let cliffMid = VoxelCell(hex: 0x705A4D)
+        let magma = VoxelCell(hex: 0xFF6B22, material: .emissive)
+        let c: Float = 21.5
+        for z in 0...19 {
+            let t = Float(z) / 16.0 // z=16..18 is flat fighting arena deck
+            for y in 0...43 {
+                for x in 0...43 {
+                    let dx = Float(x) - c, dy = Float(y) - c
+                    let d = hypot(dx, dy)
+                    let wobble = (fHash(x, y, z * 3 + 7) - 0.5) * 2.2
+                    if z >= 16 && z <= 17 {
+                        let rDeck: Float = z == 17 ? 20.6 : 21.2
+                        if d <= rDeck {
+                            if z == 17 && d > 19.3 {
+                                g.set(x, y, z, ((x + y) % 3 == 0) ? goldDark : gold)
+                            } else if z == 17 && abs(d - 10.0) < 0.7 {
+                                g.set(x, y, z, magma)
+                            } else {
+                                let tile = ((x / 2 + y / 2) % 2 == 0) ? sandHi : sandMid
+                                g.set(x, y, z, tile)
+                            }
+                        }
+                    } else if z < 16 {
+                        let coneR = pow(max(0.0, t), 0.72) * 21.0 + wobble
+                        if d <= coneR {
+                            let isCrack = d > coneR - 1.8 && fHash(x, y, z) > 0.80 && z < 12
+                            g.set(x, y, z, isCrack ? magma : (z % 3 == 0 ? cliffDark : cliffMid))
+                        }
+                    }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-22, -22, -17.5), voxelScale: 1.0)
+    }
+
+    static func buildBrawlFlamingMeteor() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 14, sizeZ: 18)
+        let rock = VoxelCell(hex: 0x3A2D2A)
+        let rockHi = VoxelCell(hex: 0x624A40)
+        let magma = VoxelCell(hex: 0xFF5D1F, material: .emissive)
+        let flame = VoxelCell(hex: 0xFFD94A, material: .emissive)
+        g.fillSphere(cx: 6.5, cy: 6.5, cz: 5.5, rx: 5.0, ry: 5.0, rz: 4.8) { x, y, z, d in
+            if d > 0.82 && fHash(x, y, z) > 0.62 { return magma }
+            return (x + y + z) % 3 == 0 ? rockHi : rock
+        }
+        // Fiery trailing comet plume above (+Z)
+        for z in 9...17 {
+            let r = max(0.8, 3.8 * (1.0 - Float(z - 9) / 9.5))
+            g.fillCylinder(cx: 6.5, cy: 6.5, z0: z, z1: z, radius: r) { x, y, _, _ in
+                (x + y + z) % 2 == 0 ? flame : magma
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, -5.5), voxelScale: 1.0)
+    }
+
+    static func buildBrawlPowerItem(kind: String) -> VoxelMeshData {
+        switch kind {
+        case "power":
+            return buildItemIcon(shape: .greatsword, primaryHex: 0xFF5A36, accentHex: 0xFFD24D, gemHex: 0xFFE97D)
+        case "shield":
+            return buildItemIcon(shape: .shield, primaryHex: 0x2F9CFF, accentHex: 0xE6F4FF, gemHex: 0x6FF2FF)
+        case "heal":
+            var g = VoxelGrid(sizeX: 12, sizeY: 8, sizeZ: 12)
+            let em = VoxelCell(hex: 0x38D96B, material: .emissive)
+            let hi = VoxelCell(hex: 0xC9FFD8, material: .emissive)
+            g.fillBox(xRange: 4...7, yRange: 2...5, zRange: 1...10, em)
+            g.fillBox(xRange: 1...10, yRange: 2...5, zRange: 4...7, em)
+            g.fillBox(xRange: 5...6, yRange: 1...6, zRange: 5...6, hi)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -4, -6), voxelScale: 1.0)
+        case "giant":
+            return buildIconCrown()
+        case "haste":
+            var g = VoxelGrid(sizeX: 14, sizeY: 8, sizeZ: 12)
+            let cyan = VoxelCell(hex: 0x38E8FF, material: .emissive)
+            let white = VoxelCell(hex: 0xE8FCFF, material: .emissive)
+            g.fillSphere(cx: 6.5, cy: 3.5, cz: 5.5, rx: 3.0, ry: 3.0, rz: 3.0) { _, _, _, _ in cyan }
+            g.fillBox(xRange: 0...3, yRange: 3...4, zRange: 6...9, white)
+            g.fillBox(xRange: 10...13, yRange: 3...4, zRange: 6...9, white)
+            return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -4, -6), voxelScale: 1.0)
+        default:
+            return buildCombatGadgetBomb()
+        }
+    }
+
+    // MARK: - Additional 3D Combat VFX Meshes
+
+    static func buildVoxelFXSlashArc() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 14, sizeZ: 5)
+        let core = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        let outer = VoxelCell(hex: 0xFFE9B0, alpha: 215, material: .translucent)
+        for y in 0...13 {
+            for x in 0...15 {
+                let dx = Float(x) - 5.0
+                let dy = Float(y) - 6.5
+                let d = hypot(dx, dy)
+                if dx >= 0.0 && d >= 5.8 && d <= 8.8 {
+                    let isCore = d >= 7.0 && d <= 8.2
+                    let zMid = Int(round(2.0 + sin(Float(y) * 0.25) * 0.8))
+                    g.set(x, y, zMid, isCore ? core : outer)
+                    if isCore { g.set(x, y, max(0, zMid - 1), outer) }
+                }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -7, -2.5), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXShieldWall() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 6, sizeY: 20, sizeZ: 16)
+        let glass = VoxelCell(hex: 0x7CEEFF, alpha: 165, material: .translucent)
+        let rim = VoxelCell(hex: 0xFFFFFF, material: .emissive)
+        for z in 0...15 {
+            for y in 0...19 {
+                let ny = (Float(y) - 9.5) / 9.5
+                let curveX = Int(round(3.5 - ny * ny * 2.2))
+                let isRim = z == 0 || z == 15 || y == 0 || y == 19 || (z % 4 == 0 && (y + z) % 3 == 0)
+                g.set(curveX, y, z, isRim ? rim : glass)
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-3, -10, 0), voxelScale: 1.0)
+    }
+
+    static func buildVoxelFXVineErupt() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 14, sizeZ: 18)
+        let vine = VoxelCell(hex: 0x2F7D3B)
+        let thorn = VoxelCell(hex: 0x7AD948, material: .emissive)
+        let bark = VoxelCell(hex: 0x5C402A)
+        for strand in 0..<3 {
+            let phase = Float(strand) * (Float.pi * 2.0 / 3.0)
+            for z in 0...17 {
+                let ang = phase + Float(z) * 0.34
+                let r = 2.2 + sin(Float(z) * 0.2) * 1.4
+                let x = max(1, min(12, Int(round(6.5 + cos(ang) * r))))
+                let y = max(1, min(12, Int(round(6.5 + sin(ang) * r))))
+                g.fillBox(xRange: x...min(12, x + 1), yRange: y...min(12, y + 1), zRange: z...z, z % 3 == 0 ? bark : vine)
+                if z % 4 == 2 { g.set(max(0, x - 1), y, z, thorn) }
+            }
+        }
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, 0), voxelScale: 1.0)
+    }
 }

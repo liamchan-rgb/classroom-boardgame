@@ -29,6 +29,8 @@ struct PixelItemIconView: UIViewRepresentable {
 struct TrialTowerTopPill: View {
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
 
     var body: some View {
         if let t = model.tower {
@@ -234,6 +236,8 @@ struct TrialTowerStage: View {
 
     @ObservedObject var model: MiniGameModel
     let unit: CGFloat
+    var isMirror: Bool = false
+    var staticOverride: UIImage? = nil
 
     @State private var heroAttackAt: Date?
     @State private var heroHurtAt: Date?
@@ -279,171 +283,87 @@ struct TrialTowerStage: View {
                 let monsterSpots = monsterFormation(monsters: activeMonsters)
                 let biome = TrialTowerBiome.forFloor(model.towerDisplayFloor)
 
-                ZStack(alignment: .topLeading) {
-                    if biome.hasBraziers {
-                        brazierWithGlow(x: 688 * unit, y: 484 * unit, height: 112 * unit, biome: biome)
-                        brazierWithGlow(x: 1180 * unit, y: 500 * unit, height: 116 * unit, biome: biome)
-                    }
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
+                    let now = ctx.date
+                    let snap = buildTowerSnapshot(
+                        participants: participants, t: t, activeMonsters: activeMonsters,
+                        spots: spots, monsterSpots: monsterSpots, biome: biome, now: now
+                    )
+                    ZStack(alignment: .topLeading) {
+                        MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
 
-                    // Left Heroes (1...7 real equipment pixel heroes)
-                    ForEach(Array(participants.enumerated()), id: \.element.id) { idx, student in
-                        if idx < spots.count {
-                            let p = spots[idx]
-                            let hero = t.heroes.first(where: { $0.id == student.id })
-                            let downed = hero?.isAlive == false
-                            let isAttacker = attackingIDs.contains(student.id)
-                            let heroH: CGFloat = (participants.count > 4 ? 156 : 178) * unit
-                            let dash: CGFloat = isAttacker && !downed ? (student.style == .melee ? 66 * unit : 22 * unit) : 0
-                            let action: HD2DBattleHero.Action = {
-                                if downed { return .hurt }
-                                if isAttacker { return .attack }
-                                if heroVictoryAt != nil { return .victory }
-                                if heroHurtAt != nil { return .hurt }
-                                return .ready
-                            }()
-                            let triggerDate: Date? = isAttacker ? heroAttackAt : (heroVictoryAt ?? heroHurtAt)
-
-                            HD2DBattleHero(
-                                student: student,
-                                height: heroH,
-                                mirrored: false,
-                                action: action,
-                                actionAt: triggerDate,
-                                ringColor: model.studentTint(student.id)
-                            )
-                            .opacity(downed ? 0.45 : 1.0)
-                            .overlay(alignment: .bottom) {
+                        // Hero name & HP plaques (0px-aligned!)
+                        ForEach(Array(participants.enumerated()), id: \.element.id) { idx, student in
+                            if idx < spots.count {
+                                let p = spots[idx]
+                                let hero = t.heroes.first(where: { $0.id == student.id })
+                                let downed = hero?.isAlive == false
+                                let isAttacker = attackingIDs.contains(student.id)
+                                let dash: CGFloat = isAttacker && !downed ? (student.style == .melee ? 66 * unit : 22 * unit) : 0
                                 heroPlaque(student: student, hero: hero)
-                                    .offset(y: 12 * unit)
-                            }
-                            .position(x: p.x + dash, y: p.y)
-                            .zIndex(Double(p.y))
-                        }
-                    }
-
-                    // Entrance back-layer summon / ground landing FX behind arriving monsters
-                    ForEach(entranceFX.filter { $0.layer == .back }) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: entranceFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: .back)
-                            .zIndex(430)
-                    }
-
-                    // Right Floor Monsters / Colossal Break-Frame Bosses
-                    ForEach(Array(activeMonsters.enumerated()), id: \.element.id) { idx, m in
-                        if idx < monsterSpots.count {
-                            let mp = monsterSpots[idx]
-                            let spec = MonsterVisualSpec.find(m.templateID) ?? MonsterVisualSpec(id: m.templateID)
-                            let baseH = activeMonsters.count == 1 && m.boss
-                                ? min(440.0, max(270.0, 225.0 + max(0.0, spec.scale - 0.8) * 120.0))
-                                : min(315.0, max(145.0, 118.0 + spec.scale * 112.0))
-                            let mHeight = CGFloat(baseH) * unit
-                            let mCenterY = mp.y - mHeight * 0.44
-                            let barY = max(106 * unit, mp.y - mHeight * 0.94)
-                            let deadTimestamp = monsterDeadAt[m.id]
-                            let isDissolving = deadTimestamp != nil
-
-                            HD2DMonster(
-                                id: m.templateID,
-                                height: mHeight,
-                                mirrored: false,
-                                hurtAt: isDissolving ? nil : monsterHurtAt,
-                                attackAt: (!isDissolving && m.isAlive) ? monsterAttackAt : nil,
-                                castAt: (!isDissolving && m.isAlive) ? monsterCastAt : nil,
-                                deadAt: deadTimestamp,
-                                enteredAt: monsterEnteredAt[m.id],
-                                dead: isDissolving
-                            )
-                            .offset(x: shake && !isDissolving ? 12 * unit : 0)
-                            .position(x: mp.x, y: mCenterY)
-                            .zIndex(Double(mp.y))
-
-                            BattleVitalsBar(
-                                name: m.name + (m.shield > 0 ? " · 🛡\(m.shield)" : ""),
-                                hp: m.hp,
-                                maxHP: m.maxHP,
-                                width: (activeMonsters.count == 1 ? 300 : 210) * unit,
-                                unit: unit
-                            )
-                            .opacity(isDissolving ? 0 : 1)
-                            .animation(.easeOut(duration: 0.25), value: isDissolving)
-                            .position(x: mp.x - 10 * unit, y: barY)
-                            .zIndex(710)
-                        }
-                    }
-
-                    // Hero FX + Projectiles
-                    ForEach(heroFX.filter { $0.layer == .back || $0.layer == .both }) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: fxAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
-                            .zIndex(460)
-                    }
-                    ForEach(shots) { shot in
-                        HD2DPixelFXProjectile(clipID: shot.clip, playedAt: fxAt, from: shot.from, to: shot.to, pixelScale: 1.85 * unit, delay: shot.delay, flight: 0.22, arc: shot.arc)
-                            .zIndex(520)
-                    }
-                    ForEach(heroFX.filter { $0.layer == .front }) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: fxAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: .front)
-                            .zIndex(540)
-                    }
-
-                    // Monster Death Dissolution Burst FX + Loot Sunburst
-                    ForEach(deathFX) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: deathFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
-                            .zIndex(548)
-                    }
-
-                    // New-Floor Monster Entrance Landing Dust / Summon Burst FX
-                    ForEach(entranceFX.filter { $0.layer != .back }) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: entranceFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
-                            .zIndex(552)
-                    }
-
-                    // Monster Counterattack FX
-                    ForEach(counterFX) { cue in
-                        HD2DPixelFXEffect(clipID: cue.clip, playedAt: counterFXAt, anchor: cue.anchor, pixelScale: cue.scale, direction: cue.direction, delay: cue.delay, layer: cue.layer)
-                            .zIndex(560)
-                    }
-
-                    // Dice Strip
-                    HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
-                        .position(x: 640 * unit, y: 126 * unit)
-                        .zIndex(750)
-
-                    // Floor Transition Callout Ribbon (clear visual beat between floors)
-                    if let callout = floorCallout {
-                        HStack(spacing: 10 * unit) {
-                            Image(systemName: floorCalloutBoss ? "flame.fill" : "sparkles")
-                                .font(.system(size: 24 * unit, weight: .black))
-                                .foregroundStyle(MiniGamePalette.goldBright)
-                            Text(callout)
-                                .font(.system(size: 32 * unit, weight: .black, design: .rounded))
-                                .foregroundStyle(.white)
-                            if floorCalloutBoss {
-                                Text("BOSS")
-                                    .font(.system(size: 16 * unit, weight: .black, design: .rounded))
-                                    .foregroundStyle(MiniGamePalette.battlePlate)
-                                    .padding(.horizontal, 9 * unit).padding(.vertical, 3 * unit)
-                                    .background(Capsule().fill(MiniGamePalette.goldBright))
+                                    .position(x: p.x + dash, y: p.y + 26 * unit)
                             }
                         }
-                        .padding(.horizontal, 30 * unit).padding(.vertical, 12 * unit)
-                        .background(
-                            Capsule().fill(
-                                floorCalloutBoss
-                                    ? LinearGradient(colors: [Color(red: 0.62, green: 0.12, blue: 0.14).opacity(0.94), Color(red: 0.34, green: 0.06, blue: 0.12).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
-                                    : LinearGradient(colors: [MiniGamePalette.battlePlate.opacity(0.94), Color(red: 0.14, green: 0.24, blue: 0.30).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
-                            )
-                        )
-                        .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.9), lineWidth: 2.2 * unit))
-                        .shadow(color: MiniGamePalette.gold.opacity(0.45), radius: 14 * unit)
-                        .shadow(color: .black.opacity(0.42), radius: 12 * unit, y: 4 * unit)
-                        .position(x: 640 * unit, y: 246 * unit)
-                        .transition(.scale(scale: 0.76).combined(with: .opacity))
-                        .zIndex(770)
-                    }
 
-                    // Floating Battle Numbers
-                    if let floatAt {
-                        TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
-                            let age = ctx.date.timeIntervalSince(floatAt)
+                        // Monster Vitals Bars (0px-aligned!)
+                        ForEach(Array(activeMonsters.enumerated()), id: \.element.id) { idx, m in
+                            if idx < monsterSpots.count {
+                                let mp = monsterSpots[idx]
+                                let spec = MonsterVisualSpec.find(m.templateID) ?? MonsterVisualSpec(id: m.templateID)
+                                let baseH = activeMonsters.count == 1 && m.boss
+                                    ? min(440.0, max(270.0, 225.0 + max(0.0, spec.scale - 0.8) * 120.0))
+                                    : min(315.0, max(145.0, 118.0 + spec.scale * 112.0))
+                                let barY = max(106 * unit, mp.y - CGFloat(baseH) * 0.90 * unit)
+                                let isDissolving = monsterDeadAt[m.id] != nil
+                                BattleVitalsBar(
+                                    name: m.name + (m.shield > 0 ? " · 🛡\(m.shield)" : ""),
+                                    hp: m.hp, maxHP: m.maxHP,
+                                    width: (activeMonsters.count == 1 ? 300 : 210) * unit, unit: unit
+                                )
+                                .opacity(isDissolving ? 0 : 1)
+                                .animation(.easeOut(duration: 0.25), value: isDissolving)
+                                .position(x: mp.x - 10 * unit, y: barY)
+                                .zIndex(710)
+                            }
+                        }
+
+                        HD2DDiceStrip(dice: rolledDice, startedAt: diceAt, unit: unit)
+                            .position(x: 640 * unit, y: 126 * unit)
+                            .zIndex(750)
+
+                        if let callout = floorCallout {
+                            HStack(spacing: 10 * unit) {
+                                Image(systemName: floorCalloutBoss ? "flame.fill" : "sparkles")
+                                    .font(.system(size: 24 * unit, weight: .black))
+                                    .foregroundStyle(MiniGamePalette.goldBright)
+                                Text(callout)
+                                    .font(.system(size: 32 * unit, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                                if floorCalloutBoss {
+                                    Text("BOSS")
+                                        .font(.system(size: 16 * unit, weight: .black, design: .rounded))
+                                        .foregroundStyle(MiniGamePalette.battlePlate)
+                                        .padding(.horizontal, 9 * unit).padding(.vertical, 3 * unit)
+                                        .background(Capsule().fill(MiniGamePalette.goldBright))
+                                }
+                            }
+                            .padding(.horizontal, 30 * unit).padding(.vertical, 12 * unit)
+                            .background(
+                                Capsule().fill(
+                                    floorCalloutBoss
+                                        ? LinearGradient(colors: [Color(red: 0.62, green: 0.12, blue: 0.14).opacity(0.94), Color(red: 0.34, green: 0.06, blue: 0.12).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
+                                        : LinearGradient(colors: [MiniGamePalette.battlePlate.opacity(0.94), Color(red: 0.14, green: 0.24, blue: 0.30).opacity(0.94)], startPoint: .leading, endPoint: .trailing)
+                                )
+                            )
+                            .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.9), lineWidth: 2.2 * unit))
+                            .shadow(color: MiniGamePalette.gold.opacity(0.45), radius: 14 * unit)
+                            .shadow(color: .black.opacity(0.42), radius: 12 * unit, y: 4 * unit)
+                            .position(x: 640 * unit, y: 246 * unit)
+                            .zIndex(770)
+                        }
+
+                        if let floatAt {
+                            let age = now.timeIntervalSince(floatAt)
                             if age >= 0 && age < MeadowBattleNumber.life + 0.6 {
                                 ZStack {
                                     ForEach(floatingCues) { cue in
@@ -471,14 +391,15 @@ struct TrialTowerStage: View {
                                         }
                                     }
                                 }
+                                .zIndex(780)
                             }
                         }
-                        .zIndex(780)
-                    }
 
-                    if counterFlash {
-                        RadialGradient(colors: [.clear, Color.red.opacity(0.32)], center: .center, startRadius: 210 * unit, endRadius: 720 * unit)
-                            .zIndex(800)
+                        if counterFlash {
+                            RadialGradient(colors: [.clear, Color.red.opacity(0.32)], center: .center, startRadius: 210 * unit, endRadius: 720 * unit)
+                                .allowsHitTesting(false)
+                                .zIndex(800)
+                        }
                     }
                 }
                 .frame(width: 1280 * unit, height: 720 * unit)
@@ -908,17 +829,102 @@ struct TrialTowerStage: View {
         }
     }
 
-    private func brazierWithGlow(x: CGFloat, y: CGFloat, height: CGFloat, biome: TrialTowerBiome) -> some View {
-        let flame = biome.brazierFlameColors
-        return ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [flame.halo.opacity(0.45), flame.mid.opacity(0.14), .clear], center: .center, startRadius: 6 * unit, endRadius: 90 * unit))
-                .frame(width: 180 * unit, height: 180 * unit)
-                .offset(y: -34 * unit)
-            HD2DProp(name: "MiniGameBrazier", height: height, depthBlur: 0, shadow: true)
+    private func buildTowerSnapshot(
+        participants: [MiniGameModel.Student], t: TrialTower, activeMonsters: [TrialTowerMonster],
+        spots: [CGPoint], monsterSpots: [CGPoint], biome: TrialTowerBiome, now: Date
+    ) -> MiniGameVoxelSnapshot {
+        let invU = 1.0 / max(0.01, unit)
+        let atkAge = heroAttackAt.map { now.timeIntervalSince($0) }
+        let hurtAge = heroHurtAt.map { now.timeIntervalSince($0) }
+        let vicAge = heroVictoryAt.map { now.timeIntervalSince($0) }
+        let mHurtAge = monsterHurtAt.map { now.timeIntervalSince($0) }
+        let mAtkAge = monsterAttackAt.map { now.timeIntervalSince($0) }
+        let fxAge = fxAt.map { now.timeIntervalSince($0) }
+        let cFxAge = counterFXAt.map { now.timeIntervalSince($0) }
+
+        var heroes: [MiniGameVoxelHero] = []
+        var projectiles: [VoxelCombatProjectileActor] = []
+        for (idx, stu) in participants.enumerated() where idx < spots.count {
+            let p = CGPoint(x: spots[idx].x * invU, y: spots[idx].y * invU)
+            let hero = t.heroes.first(where: { $0.id == stu.id })
+            let downed = hero?.isAlive == false
+            let isAtk = attackingIDs.contains(stu.id) && !downed
+            let dashX: CGFloat = isAtk ? (stu.style == .melee ? 66 : 22) : 0
+            let act: Float = {
+                if downed { return 2.0 }
+                if isAtk, let a = atkAge, a >= 0 && a < 0.72 { return Float(a / 0.72) }
+                if let va = vicAge, va >= 0 && va < 1.2 { return 1.35 }
+                if let ha = hurtAge, ha >= 0 && ha < 0.42 { return -Float(1 - ha / 0.42) * 0.78 }
+                return 0
+            }()
+            var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+            UIColor(model.studentTint(stu.id)).getRed(&r, green: &g, blue: &b, alpha: &a)
+            heroes.append(MiniGameVoxelHero(
+                id: stu.id, style: stu.voxelHeroStyle,
+                screenPos: CGPoint(x: p.x + dashX, y: p.y), facing: 1,
+                scale: participants.count > 4 ? 0.22 : 0.25,
+                alive: !downed, moveIntensity: isAtk && stu.style == .melee ? 1.0 : 0.0,
+                actionProgress: act, animPhase: Float(idx) * 0.9,
+                ringColor: SIMD4(Float(r), Float(g), Float(b), 0.76)
+            ))
+            if isAtk, let a = atkAge, a >= 0.05 && a < 0.38, let mp = monsterSpots.first {
+                let col: SIMD3<Float> = stu.style == .bow ? SIMD3(1, 0.88, 0.36) : (stu.style == .magic ? SIMD3(0.50, 0.90, 1.0) : SIMD3(1, 0.72, 0.28))
+                projectiles.append(VoxelCombatProjectileActor(
+                    id: "tp-\(stu.id)",
+                    from: CGPoint(x: p.x + dashX + 26, y: p.y - 24),
+                    to: CGPoint(x: mp.x * invU - 24, y: mp.y * invU - 72),
+                    progress: Float((a - 0.05) / 0.33), arcWorldZ: 2.6, tint: col, isOrb: stu.style != .bow, scale: 0.44
+                ))
+            }
         }
-        .position(x: x, y: y)
-        .zIndex(Double(y))
+
+        var monsters: [MiniGameVoxelMonster] = []
+        var effects: [MiniGameVoxelFX] = []
+        for (idx, m) in activeMonsters.enumerated() where idx < monsterSpots.count {
+            let mp = CGPoint(x: monsterSpots[idx].x * invU, y: monsterSpots[idx].y * invU)
+            let dAge = monsterDeadAt[m.id].map { now.timeIntervalSince($0) }
+            let eAge = monsterEnteredAt[m.id].map { now.timeIntervalSince($0) }
+            let hop: Float = (eAge.map { $0 >= 0 && $0 < 0.48 ? Float(sin($0 / 0.48 * .pi)) * 4.2 : 0 }) ?? 0
+            let act: Float = {
+                if let da = dAge, da >= 0 { return 1.5 + Float(min(1.0, da / 0.8)) * 0.5 }
+                if let ha = mHurtAge, ha >= 0 && ha < 0.35 { return -Float(1 - ha / 0.35) * 0.78 }
+                if let ma = mAtkAge, ma >= 0 && ma < 0.65 { return Float(ma / 0.65) }
+                return 0
+            }()
+            let mScale: Float = (activeMonsters.count == 1 && m.boss) ? 0.52 : (m.boss ? 0.42 : 0.34)
+            monsters.append(MiniGameVoxelMonster(
+                id: m.id, species: m.templateID, screenPos: mp, facing: -1,
+                hopOffset: hop, scale: mScale,
+                flashWhite: (mHurtAge.map { $0 >= 0 && $0 < 0.16 && dAge == nil ? Float(1 - $0 / 0.16) * 0.7 : 0 }) ?? 0,
+                dead: (dAge ?? -1) >= 1.0, isBoss: m.boss,
+                shieldActive: m.shield > 0 && dAge == nil,
+                shieldTint: biome == .astralSanctum ? SIMD4(0.76, 0.42, 1.0, 0.85) : SIMD4(0.40, 0.90, 1.0, 0.85),
+                shieldScale: mScale * 0.96, actionProgress: act, animPhase: Float(idx) * 1.1
+            ))
+            if let fa = fxAge, fa >= 0 && fa < 0.58 && dAge == nil {
+                let k = Float(fa / 0.58)
+                effects.append(MiniGameVoxelFX(id: "tfx-\(m.id)", style: .slashArc(dir: 1), screenPos: CGPoint(x: mp.x - 36, y: mp.y - 68), worldZ: 2.6, progress: k, tint: SIMD3(1, 0.88, 0.38), scale: m.boss ? 1.45 : 1.1))
+                effects.append(MiniGameVoxelFX(id: "tsp-\(m.id)", style: .burstSparks, screenPos: CGPoint(x: mp.x - 20, y: mp.y - 64), worldZ: 2.6, progress: k, tint: SIMD3(1, 0.84, 0.36), scale: 1.15))
+            }
+            if let ea = eAge, ea >= 0 && ea < 0.52 {
+                effects.append(MiniGameVoxelFX(id: "tent-\(m.id)", style: .shockRing, screenPos: mp, worldZ: 0.2, progress: Float(ea / 0.52), tint: SIMD3(0.88, 0.80, 0.55), scale: m.boss ? 1.5 : 1.0))
+            }
+        }
+
+        if let cfa = cFxAge, cfa >= 0 && cfa < 0.68 {
+            let pCenter = CGPoint(x: 340, y: 492)
+            effects.append(MiniGameVoxelFX(id: "tctr", style: .shockRing, screenPos: pCenter, worldZ: 0.2, progress: Float(cfa / 0.68), tint: SIMD3(1, 0.38, 0.18), scale: 1.55))
+        }
+
+        return MiniGameVoxelSnapshot(
+            preset: .trialTower(biome), heroes: heroes, monsters: monsters,
+            projectiles: projectiles, effects: effects,
+            cameraShake: shake ? CGPoint(x: CGFloat(sin(now.timeIntervalSinceReferenceDate * 62)) * 10, y: 0) : .zero
+        )
+    }
+
+    private func brazierWithGlow(x: CGFloat, y: CGFloat, height: CGFloat, biome: TrialTowerBiome) -> some View {
+        EmptyView()
     }
 
     private func partyFormation(count: Int) -> [CGPoint] {

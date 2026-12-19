@@ -199,42 +199,54 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
         }
     } else if (mode > 2.5 && mode < 3.5) {
         // Mode 3: Sculpted Biped Boss (22x18x24, origin (-11,-9,0), front -Y)
-        float cyc = t * (speed > 0.01 ? speed : 2.3) + phase;
-        float breathe = sin(cyc) * 0.42;
-        float slam = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
-        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-        if (abs(p.x) > 5.8 && p.z > 3.5 && p.z < 18.5) {
-            float sx = p.x >= 0.0 ? 1.0 : -1.0;
-            float idleSw = sin(cyc + sx * 0.8) * 0.14;
-            float raise = slam * (act < 0.45 ? 1.15 : -0.85);
-            p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw - raise);
-        }
-        if (p.z > 4.5) {
-            float u = clamp((p.z - 4.5) / 10.0, 0.0, 1.0);
-            p.z += breathe * u;
-            p = voxelRotX(p, float3(0.0, 0.0, 5.5), -slam * 0.26 + hurt * 0.34);
-            p.x *= (1.0 + sin(cyc) * 0.025 * u);
+        if (act > 1.5) {
+            float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
+            p = voxelRotX(p, float3(0.0, 0.0, 1.8), 1.38 * drop);
+            p.z = max(-0.4, p.z - 0.8 * drop);
+        } else {
+            float cyc = t * (speed > 0.01 ? speed : 2.3) + phase;
+            float breathe = sin(cyc) * 0.42;
+            float slam = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+            if (abs(p.x) > 5.8 && p.z > 3.5 && p.z < 18.5) {
+                float sx = p.x >= 0.0 ? 1.0 : -1.0;
+                float idleSw = sin(cyc + sx * 0.8) * 0.14;
+                float raise = slam * (act < 0.45 ? 1.15 : -0.85);
+                p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw - raise);
+            }
+            if (p.z > 4.5) {
+                float u = clamp((p.z - 4.5) / 10.0, 0.0, 1.0);
+                p.z += breathe * u;
+                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -slam * 0.26 + hurt * 0.34);
+                p.x *= (1.0 + sin(cyc) * 0.025 * u);
+            }
         }
     } else if (mode > 3.5 && mode < 4.5) {
         // Mode 4: Quadruped Beast (Wolf/Boar 12x14x11, origin (-6,-7,0), front +Y)
-        float gallopSpd = speed > 0.01 ? speed : 10.0;
-        float move = max(0.35, clamp(moveW, 0.0, 1.0));
-        float cyc = t * gallopSpd + phase;
-        float sC = sin(cyc);
-        float bite = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
-        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-        if (p.z < 3.6) {
-            float fb = p.y >= 0.0 ? 1.0 : -1.0;
-            p = voxelRotX(p, float3(0.0, fb * 3.2, 3.6), sC * fb * 0.56 * move);
+        if (act > 1.5) {
+            float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
+            p = voxelRotY(p, float3(0.0, 0.0, 2.0), 1.42 * drop);
+            p.z = max(-0.2, p.z - 0.5 * drop);
+        } else {
+            float gallopSpd = speed > 0.01 ? speed : 10.0;
+            float move = max(0.35, clamp(moveW, 0.0, 1.0));
+            float cyc = t * gallopSpd + phase;
+            float sC = sin(cyc);
+            float bite = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+            if (p.z < 3.6) {
+                float fb = p.y >= 0.0 ? 1.0 : -1.0;
+                p = voxelRotX(p, float3(0.0, fb * 3.2, 3.6), sC * fb * 0.56 * move);
+            }
+            if (p.y < -4.2 && p.z > 3.8) {
+                p.x += sin(t * 11.5 + phase) * 0.85 * clamp((-4.2 - p.y) / 2.2, 0.0, 1.0);
+            }
+            if (p.y > 1.8 && p.z > 4.2) {
+                p = voxelRotX(p, float3(0.0, 2.2, 6.2), bite * 0.42 - hurt * 0.28 + sin(cyc * 0.5) * 0.06);
+            }
+            p.z += abs(sC) * 0.45 * move + bite * 0.55;
+            p.y += bite * 1.15 - hurt * 0.55;
         }
-        if (p.y < -4.2 && p.z > 3.8) {
-            p.x += sin(t * 11.5 + phase) * 0.85 * clamp((-4.2 - p.y) / 2.2, 0.0, 1.0);
-        }
-        if (p.y > 1.8 && p.z > 4.2) {
-            p = voxelRotX(p, float3(0.0, 2.2, 6.2), bite * 0.42 - hurt * 0.28 + sin(cyc * 0.5) * 0.06);
-        }
-        p.z += abs(sC) * 0.45 * move + bite * 0.55;
-        p.y += bite * 1.15 - hurt * 0.55;
     } else if (mode > 4.5 && mode < 5.5) {
         // Mode 5: Bunny Hop + Ear Twitch (7x9x9, origin (-3.5,-4.5,0), front +Y)
         float cyc = t * (speed > 0.01 ? speed : 5.2) + phase;
@@ -266,17 +278,24 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
         }
     } else if (mode > 6.5 && mode < 7.5) {
         // Mode 7: Squash & Stretch Bounce (Slime / Hop Shroom)
-        float cyc = t * (speed > 0.01 ? speed : 4.8) + phase;
-        float s = sin(cyc);
-        float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
-        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-        float sz = clamp(1.0 + s * 0.20 + atk * 0.24 - hurt * 0.26, 0.72, 1.34);
-        float sxy = rsqrt(sz);
-        p.x *= sxy;
-        p.y *= sxy;
-        p.z *= sz;
-        p.z += max(0.0, s) * 0.95 + atk * 0.85;
-        p = voxelRotX(p, float3(0.0, 0.0, 2.0), -atk * 0.35 + hurt * 0.35);
+        if (act > 1.5) {
+            float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
+            float sz = mix(1.0, 0.24, drop);
+            float sxy = mix(1.0, 1.55, drop);
+            p.x *= sxy; p.y *= sxy; p.z *= sz;
+        } else {
+            float cyc = t * (speed > 0.01 ? speed : 4.8) + phase;
+            float s = sin(cyc);
+            float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+            float sz = clamp(1.0 + s * 0.20 + atk * 0.24 - hurt * 0.26, 0.72, 1.34);
+            float sxy = rsqrt(sz);
+            p.x *= sxy;
+            p.y *= sxy;
+            p.z *= sz;
+            p.z += max(0.0, s) * 0.95 + atk * 0.85;
+            p = voxelRotX(p, float3(0.0, 0.0, 2.0), -atk * 0.35 + hurt * 0.35);
+        }
     } else if (mode > 7.5 && mode < 8.5) {
         // Mode 8: Duck Swim Bob + Tail Wag + Head Dip (7x10x8, origin (-3.5,-4.5,0), front +Y)
         float rock = sin(t * 2.8 + phase) * 0.09;
@@ -299,40 +318,52 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
         }
     } else if (mode > 9.5 && mode < 10.5) {
         // Mode 10: Flame Drake / Dragon Boss (22x18x24, front -Y, swept wings abs(x)>5.2, y>1.0, z>8.5)
-        float cyc = t * (speed > 0.01 ? speed : 3.2) + phase;
-        float breathe = sin(cyc * 0.85) * 0.48;
-        float roar = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
-        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-        if (abs(p.x) > 5.0 && p.y > 0.8 && p.z > 8.0) {
-            float sx = p.x >= 0.0 ? 1.0 : -1.0;
-            float wingAng = sin(cyc * 1.65) * 0.46 + roar * 0.42;
-            p = voxelRotY(p, float3(sx * 5.2, 2.5, 13.5), -sx * wingAng);
-        }
-        if (p.z > 4.0) {
-            float u = clamp((p.z - 4.0) / 10.0, 0.0, 1.0);
-            p.z += breathe * u + roar * 0.55 * u;
-            p = voxelRotX(p, float3(0.0, 0.0, 5.5), -roar * 0.28 + hurt * 0.30);
+        if (act > 1.5) {
+            float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
+            p = voxelRotX(p, float3(0.0, 0.0, 2.2), 1.35 * drop);
+            p.z = max(-0.4, p.z - 0.9 * drop);
+        } else {
+            float cyc = t * (speed > 0.01 ? speed : 3.2) + phase;
+            float breathe = sin(cyc * 0.85) * 0.48;
+            float roar = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+            if (abs(p.x) > 5.0 && p.y > 0.8 && p.z > 8.0) {
+                float sx = p.x >= 0.0 ? 1.0 : -1.0;
+                float wingAng = sin(cyc * 1.65) * 0.46 + roar * 0.42;
+                p = voxelRotY(p, float3(sx * 5.2, 2.5, 13.5), -sx * wingAng);
+            }
+            if (p.z > 4.0) {
+                float u = clamp((p.z - 4.0) / 10.0, 0.0, 1.0);
+                p.z += breathe * u + roar * 0.55 * u;
+                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -roar * 0.28 + hurt * 0.30);
+            }
         }
     } else if (mode > 10.5 && mode < 11.5) {
         // Mode 11: Small Biped Mob (Goblin / Stone Guardian, front -Y)
-        float move = clamp(moveW, 0.0, 1.0);
-        float walkSpd = speed > 0.01 ? speed : 9.2;
-        float cyc = t * walkSpd + phase;
-        float sC = sin(cyc);
-        float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
-        float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-        if (p.z < 3.6) {
-            float legSide = p.x >= 0.0 ? 1.0 : -1.0;
-            p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.52 * move);
-        }
-        if (abs(p.x) > 3.2 && p.z > 3.2 && p.z < 11.5) {
-            float sx = p.x >= 0.0 ? 1.0 : -1.0;
-            float swing = -sC * sx * 0.42 * move - (sx > 0.0 ? atk * 1.15 : atk * 0.45);
-            p = voxelRotX(p, float3(sx * 3.5, 0.0, 8.8), swing);
-        }
-        if (p.z >= 3.6) {
-            p.z += sin(t * 3.1 + phase) * 0.20 + abs(sC) * 0.28 * move;
-            p = voxelRotX(p, float3(0.0, 0.0, 3.6), -atk * 0.28 + hurt * 0.36);
+        if (act > 1.5) {
+            float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
+            p = voxelRotX(p, float3(0.0, 0.0, 1.2), 1.40 * drop);
+            p.z = max(-0.2, p.z - 0.4 * drop);
+        } else {
+            float move = clamp(moveW, 0.0, 1.0);
+            float walkSpd = speed > 0.01 ? speed : 9.2;
+            float cyc = t * walkSpd + phase;
+            float sC = sin(cyc);
+            float atk = (act > 0.01 && act <= 1.2) ? sin(clamp(act, 0.0, 1.0) * 3.14159265) : 0.0;
+            float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
+            if (p.z < 3.6) {
+                float legSide = p.x >= 0.0 ? 1.0 : -1.0;
+                p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.52 * move);
+            }
+            if (abs(p.x) > 3.2 && p.z > 3.2 && p.z < 11.5) {
+                float sx = p.x >= 0.0 ? 1.0 : -1.0;
+                float swing = -sC * sx * 0.42 * move - (sx > 0.0 ? atk * 1.15 : atk * 0.45);
+                p = voxelRotX(p, float3(sx * 3.5, 0.0, 8.8), swing);
+            }
+            if (p.z >= 3.6) {
+                p.z += sin(t * 3.1 + phase) * 0.20 + abs(sC) * 0.28 * move;
+                p = voxelRotX(p, float3(0.0, 0.0, 3.6), -atk * 0.28 + hurt * 0.36);
+            }
         }
     }
 
@@ -423,6 +454,59 @@ static float voxelShadowVisibility(
     return v * (1.0 / 16.0);
 }
 
+static void voxelLightingMood(
+    float moodCode,
+    float isTerrain,
+    thread float3 &sunCol,
+    thread float3 &ambLow,
+    thread float3 &ambHigh,
+    thread float3 &shadowTint
+) {
+    if (moodCode < 1.5) {
+        // Default bright sunlit daylight (identical to Auto-Chess World Map & Combat Stage!)
+        sunCol = float3(1.12, 1.02, 0.84);
+        ambLow = isTerrain > 0.5 ? float3(0.34, 0.39, 0.46) : float3(0.24, 0.29, 0.36);
+        ambHigh = isTerrain > 0.5 ? float3(0.44, 0.49, 0.53) : float3(0.45, 0.50, 0.54);
+        shadowTint = isTerrain > 0.5 ? float3(0.69, 0.79, 0.94) : float3(0.72, 0.81, 0.95);
+    } else if (moodCode < 2.5) {
+        // 2.0 Twilight / Moonlit Sanctum (Boss Raid, Tower Floor 6)
+        sunCol = float3(0.86, 0.90, 1.15);
+        ambLow = float3(0.16, 0.19, 0.30);
+        ambHigh = float3(0.34, 0.40, 0.56);
+        shadowTint = float3(0.60, 0.68, 0.92);
+    } else if (moodCode < 3.5) {
+        // 3.0 Volcanic Ember Sanctum & Brawl Chasm (Tower Floor 8, Brawl)
+        sunCol = float3(1.18, 0.84, 0.58);
+        ambLow = float3(0.36, 0.16, 0.12);
+        ambHigh = float3(0.42, 0.30, 0.28);
+        shadowTint = float3(0.76, 0.52, 0.46);
+    } else if (moodCode < 4.5) {
+        // 4.0 Glacial Frost Sanctum (Tower Floor 9)
+        sunCol = float3(0.98, 1.06, 1.16);
+        ambLow = float3(0.28, 0.40, 0.52);
+        ambHigh = float3(0.56, 0.68, 0.80);
+        shadowTint = float3(0.66, 0.80, 0.98);
+    } else if (moodCode < 5.5) {
+        // 5.0 Golden Dusk / Sunset Arena (Tower Floor 5)
+        sunCol = float3(1.24, 0.86, 0.52);
+        ambLow = float3(0.28, 0.22, 0.28);
+        ambHigh = float3(0.54, 0.44, 0.40);
+        shadowTint = float3(0.74, 0.60, 0.72);
+    } else if (moodCode < 6.5) {
+        // 6.0 Cosmic Astral Sanctum (Tower Floor 10)
+        sunCol = float3(1.02, 0.90, 1.18);
+        ambLow = float3(0.22, 0.15, 0.36);
+        ambHigh = float3(0.42, 0.34, 0.60);
+        shadowTint = float3(0.64, 0.54, 0.88);
+    } else {
+        // 7.0 Mystic Emerald Twilight Woods / Abyss (Tower Floor 3, Floor 7)
+        sunCol = float3(0.88, 1.04, 0.92);
+        ambLow = float3(0.14, 0.26, 0.24);
+        ambHigh = float3(0.34, 0.48, 0.44);
+        shadowTint = float3(0.56, 0.78, 0.72);
+    }
+}
+
 fragment float4 voxelMainFragment(
     VoxelRaster in [[stage_in]],
     constant VoxelFrameUniforms &frame [[buffer(1)]],
@@ -474,9 +558,11 @@ fragment float4 voxelMainFragment(
     // Subtle directional face separation gives voxel geometry instant architectural readability
     float faceLift = n.z > 0.5 ? 1.03 : (n.z < -0.5 ? 0.58 : (n.x > 0.5 ? 0.90 : (n.x < -0.5 ? 0.74 : (n.y < -0.5 ? 0.94 : 0.72))));
 
-    // Hemisphere ambient: warm sky zenith vs soft cool-teal shadow bounce
+    // Hemisphere ambient & directional lighting mood driven by frame.skyHorizon.w (1.0 = classic daylight)
     float hemiT = n.z * 0.5 + 0.5;
-    float3 ambient = mix(float3(0.24, 0.29, 0.36), float3(0.45, 0.50, 0.54), hemiT);
+    float3 sunColor, ambLow, ambHigh, shadowTint;
+    voxelLightingMood(frame.skyHorizon.w, 0.0, sunColor, ambLow, ambHigh, shadowTint);
+    float3 ambient = mix(ambLow, ambHigh, hemiT);
 
     // Foliage soft subsurface scattering glow when sunlit
     float sss = 0.0;
@@ -484,9 +570,6 @@ fragment float4 voxelMainFragment(
         float backSun = pow(clamp(dot(-viewDir, sunDir), 0.0, 1.0), 2.5);
         sss = (0.12 + 0.18 * backSun) * visibility;
     }
-
-    float3 sunColor = float3(1.12, 1.02, 0.84);
-    float3 shadowTint = float3(0.72, 0.81, 0.95);
 
     float directTerm = ndl * visibility;
     float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(visibility * 0.5 + 0.5, 0.0, 1.0))
@@ -844,13 +927,18 @@ fragment float4 voxelTerrainFragment(
         col = mix(col, rockCol, cliffMask);
     }
 
+    // Optional arena biome ground tint (tu.bossPoints[1] = rgb tint + w blend; zero in Auto-Chess)
+    if (tu.biomeParams.w > 0.5 && tu.bossPoints[1].w > 0.05) {
+        col = mix(col, tu.bossPoints[1].rgb, clamp(tu.bossPoints[1].w, 0.0, 0.85));
+    }
+
     // Receive real 2048×2048 9-tap Gaussian PCF shadows from all 3D trees, buildings, mountains, cliffs & heroes!
     float vis = voxelShadowVisibility(in.worldPos, geomN, frame, shadowMap);
     float3 sunDir = normalize(frame.sunDirTime.xyz);
     float ndl = max(dot(surfNormal, sunDir), 0.0);
-    float3 ambient = mix(float3(0.34, 0.39, 0.46), float3(0.44, 0.49, 0.53), clamp(geomN.z * 0.5 + 0.5, 0.0, 1.0));
-    float3 sunCol = float3(1.12, 1.02, 0.84);
-    float3 shadowTint = float3(0.69, 0.79, 0.94);
+    float3 sunCol, ambLow, ambHigh, shadowTint;
+    voxelLightingMood(frame.skyHorizon.w, 1.0, sunCol, ambLow, ambHigh, shadowTint);
+    float3 ambient = mix(ambLow, ambHigh, clamp(geomN.z * 0.5 + 0.5, 0.0, 1.0));
     float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(vis * 0.55 + 0.45, 0.0, 1.0))
                     + sunCol * (ndl * vis * 0.64);
     col *= lightSum;

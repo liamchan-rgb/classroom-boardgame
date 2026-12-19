@@ -94,7 +94,7 @@ struct ClassroomTVOverlays:View {
         GeometryReader{g in
             let unit=g.size.height/720
             ZStack(alignment:.top){
-                if showMiniGame,let mini=game.miniGame {MiniGameStage(model:mini).frame(width:g.size.width,height:g.size.height)}
+                if showMiniGame,let mini=game.miniGame {MiniGameStage(model:mini, isMirror: teacherPreview && game.externalConnected).frame(width:g.size.width,height:g.size.height)}
                 if overlays.scoreboard {
                     let boardState = game.autoChess.active ? game.autoChess.makeMiniGameBridgeState() : game.campaign?.engine.state
                     Group{

@@ -694,33 +694,20 @@ private struct AutoChessStageObservedCanvas: View {
 
     @ViewBuilder
     private func stageBackdropLayers(theme: MeadowMapTheme, stage: Int, kind: AutoChessBattleKind, teamCount: Int) -> some View {
-        if kind == .teamShowdown && teamCount >= 3 {
-            backdropAsset("MiniGameSceneBrawl")
-        } else if kind == .teamShowdown && theme == .meadow {
-            backdropAsset("MiniGameSceneArena")
-        } else if theme == .skyIsland {
-            ZStack {
-                backdropAsset("SkyBattleStageWide")
-                stageGradeTint(stage: stage, kind: kind)
-            }
-            .frame(width: 1280, height: 720)
-            .clipped()
+        let env: VoxelCombatEnvironment = {
+            if kind == .finalBoss { return theme == .skyIsland ? .skyBastionSanctum : .meadowObsidianSanctum }
+            if theme == .skyIsland { return teamCount >= 3 ? .skyBastionSanctum : .skyCelestialDais }
+            if kind == .teamShowdown && teamCount >= 3 { return .meadowHighlandTower }
+            return .meadowRiverside
+        }()
+        if let voxel = VoxelSpriteBaker.shared.backdropImage(environment: env, stage: stage) {
+            Image(uiImage: voxel)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 1280, height: 720)
+                .clipped()
         } else {
-            // Exact MeadowPartyStageView 4-layer order: FarForest -> Ground -> Midground (CleanForeground at zIndex 820)
-            ZStack {
-                if let far = MeadowBattlePlateProcessor.image(named: "MeadowCampWideFarForest", role: .farForest) {
-                    Image(uiImage: far).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
-                }
-                if let ground = MeadowBattlePlateProcessor.image(named: "MeadowCampWideGround", role: .ground) {
-                    Image(uiImage: ground).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
-                }
-                if let mid = MeadowBattlePlateProcessor.image(named: "MeadowCampWideMidground", role: .midground) {
-                    Image(uiImage: mid).resizable().scaledToFill().frame(width: 1280, height: 720).clipped()
-                }
-                stageGradeTint(stage: stage, kind: kind)
-            }
-            .frame(width: 1280, height: 720)
-            .clipped()
+            Color(red: 0.12, green: 0.18, blue: 0.14)
         }
     }
 
@@ -1062,19 +1049,19 @@ private struct AutoChessStageObservedCanvas: View {
                     .fill(Color.black.opacity(0.30))
                     .frame(width: farPillarH * 0.95, height: farPillarH * 0.28)
                     .position(x: farX, y: yFar + 2)
-                if let pImg = UIImage(named: pillarAsset) {
+                if let pImg = VoxelSpriteBaker.shared.worldAssetImage(named: pillarAsset) {
                     Image(uiImage: pImg)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(.high)
                         .scaledToFit()
                         .frame(height: farPillarH)
                         .opacity(0.92)
                         .position(x: farX, y: yFar - farPillarH * 0.38)
                 }
-                if let aImg = UIImage(named: accentAsset) {
+                if let aImg = VoxelSpriteBaker.shared.worldAssetImage(named: accentAsset) {
                     Image(uiImage: aImg)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(.high)
                         .scaledToFit()
                         .frame(height: farAccentH)
                         .position(x: farX, y: yFar - farAccentH * 0.14)
@@ -1085,19 +1072,19 @@ private struct AutoChessStageObservedCanvas: View {
                     .fill(Color.black.opacity(0.42))
                     .frame(width: nearPillarH * 0.92, height: nearPillarH * 0.28)
                     .position(x: nearX, y: 586)
-                if let pImg = UIImage(named: pillarAsset) {
+                if let pImg = VoxelSpriteBaker.shared.worldAssetImage(named: pillarAsset) {
                     Image(uiImage: pImg)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(.high)
                         .scaledToFit()
                         .frame(height: nearPillarH)
                         .shadow(color: .black.opacity(0.42), radius: 5, y: 3)
                         .position(x: nearX, y: 584 - nearPillarH * 0.42)
                 }
-                if let aImg = UIImage(named: accentAsset) {
+                if let aImg = VoxelSpriteBaker.shared.worldAssetImage(named: accentAsset) {
                     Image(uiImage: aImg)
                         .resizable()
-                        .interpolation(.none)
+                        .interpolation(.high)
                         .scaledToFit()
                         .frame(height: nearAccentH)
                         .position(x: nearX, y: 580 - nearAccentH * 0.22)
@@ -1972,56 +1959,6 @@ private struct AutoChessStageObservedCanvas: View {
 }
 
 // MARK: - Real 3D Perspective Boss Pixel Shield Renderer (`back` + `front`)
-
-struct AutoChessBossShield3DView: View {
-    enum Layer { case back, front }
-
-    let clipID: String
-    let phase: AutoChessShieldVisualPhase
-    let anchor: CGPoint
-    let pixelScale: CGFloat
-    let layer: Layer
-
-    var body: some View {
-        if let clip = MeadowPixelFX.clips[clipID] {
-            let all = MeadowPixelFX.images(clip)
-            if !all.isEmpty {
-                let w = CGFloat(clip.w) * pixelScale
-                let h = CGFloat(clip.h) * pixelScale
-                let ox = anchor.x - CGFloat(clip.ox) * pixelScale
-                let oy = anchor.y - CGFloat(clip.oy) * pixelScale
-                let startedAt: Date = {
-                    switch phase {
-                    case .forming(let d), .idle(let d), .hit(let d), .breaking(let d): return d
-                    case .none: return Date()
-                    }
-                }()
-                let loops: Bool = {
-                    if case .idle = phase { return true }
-                    return false
-                }()
-                let fps: Double = 18
-
-                TimelineView(.animation(minimumInterval: 1.0 / 24)) { ctx in
-                    let age = max(0, ctx.date.timeIntervalSince(startedAt))
-                    let rawF = Int(age * fps)
-                    let f = loops ? (rawF % max(1, clip.n)) : min(clip.n - 1, rawF)
-                    let visible = loops || rawF < clip.n
-                    let idx = layer == .back ? f : ((clip.back ? clip.n : 0) + f)
-
-                    if visible && idx < all.count {
-                        Image(uiImage: UIImage(cgImage: all[idx]))
-                            .resizable()
-                            .interpolation(.none)
-                            .frame(width: w, height: h)
-                            .position(x: ox + w / 2, y: oy + h / 2)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
-        }
-    }
-}
 
 // MARK: - Ground 4-Second Prep Waterfall Show (Zero Black Modal Boxes)
 

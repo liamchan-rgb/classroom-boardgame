@@ -48,7 +48,7 @@ struct PublicSurface:View {
         }.background(.black)
         // Mini-game sits underneath modal mirrors (prize wheel / shop / inventory) so spinning the wheel from Race or
         // Arena is visible on the external TV instead of being covered by the mini-game backdrop.
-        .overlay{if let mini=game.miniGame {MiniGameStage(model:mini).allowsHitTesting(false)}}
+        .overlay{if let mini=game.miniGame {MiniGameStage(model:mini, isMirror: teacherPreview && game.externalConnected).allowsHitTesting(false)}}
         .overlay{
             if game.autoChess.active && game.miniGame != nil {
                 AutoChessMiniGameLinkRibbon(autoChess:game.autoChess)
