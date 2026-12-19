@@ -134,6 +134,90 @@ struct TeacherBookGrantBar:View {
                 #endif
             // Drag the icon onto a player's card in the preview to give that player the amount in the box.
             if isAC {
+                // Inline 1-tap Team & Student selection chips (no modal popup needed in class; synced with 3D map clicks!)
+                if let eng = game.autoChess.engine {
+                    let isTeam = eng.state.config.mode.isTeamMode
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            let allIDs = Set(players.map(\.id))
+                            let allOn = !allIDs.isEmpty && draft.recipients == allIDs
+                            Button {
+                                prepare()
+                                game.grantRecipientsCustomized = true
+                                draft.recipients = allOn ? [] : allIDs
+                                game.autoChess.selectedMapHeroID = nil
+                                game.autoChess.selectedMapTeamIndex = nil
+                            } label: {
+                                Text("全")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 7).frame(height: 28)
+                                    .background(allOn ? GameTheme.primary : Color.white.opacity(0.65), in: Capsule())
+                                    .foregroundStyle(allOn ? .white : GameTheme.ink)
+                            }.buttonStyle(.plain)
+
+                            if isTeam {
+                                ForEach(eng.activeTeamIndices, id: \.self) { tIdx in
+                                    let tMembers = Set(eng.state.heroes.filter { $0.teamIndex == tIdx }.map(\.id))
+                                    let tOn = !tMembers.isEmpty && tMembers.isSubset(of: draft.recipients)
+                                    let tColor = AutoChessTeamTheme.color(for: tIdx)
+                                    Button {
+                                        prepare()
+                                        game.grantRecipientsCustomized = true
+                                        if tOn { draft.recipients.subtract(tMembers) }
+                                        else { draft.recipients.formUnion(tMembers) }
+                                        game.autoChess.selectedMapTeamIndex = tIdx
+                                        game.autoChess.selectedMapHeroID = nil
+                                    } label: {
+                                        Text(AutoChessTeamTheme.name(for: tIdx))
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 7).frame(height: 28)
+                                            .background(tOn ? tColor : tColor.opacity(0.18), in: Capsule())
+                                            .overlay(Capsule().stroke(tColor.opacity(0.75), lineWidth: 1))
+                                            .foregroundStyle(tOn ? .white : tColor)
+                                    }.buttonStyle(.plain)
+                                }
+                            }
+
+                            ForEach(players.sorted { game.seatNumber($0.id) < game.seatNumber($1.id) }, id: \.id) { u in
+                                let on = draft.recipients.contains(u.id)
+                                let hero = eng.state.heroes.first { $0.id == u.id }
+                                let tColor = (isTeam && hero != nil) ? AutoChessTeamTheme.color(for: hero!.teamIndex) : GameTheme.primary
+                                Button {
+                                    prepare()
+                                    game.grantRecipientsCustomized = true
+                                    if on { draft.recipients.remove(u.id) } else { draft.recipients.insert(u.id) }
+                                    game.autoChess.selectedMapHeroID = u.id
+                                    if let hero {
+                                        game.autoChess.selectedMapTeamIndex = isTeam ? hero.teamIndex : 0
+                                        if let nid = eng.state.mapBoard?.teamProgress[hero.teamIndex]?.currentNodeID {
+                                            let topo = AutoChessWorldTopology.build(config: eng.state.config, board: eng.state.mapBoard)
+                                            let em = AutoChessVoxelElevationMap.cached(for: topo)
+                                            if let nw = em.nodeByID[nid] {
+                                                game.autoChess.focusMap(onWorldXY: nw.pos)
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text("\(game.seatNumber(u.id))")
+                                            .font(.system(size: 10, weight: .black, design: .rounded))
+                                            .foregroundStyle(on ? tColor : .white)
+                                            .frame(width: 16, height: 16)
+                                            .background(on ? Color.white : tColor.opacity(0.85), in: Circle())
+                                        Text(u.name.prefix(3))
+                                            .font(.caption2.bold())
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.leading, 4).padding(.trailing, 7).frame(height: 28)
+                                    .background(on ? tColor : Color.white.opacity(0.65), in: Capsule())
+                                    .foregroundStyle(on ? .white : GameTheme.ink)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: 420)
+                }
+
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"star.fill",tint:Color(red:0.85,green:0.6,blue:0.12),amount:$draft.score){id in dropGrant(id,.score)}
                     ClassroomTextField(placeholder:"1",text:$draft.score,limit:3,keyboard:.numberPad).frame(width:36,height:36)

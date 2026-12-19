@@ -65,6 +65,19 @@ private struct VoxelMapPropInstance {
     let castsShadow: Bool
 }
 
+private struct VoxelAmbientCreature {
+    enum Motion { case soar, flutter, hop, graze, swim, glowDrift }
+    let motion: Motion
+    let meshKey: String
+    let anchor: SIMD3<Float>
+    let orbitRadiusX: Float
+    let orbitRadiusY: Float
+    let speed: Float
+    let phase: Float
+    let scale: Float
+    let emissive: Float
+}
+
 // MARK: - Dynamic 3D Telephoto Diorama Camera (Auto-Follow, Pan & Overview)
 
 struct AutoChessVoxelCamera: Equatable {
@@ -657,7 +670,9 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         bossPoints: (.zero, .zero, .zero, .zero)
     )
     private var props: [VoxelMapPropInstance] = []
+    private var creatures: [VoxelAmbientCreature] = []
     private var heroActors: [VoxelMapHeroActor] = []
+    private var selectedHeroIDs: Set<String> = []
     private var camera = AutoChessVoxelCamera()
     private var currentTheme: MeadowMapTheme = .meadow
     private var builtSignature: String = ""
@@ -785,6 +800,18 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         meshLibrary["lanternCyan"] = makeGPU(VoxelSculptedLibrary.buildLanternPost(cyan: true))
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
         meshLibrary["cloud"] = makeGPU(VoxelSculptedLibrary.buildCloudCluster())
+        // Ambient 3D Voxel Wildlife & golden hero selection ring
+        meshLibrary["butterflyGold"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0xFFD94A))
+        meshLibrary["butterflyBlue"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0x68D6FF))
+        meshLibrary["butterflyPink"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0xFF9AC2))
+        meshLibrary["birdMeadow"] = makeGPU(VoxelSculptedLibrary.buildAmbientBird(isSky: false))
+        meshLibrary["birdSky"] = makeGPU(VoxelSculptedLibrary.buildAmbientBird(isSky: true))
+        meshLibrary["bunny"] = makeGPU(VoxelSculptedLibrary.buildAmbientBunny())
+        meshLibrary["sheep"] = makeGPU(VoxelSculptedLibrary.buildAmbientSheep())
+        meshLibrary["duck"] = makeGPU(VoxelSculptedLibrary.buildAmbientDuck())
+        meshLibrary["fireflyWarm"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0xFFE680))
+        meshLibrary["fireflyCyan"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0x80F4FF))
+        meshLibrary["selectionHalo"] = makeGPU(VoxelSculptedLibrary.buildSelectionHalo())
     }
 
     private func landmarkGPU(asset: String, role: AutoChessWorldNode.Role, theme: MeadowMapTheme) -> (key: String, gpu: VoxelMapGPUMesh) {
@@ -806,6 +833,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     func updateCamera(_ camera: AutoChessVoxelCamera) {
         stateLock.lock()
         self.camera = camera
+        stateLock.unlock()
+    }
+
+    func updateSelectedHeroes(_ ids: Set<String>) {
+        stateLock.lock()
+        self.selectedHeroIDs = ids
         stateLock.unlock()
     }
 
@@ -867,6 +900,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             self.terrainMaskTexture = maskTex
             self.terrainUniforms = built.uniforms
             self.props = built.props
+            self.creatures = built.creatures
             self.currentTheme = topology.theme
             self.builtSignature = sig
             self.postProcess.settings.haze = topology.theme == .skyIsland
@@ -894,6 +928,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let waterVerts: [VoxelTerrainVertex]
         let uniforms: VoxelTerrainUniforms
         let props: [VoxelMapPropInstance]
+        let creatures: [VoxelAmbientCreature]
     }
 
     private static func translation(_ p: SIMD3<Float>) -> simd_float4x4 {
@@ -1288,10 +1323,118 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             if attempt >= targetCarpet { break }
         }
 
+        // 7. Ambient 3D Voxel Wildlife (soaring birds/sky-gulls, butterflies, bunnies, sheep, river ducks & fireflies!)
+        var builtCreatures: [VoxelAmbientCreature] = []
+        if isSky {
+            for i in 0..<10 {
+                let wx = -46.0 + AutoChessVoxelElevationMap.hash2D(i * 11, 301, seed) * 92.0
+                let wy = -26.0 + AutoChessVoxelElevationMap.hash2D(i * 17, 307, seed) * 56.0
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .soar, meshKey: "birdSky",
+                    anchor: SIMD3(wx, wy, 11.0 + AutoChessVoxelElevationMap.hash2D(i, 311, seed) * 5.0),
+                    orbitRadiusX: 9.0 + Float(i % 3) * 3.0, orbitRadiusY: 6.5 + Float(i % 2) * 2.5,
+                    speed: 0.42 + Float(i % 4) * 0.08, phase: Float(i) * 0.95, scale: 0.18, emissive: 0
+                ))
+            }
+            let bKeys = ["butterflyGold", "butterflyPink", "butterflyBlue"]
+            for i in 0..<8 {
+                let nw = elevMap.nodeWorlds[i % max(1, elevMap.nodeWorlds.count)]
+                let ang = Float(i) * 1.7
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .flutter, meshKey: bKeys[i % bKeys.count],
+                    anchor: SIMD3(nw.pos.x + cos(ang) * 2.4, nw.pos.y + sin(ang) * 2.0, nw.z + 2.2),
+                    orbitRadiusX: 2.2, orbitRadiusY: 1.8, speed: 1.45, phase: Float(i) * 1.3, scale: 0.20, emissive: 0
+                ))
+            }
+            for i in 0..<10 {
+                let wx = -42.0 + AutoChessVoxelElevationMap.hash2D(i * 19, 313, seed) * 84.0
+                let wy = -24.0 + AutoChessVoxelElevationMap.hash2D(i * 23, 317, seed) * 48.0
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .glowDrift, meshKey: i % 3 == 0 ? "fireflyWarm" : "fireflyCyan",
+                    anchor: SIMD3(wx, wy, 1.8 + AutoChessVoxelElevationMap.hash2D(i, 331, seed) * 4.5),
+                    orbitRadiusX: 2.8, orbitRadiusY: 2.4, speed: 0.72, phase: Float(i) * 1.15, scale: 0.22, emissive: 0.90
+                ))
+            }
+        } else {
+            // 8 soaring songbirds orbiting above the forest canopy
+            for i in 0..<8 {
+                let wx = -48.0 + AutoChessVoxelElevationMap.hash2D(i * 11, 301, seed) * 96.0
+                let wy = -26.0 + AutoChessVoxelElevationMap.hash2D(i * 17, 307, seed) * 58.0
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .soar, meshKey: "birdMeadow",
+                    anchor: SIMD3(wx, wy, 13.0 + AutoChessVoxelElevationMap.hash2D(i, 311, seed) * 5.0),
+                    orbitRadiusX: 10.5 + Float(i % 3) * 2.5, orbitRadiusY: 7.0,
+                    speed: 0.48 + Float(i % 3) * 0.08, phase: Float(i) * 1.1, scale: 0.18, emissive: 0
+                ))
+            }
+            // 12 colorful butterflies fluttering above flower glades & near nodes
+            let bKeys = ["butterflyGold", "butterflyBlue", "butterflyPink"]
+            for i in 0..<12 {
+                let nw = elevMap.nodeWorlds[i % max(1, elevMap.nodeWorlds.count)]
+                let ang = Float(i) * 2.1
+                let ox = nw.pos.x + cos(ang) * (4.5 + Float(i % 3) * 1.8)
+                let oy = nw.pos.y + sin(ang) * (4.0 + Float(i % 2) * 1.5)
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .flutter, meshKey: bKeys[i % bKeys.count],
+                    anchor: SIMD3(ox, oy, elevMap.sampleHeight(ox, oy) + 1.8),
+                    orbitRadiusX: 2.6, orbitRadiusY: 2.0, speed: 1.55 + Float(i % 3) * 0.25, phase: Float(i) * 1.4, scale: 0.21, emissive: 0
+                ))
+            }
+            // 6 hopping bunnies on grassy meadows away from water & roads
+            var bunnies = 0
+            for attempt in 0..<80 where bunnies < 6 {
+                let wx = -44.0 + AutoChessVoxelElevationMap.hash2D(attempt * 13, 347, seed) * 88.0
+                let wy = -26.0 + AutoChessVoxelElevationMap.hash2D(attempt * 19, 349, seed) * 52.0
+                let nDist = elevMap.nearestNodeDist(wx, wy)
+                if nDist < 7.5 || elevMap.distToRoads(wx, wy) < 4.5 || elevMap.waterDepthAt(wx, wy, nDist) > 0.04 { continue }
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .hop, meshKey: "bunny",
+                    anchor: SIMD3(wx, wy, elevMap.sampleHeight(wx, wy)),
+                    orbitRadiusX: 2.2, orbitRadiusY: 1.6, speed: 0.85, phase: Float(bunnies) * 1.7, scale: 0.24, emissive: 0
+                ))
+                bunnies += 1
+            }
+            // 5 grazing fluffy sheep on open hills
+            var sheep = 0
+            for attempt in 0..<80 where sheep < 5 {
+                let wx = -48.0 + AutoChessVoxelElevationMap.hash2D(attempt * 23, 353, seed) * 96.0
+                let wy = -24.0 + AutoChessVoxelElevationMap.hash2D(attempt * 29, 359, seed) * 52.0
+                let nDist = elevMap.nearestNodeDist(wx, wy)
+                if nDist < 9.5 || elevMap.distToRoads(wx, wy) < 5.5 || elevMap.waterDepthAt(wx, wy, nDist) > 0.04 { continue }
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .graze, meshKey: "sheep",
+                    anchor: SIMD3(wx, wy, elevMap.sampleHeight(wx, wy)),
+                    orbitRadiusX: 1.8, orbitRadiusY: 1.4, speed: 0.34, phase: Float(sheep) * 2.1, scale: 0.28, emissive: 0
+                ))
+                sheep += 1
+            }
+            // 4 ducks gliding peacefully on the scenic lake surface!
+            for i in 0..<4 {
+                let ang = Float(i) * 1.57 + 0.3
+                let dx = elevMap.lakeCenter.x + cos(ang) * elevMap.lakeRX * 0.38
+                let dy = elevMap.lakeCenter.y + sin(ang) * elevMap.lakeRY * 0.38
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .swim, meshKey: "duck",
+                    anchor: SIMD3(dx, dy, -0.06),
+                    orbitRadiusX: 3.2, orbitRadiusY: 2.0, speed: 0.42 + Float(i % 2) * 0.12, phase: Float(i) * 1.8, scale: 0.24, emissive: 0
+                ))
+            }
+            // 8 warm fireflies drifting near water & forest shrines
+            for i in 0..<8 {
+                let wx = -38.0 + AutoChessVoxelElevationMap.hash2D(i * 31, 367, seed) * 76.0
+                let wy = elevMap.riverCenterY(wx) + (i % 2 == 0 ? 3.5 : -3.5)
+                builtCreatures.append(VoxelAmbientCreature(
+                    motion: .glowDrift, meshKey: "fireflyWarm",
+                    anchor: SIMD3(wx, wy, max(0.8, elevMap.sampleHeight(wx, wy) + 1.4)),
+                    orbitRadiusX: 2.5, orbitRadiusY: 2.0, speed: 0.78, phase: Float(i) * 1.1, scale: 0.20, emissive: 0.88
+                ))
+            }
+        }
+
         return BuiltWorld(
             maskW: maskW, maskH: maskH, maskBytes: maskBytes,
             terrainVerts: terrainVerts, waterVerts: waterVerts,
-            uniforms: uniforms, props: builtProps
+            uniforms: uniforms, props: builtProps, creatures: builtCreatures
         )
     }
 
@@ -1348,7 +1491,9 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let maskTex = terrainMaskTexture
         var tUniforms = terrainUniforms
         let curProps = props
+        let curCreatures = creatures
         let curHeroes = heroActors
+        let curSelected = selectedHeroIDs
         let cam = cameraOverride ?? camera
         let theme = currentTheme
         stateLock.unlock()
@@ -1513,6 +1658,47 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         }
         for (gpu, var u) in heroDraws {
             guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+            enc.setVertexBuffer(buf, offset: 0, index: 0)
+            enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+            enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+        }
+
+        // Golden glowing 3D selection rings under selected heroes!
+        if !curSelected.isEmpty, let haloGPU = meshLibrary["selectionHalo"], let buf = haloGPU.opaqueBuffer, haloGPU.opaqueCount > 0 {
+            let pulse: Float = 0.23 + 0.03 * sin(time * 5.0)
+            enc.setVertexBuffer(buf, offset: 0, index: 0)
+            for actor in curHeroes where curSelected.contains(actor.id) {
+                let wp = actor.worldPosition
+                let hm = Self.translation(SIMD3(wp.x, wp.y, wp.z + 0.08)) * Self.scale(pulse)
+                var u = VoxelMapDrawUniforms(model: hm, normalMatrix: hm, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.85, 0, 0, 0))
+                enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: haloGPU.opaqueCount)
+            }
+        }
+
+        // Animated 3D ambient wildlife (distance-culled around active camera target)
+        for c in curCreatures {
+            guard hypot(c.anchor.x - camTarget.x, c.anchor.y - camTarget.y) <= (cullLimit + 10.0),
+                  let gpu = meshLibrary[c.meshKey], let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+            let ang = time * c.speed + c.phase
+            let x = c.anchor.x + cos(ang) * c.orbitRadiusX
+            let y = c.anchor.y + sin(ang) * c.orbitRadiusY
+            let z: Float
+            switch c.motion {
+            case .soar: z = c.anchor.z + sin(ang * 2.0) * 0.65
+            case .flutter: z = c.anchor.z + sin(ang * 3.8) * 0.72
+            case .hop: z = c.anchor.z + abs(sin(time * 5.2 + c.phase)) * 0.42
+            case .graze: z = c.anchor.z
+            case .swim: z = c.anchor.z + sin(time * 2.4 + c.phase) * 0.04
+            case .glowDrift: z = c.anchor.z + sin(ang * 2.3) * 0.60
+            }
+            let vx = -sin(ang) * c.orbitRadiusX
+            let vy = cos(ang) * c.orbitRadiusY
+            let yaw = atan2(vy, vx) - Float.pi * 0.5
+            let cm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(yaw) * Self.scale(c.scale)
+            var u = VoxelMapDrawUniforms(model: cm, normalMatrix: cm, tint: SIMD4(1, 1, 1, 1), params: SIMD4(c.emissive, 1, 0, 0))
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)

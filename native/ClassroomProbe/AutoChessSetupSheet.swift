@@ -248,6 +248,17 @@ struct AutoChessSetupSheet: View {
                         Label("\(students.count)/6", systemImage: "person.3.fill")
                             .font(.headline)
                         Spacer()
+                        if teamModeCount >= 2 && students.count >= 2 {
+                            Button {
+                                let shuffled = students.indices.shuffled()
+                                for (rank, idx) in shuffled.enumerated() {
+                                    students[idx].teamIndex = rank % teamModeCount
+                                }
+                            } label: {
+                                Label("随机分队", systemImage: "shuffle")
+                            }
+                            .buttonStyle(GlassIconButtonStyle(tint: .orange))
+                        }
                         if !rosters.isEmpty {
                             Menu {
                                 ForEach(rosters) { roster in

@@ -12,6 +12,8 @@ struct AutoChessStageView: View {
     var externalConnected: Bool = false
     /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
     var staticWorldBackdropOverride: UIImage? = nil
+    /// Optional pre-rendered Metal 3D voxel combat image used by silent offscreen visual audit snapshots.
+    var staticCombatBackdropOverride: UIImage? = nil
 
     var body: some View {
         AutoChessStageObservedCanvas(
@@ -19,7 +21,169 @@ struct AutoChessStageView: View {
             choreographer: autoChess.choreographer,
             teacherPreview: teacherPreview,
             externalConnected: externalConnected,
-            staticWorldBackdropOverride: staticWorldBackdropOverride
+            staticWorldBackdropOverride: staticWorldBackdropOverride,
+            staticCombatBackdropOverride: staticCombatBackdropOverride
+        )
+    }
+
+    /// Translates live battle choreographer poses into exact 3D Metal Voxel combat actors.
+    static func buildVoxelCombatSnapshot(
+        engine eng: AutoChessEngine,
+        battle: AutoChessBattleState,
+        choreographer: AutoChessBattleChoreographer,
+        now: Date
+    ) -> VoxelCombatSceneSnapshot {
+        let state = eng.state
+        let isTeam = state.config.mode.isTeamMode
+        let heroesByID = Dictionary(uniqueKeysWithValues: state.heroes.map { ($0.id, $0) })
+        let heroIndexByID = Dictionary(uniqueKeysWithValues: state.heroes.enumerated().map { ($0.element.id, $0.offset) })
+        let laneByIdx = Dictionary(uniqueKeysWithValues: battle.lanes.map { ($0.laneIndex, $0) })
+        let t = now.timeIntervalSinceReferenceDate
+
+        var voxelHeroes: [VoxelCombatHeroActor] = []
+        var voxelMonsters: [VoxelCombatMonsterActor] = []
+
+        for pose in choreographer.units {
+            let lane = laneByIdx[pose.laneIndex]
+            let vital = lane?.heroVitals[pose.ownerID]
+            let heroAlive = vital?.alive ?? true
+            let lungeDx: CGFloat = {
+                guard let lAt = pose.lungeAt else { return 0 }
+                let age = now.timeIntervalSince(lAt)
+                guard age >= 0 && age < 0.28 else { return 0 }
+                return pose.facing * CGFloat(sin((age / 0.28) * .pi)) * 24 * pose.scale
+            }()
+            let hop: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.45 : 0.22) * Double(pose.scale)) : 0
+            let tilt: Float = pose.isMoving ? Float(pose.facing * (pose.isMelee ? 0.14 : 0.06)) : 0
+            let hurtFlash: Float = pose.lastHurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
+
+            if pose.isHero, let hero = heroesByID[pose.ownerID] {
+                let hIdx = heroIndexByID[hero.id] ?? 0
+                let style = VoxelHeroStyle.from(hero: hero, index: hIdx, isTeamMode: isTeam)
+                let starScale: Float = 1.0 + Float(hero.star - 1) * 0.05
+                let giantMult: Float = (heroAlive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.30 : 1.0
+                let chilled = heroAlive && (lane?.chillRemaining ?? 0) > 0
+                let tint: SIMD4<Float> = !heroAlive
+                    ? SIMD4(0.45, 0.45, 0.48, 0.55)
+                    : (chilled ? SIMD4(0.70, 0.92, 1.0, 1.0) : SIMD4(1, 1, 1, 1))
+                voxelHeroes.append(VoxelCombatHeroActor(
+                    id: pose.id,
+                    style: style,
+                    screenPos: CGPoint(x: pose.x + lungeDx, y: pose.y),
+                    facing: Float(pose.facing),
+                    hopOffset: hop,
+                    scale: 0.23 * Float(pose.scale) * starScale * giantMult,
+                    flashWhite: hurtFlash,
+                    tint: tint,
+                    tiltAngle: tilt,
+                    alive: heroAlive
+                ))
+            } else {
+                let minionUUID = UUID(uuidString: pose.id)
+                let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
+                let minionAlive = heroAlive && curMHP > 0
+                voxelMonsters.append(VoxelCombatMonsterActor(
+                    id: pose.id,
+                    species: pose.species,
+                    screenPos: CGPoint(x: pose.x + lungeDx, y: pose.y),
+                    facing: Float(pose.facing),
+                    hopOffset: hop,
+                    scale: 0.27 * Float(pose.scale) * (pose.star >= 3 ? 1.15 : 1.0),
+                    flashWhite: hurtFlash,
+                    tint: minionAlive ? SIMD4(1, 1, 1, 1) : SIMD4(0.45, 0.45, 0.48, 0.45),
+                    dead: !minionAlive,
+                    isBoss: false,
+                    shieldActive: false,
+                    shieldTint: SIMD4(1, 1, 1, 1),
+                    shieldFlash: 0,
+                    shieldScale: 1
+                ))
+            }
+        }
+
+        let mobLaneScale: Float = battle.lanes.count >= 3 ? 0.76 : (battle.lanes.count == 2 ? 0.88 : 0.96)
+        for mob in choreographer.mobs where !mob.dead {
+            let hurtFlash: Float = mob.hurtAt.map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.16) ? Float(1.0 - a / 0.16) : 0 } ?? 0
+            voxelMonsters.append(VoxelCombatMonsterActor(
+                id: mob.id.uuidString,
+                species: mob.species,
+                screenPos: CGPoint(x: mob.x, y: mob.y),
+                facing: Float(mob.facing),
+                hopOffset: Float(abs(sin(t * 4.5 + Double(mob.depthJitter * 6))) * 0.12),
+                scale: 0.24 * mobLaneScale,
+                flashWhite: hurtFlash,
+                tint: mob.isIntruder ? SIMD4(1.0, 0.82, 0.76, 1.0) : SIMD4(1, 1, 1, 1),
+                dead: false,
+                isBoss: false,
+                shieldActive: false,
+                shieldTint: SIMD4(1, 1, 1, 1),
+                shieldFlash: 0,
+                shieldScale: 1
+            ))
+        }
+
+        for lane in battle.lanes where lane.mobHP <= 0 || battle.kind == .teamShowdown {
+            let bPos = choreographer.bossPositions[lane.laneIndex] ?? CGPoint(x: 960, y: 565)
+            let isRightMirror = battle.kind == .standardWave && battle.lanes.count == 2 && lane.laneIndex == 1
+            let bossScale: Float = {
+                if battle.kind == .finalBoss { return 0.56 }
+                if battle.kind == .teamShowdown { return 0.34 }
+                if battle.lanes.count >= 3 { return 0.31 }
+                if battle.lanes.count == 2 { return 0.39 }
+                return 0.48
+            }()
+            let bHurt: Float = choreographer.bossHurtAt[lane.laneIndex].map { let a = now.timeIntervalSince($0); return (a >= 0 && a < 0.18) ? Float(1.0 - a / 0.18) : 0 } ?? 0
+            let sp = lane.bossSpecies.lowercased()
+            let shieldTint: SIMD4<Float> = (sp.contains("frost") || sp.contains("ice") || sp.contains("sky"))
+                ? SIMD4(0.62, 0.94, 1.0, 0.78)
+                : (sp.contains("treant") || sp.contains("thorn")
+                    ? SIMD4(0.56, 1.0, 0.72, 0.78)
+                    : (sp.contains("dragon") || sp.contains("flame")
+                        ? SIMD4(1.0, 0.74, 0.46, 0.78)
+                        : SIMD4(0.58, 0.90, 1.0, 0.78)))
+            voxelMonsters.append(VoxelCombatMonsterActor(
+                id: "boss:\(lane.laneIndex)",
+                species: lane.bossSpecies,
+                screenPos: bPos,
+                facing: isRightMirror ? 1.0 : -1.0,
+                hopOffset: lane.completed ? 0 : Float(sin(t * 2.1 + Double(lane.laneIndex)) * 0.10),
+                scale: bossScale,
+                flashWhite: bHurt,
+                tint: lane.completed ? SIMD4(0.5, 0.5, 0.55, 0.4) : SIMD4(1, 1, 1, 1),
+                dead: lane.completed,
+                isBoss: true,
+                shieldActive: lane.shieldActive && !lane.completed,
+                shieldTint: shieldTint,
+                shieldFlash: bHurt,
+                shieldScale: bossScale * 0.96
+            ))
+        }
+
+        let crateActor: VoxelCombatCrateActor? = {
+            guard isTeam, battle.kind == .standardWave, battle.lanes.count >= 2, let crate = battle.activeBorderCrate else { return nil }
+            let bx = AutoChessBattleChoreographer.dividerX(index: crate.dividerIndex, laneCount: battle.lanes.count)
+            return VoxelCombatCrateActor(
+                screenPos: CGPoint(x: bx, y: 428),
+                bobOffset: Float(abs(sin(t * 4.2)) * 0.25),
+                wiggleAngle: Float(sin(t * 6.5) * 0.10),
+                scale: battle.lanes.count == 2 ? 0.26 : 0.21
+            )
+        }()
+
+        let showdownChest: CGPoint? = (battle.kind == .teamShowdown && state.config.mode.teamCount >= 3)
+            ? CGPoint(x: 640, y: 405)
+            : nil
+
+        return VoxelCombatSceneSnapshot(
+            theme: state.config.resolvedMapTheme,
+            stage: battle.stage,
+            kind: battle.kind,
+            laneCount: battle.lanes.count,
+            teamIndices: eng.activeTeamIndices,
+            heroes: voxelHeroes,
+            monsters: voxelMonsters,
+            crate: crateActor,
+            showdownChestPos: showdownChest
         )
     }
 }
@@ -30,6 +194,7 @@ private struct AutoChessStageObservedCanvas: View {
     let teacherPreview: Bool
     let externalConnected: Bool
     let staticWorldBackdropOverride: UIImage?
+    let staticCombatBackdropOverride: UIImage?
 
     var body: some View {
         ZStack {
@@ -141,20 +306,38 @@ private struct AutoChessStageObservedCanvas: View {
             let now = ctx.date
             let shakeOffset = computeShakeOffset(at: now)
             let flashOpacity = computeFlashOpacity(at: now)
+            let voxelSnapshot = battle.map {
+                AutoChessStageView.buildVoxelCombatSnapshot(
+                    engine: eng,
+                    battle: $0,
+                    choreographer: choreographer,
+                    now: now
+                )
+            }
 
             ZStack {
-                // Layer 1 & 2: Full Uncropped 4-Layer Meadow Plates or Sky Island Terrace (ZERO top/bottom split!)
-                stageBackdropLayers(
-                    theme: theme,
-                    stage: battle?.stage ?? state.currentStage,
-                    kind: kind,
-                    teamCount: teamCount
-                )
+                // Layer 1 & 2: REAL Pure-Metal 3D Voxel Combat Stage (replaces 2D plates, dividers, sprites & shields!)
+                if let staticCombat = staticCombatBackdropOverride {
+                    Image(uiImage: staticCombat)
+                        .resizable()
+                        .frame(width: 1280, height: 720)
+                } else if teacherPreview && externalConnected {
+                    AutoChessMetalCombatMirror(controller: autoChess.combatStageController)
+                        .frame(width: 1280, height: 720)
+                } else if let snap = voxelSnapshot {
+                    AutoChessMetalCombatHost(controller: autoChess.combatStageController, snapshot: snap)
+                        .frame(width: 1280, height: 720)
+                } else {
+                    stageBackdropLayers(
+                        theme: theme,
+                        stage: battle?.stage ?? state.currentStage,
+                        kind: kind,
+                        teamCount: teamCount
+                    )
+                }
 
-                // Vertical Team Arena Turf Tints, Physical Rune-Stone Dividers & Live Race Headers
+                // Live Team Race Headers & Solo Synergy Rail (3D dividers already rendered inside Metal!)
                 if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
-                    teamTerritoryAndDividers(battle: battle, theme: theme, now: now)
-                        .zIndex(165)
                     teamRaceHeaderStrip(engine: eng, battle: battle)
                         .zIndex(790)
                 } else if !isTeam {
@@ -192,19 +375,7 @@ private struct AutoChessStageObservedCanvas: View {
                     .zIndex(890)
                 }
 
-                // Showdown Central Gold Chest (3-team floating island)
-                if let battle, battle.kind == .teamShowdown, teamCount >= 3 {
-                    let chestName = choreographer.showdownChestOpen ? "MiniGameChestOpen" : "MiniGameChestClosed"
-                    if let img = UIImage(named: chestName) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .interpolation(.none)
-                            .scaledToFit()
-                            .frame(width: 86, height: 86)
-                            .position(x: 640, y: 405)
-                            .zIndex(405)
-                    }
-                }
+                // Showdown Central Gold Chest is rendered directly in 3D Metal (skip 2D duplicate)
 
                 // Ground impact craters stamped where flung monsters or prank bombs smash down
                 ForEach(choreographer.craters) { crater in
@@ -316,17 +487,7 @@ private struct AutoChessStageObservedCanvas: View {
                         .zIndex(880)
                 }
 
-                // Foreground Parallax Leaves (Meadow single-horizon scenes — sits cleanly below our y <= 588 units!)
-                if theme == .meadow && kind != .teamShowdown {
-                    if let fg = MeadowBattlePlateProcessor.image(named: "MeadowCampWideCleanForeground", role: .foreground) {
-                        Image(uiImage: fg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 1280, height: 720)
-                            .allowsHitTesting(false)
-                            .zIndex(820)
-                    }
-                }
+                // 3D Voxel Metal engine renders arena atmosphere & tilt-shift directly (no 2D foreground leaves!)
 
                 // Ground 4-Second Prep Waterfall Show (NO dark modal box!)
                 if autoChess.prepWaterfallActive, let prep = choreographer.groundPrep {
@@ -907,24 +1068,13 @@ private struct AutoChessStageObservedCanvas: View {
                 .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
 
             ZStack {
+                // Chest body rendered in 3D Metal; keep subtle glow ring & damage race bar!
                 Circle()
-                    .fill(RadialGradient(colors: [Color.yellow.opacity(0.62), Color.orange.opacity(0.24), .clear], center: .center, startRadius: 6, endRadius: size * 0.78))
+                    .fill(RadialGradient(colors: [Color.yellow.opacity(0.42), Color.orange.opacity(0.14), .clear], center: .center, startRadius: 8, endRadius: size * 0.78))
                     .frame(width: size * 1.48, height: size * 1.48)
                     .scaleEffect(0.92 + 0.14 * CGFloat(abs(sin(t * 4.5))))
-                Ellipse()
-                    .fill(Color.black.opacity(0.48))
-                    .frame(width: size * 0.76, height: size * 0.24)
-                    .offset(y: size * 0.36)
-                if let img = UIImage(named: "MiniGameChestClosed") {
-                    Image(uiImage: img)
-                        .resizable()
-                        .interpolation(.none)
-                        .scaledToFit()
-                        .frame(width: size, height: size)
-                        .rotationEffect(.degrees(wiggle))
-                        .offset(y: bob)
-                        .shadow(color: .yellow.opacity(0.65), radius: 8)
-                }
+                Color.clear
+                    .frame(width: size, height: size)
             }
 
             // Dual-sided race bar showing each neighbor lane filling toward the center lock!
@@ -1229,26 +1379,9 @@ private struct AutoChessStageObservedCanvas: View {
                         .offset(y: -4 * pose.scale)
 
                         let giantMult: CGFloat = (alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.34 : 1.0
-                        let chilled = alive && (lane?.chillRemaining ?? 0) > 0
-                        ZStack(alignment: .bottom) {
-                            Ellipse()
-                                .fill(Color.black.opacity(0.36))
-                                .frame(width: 72 * pose.scale * shadowScaleX * giantMult, height: 18 * pose.scale * giantMult)
-                                .offset(y: -2)
-                            HD2DBattleHero(
-                                student: student,
-                                height: 118 * pose.scale * starScale * giantMult,
-                                mirrored: pose.facing < 0,
-                                action: alive ? pose.action : .hurt,
-                                actionAt: pose.actionAt,
-                                ringColor: chilled ? .cyan : (giantMult > 1.0 || chargeGlow ? .orange : (hero.star >= 5 ? .yellow : teamColor))
-                            )
-                            .rotationEffect(.degrees(runTilt), anchor: .bottom)
-                            .offset(y: runHopY)
-                            .brightness(hurtFlash ? 0.30 : (chargeGlow ? 0.14 : 0))
-                        }
-                        .opacity(alive ? 1.0 : 0.45)
-                        .grayscale(alive ? 0 : 0.7)
+                        // 3D Voxel Hero renders inside Metal; keep exact transparent spacer for HUD alignment!
+                        Color.clear
+                            .frame(width: 72 * pose.scale * giantMult, height: 118 * pose.scale * starScale * giantMult)
                     }
 
                     // Compact Ground Nameplate with HP + Cyan Shield Segment + Row Role Icon
@@ -1323,37 +1456,9 @@ private struct AutoChessStageObservedCanvas: View {
                             .font(.system(size: 15))
                             .offset(y: 4)
                     }
-                    ZStack(alignment: .bottom) {
-                        Ellipse()
-                            .fill(Color.black.opacity(minionAlive ? 0.38 : 0.16))
-                            .frame(width: h * 0.72 * shadowScaleX, height: h * 0.20)
-                            .offset(y: -2)
-                        if minionAlive {
-                            Ellipse()
-                                .fill(teamColor.opacity(pose.star >= 3 ? 0.34 : 0.22))
-                                .overlay(Ellipse().stroke(chargeGlow ? Color.orange : tierRim, lineWidth: pose.star >= 3 ? 2.6 : (pose.star == 2 ? 2.0 : 1.4)))
-                                .frame(width: h * 0.80, height: h * 0.25)
-                                .offset(y: -3)
-                            if pose.star >= 3 {
-                                Ellipse()
-                                    .stroke(Color.yellow.opacity(0.75), lineWidth: 1.5)
-                                    .frame(width: h * 0.94, height: h * 0.30)
-                                    .offset(y: -2)
-                            }
-                        }
-                        HD2DMonster(
-                            id: pose.species,
-                            height: h,
-                            mirrored: pose.facing > 0,
-                            hurtAt: pose.lastHurtAt,
-                            attackAt: minionAlive ? pose.actionAt : nil
-                        )
-                        .rotationEffect(.degrees(minionAlive ? runTilt : 0), anchor: .bottom)
-                        .offset(y: minionAlive ? runHopY : 0)
-                        .brightness(chargeGlow ? 0.16 : 0)
-                    }
-                    .opacity(minionAlive ? 1.0 : 0.30)
-                    .grayscale(minionAlive ? 0 : 0.85)
+                    // 3D Voxel Minion renders inside Metal; keep matching spacer for HP bar & power pill alignment!
+                    Color.clear
+                        .frame(width: h * 0.80, height: h)
 
                     if minionAlive && curMHP < maxMHP {
                         let mBarW: CGFloat = max(48, 66 * pose.scale)
@@ -1415,24 +1520,9 @@ private struct AutoChessStageObservedCanvas: View {
                             .frame(width: max(0, 56 * laneScale * CGFloat(max(0, mob.hp)) / CGFloat(max(1, mob.maxHP))), height: 5)
                     }
                 }
-                ZStack(alignment: .bottom) {
-                    if !mob.dead {
-                        Ellipse()
-                            .fill(Color.black.opacity(0.32))
-                            .frame(width: h * 0.72, height: h * 0.20)
-                            .offset(y: -2)
-                    }
-                    HD2DMonster(
-                        id: mob.species,
-                        height: h,
-                        mirrored: mob.facing > 0,
-                        hurtAt: mob.hurtAt,
-                        attackAt: mob.attackAt,
-                        deadAt: mob.deadAt,
-                        enteredAt: mob.enteredAt,
-                        dead: mob.dead
-                    )
-                }
+                // 3D Voxel Mob renders inside Metal; keep matching spacer for HP bar!
+                Color.clear
+                    .frame(width: h * 0.72, height: h)
             }
             .position(x: mob.x, y: mob.y - h * 0.38)
             .zIndex(Double(mob.y))
@@ -1454,18 +1544,7 @@ private struct AutoChessStageObservedCanvas: View {
                 let shieldPhase = choreographer.shieldPhases[lane.laneIndex] ?? (lane.shieldActive ? .idle(now) : .none)
                 let shieldScale = bossH / 160.0
 
-                // Back half of 3D shield
-                if let clipID = shieldTheme.clipID(phase: shieldPhase) {
-                    AutoChessBossShield3DView(
-                        clipID: clipID,
-                        phase: shieldPhase,
-                        anchor: bPos,
-                        pixelScale: shieldScale,
-                        layer: .back
-                    )
-                    .zIndex(Double(bPos.y - 2))
-                }
-
+                // 3D Voxel Boss & spherical dual-ring shield render inside Metal; keep matching spacer for overhead vitals!
                 // Boss body & overhead bar (shield prompt cleanly stacked ABOVE HP bar — zero overlap!)
                 VStack(spacing: 5) {
                     if lane.shieldActive && !lane.completed {
@@ -1489,39 +1568,11 @@ private struct AutoChessStageObservedCanvas: View {
                     } else {
                         bossVitalsBadge(lane: lane, compact: battle.lanes.count >= 2)
                     }
-                    ZStack(alignment: .bottom) {
-                        if !lane.completed {
-                            Ellipse()
-                                .fill(Color.black.opacity(0.42))
-                                .frame(width: bossH * 0.78, height: bossH * 0.16)
-                                .offset(y: -6)
-                        }
-                        HD2DMonster(
-                            id: lane.bossSpecies,
-                            height: bossH,
-                            mirrored: isRightMirror,
-                            hurtAt: choreographer.bossHurtAt[lane.laneIndex],
-                            castAt: choreographer.bossCastAt[lane.laneIndex],
-                            deadAt: choreographer.bossCompletedAt[lane.laneIndex],
-                            enteredAt: choreographer.bossEnteredAt[lane.laneIndex],
-                            dead: lane.completed
-                        )
-                    }
+                    Color.clear
+                        .frame(width: bossH * 0.78, height: bossH)
                 }
                 .position(x: bPos.x, y: bPos.y - bossH * 0.48)
                 .zIndex(Double(bPos.y))
-
-                // Front half of 3D shield
-                if let clipID = shieldTheme.clipID(phase: shieldPhase) {
-                    AutoChessBossShield3DView(
-                        clipID: clipID,
-                        phase: shieldPhase,
-                        anchor: bPos,
-                        pixelScale: shieldScale,
-                        layer: .front
-                    )
-                    .zIndex(Double(bPos.y + 2))
-                }
             }
         }
     }

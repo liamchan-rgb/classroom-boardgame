@@ -674,6 +674,10 @@ final class AutoChessWorldMapController: UIViewController {
         voxelRenderer?.updateCamera(camera)
     }
 
+    func updateSelectedHeroes(_ ids: Set<String>) {
+        voxelRenderer?.updateSelectedHeroes(ids)
+    }
+
     func setPaused(_ paused: Bool) {
         isMapPaused = paused
         voxelRenderer?.setPaused(paused)
@@ -717,6 +721,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
     let clearedStages: Int
     let currentStage: Int
     let heroes: [VoxelMapHeroActor]
+    let selectedHeroIDs: Set<String>
     let camera: AutoChessVoxelCamera
 
     func makeUIViewController(context: Context) -> AutoChessMetalMapContainer {
@@ -726,6 +731,7 @@ private struct AutoChessMetalMapHost: UIViewControllerRepresentable {
     func updateUIViewController(_ container: AutoChessMetalMapContainer, context: Context) {
         controller.configure(topology: topology, clearedStages: clearedStages, currentStage: currentStage)
         controller.updateHeroes(heroes)
+        controller.updateSelectedHeroes(selectedHeroIDs)
         controller.updateCamera(camera)
         controller.setPaused(false)
         container.install(controller)
@@ -842,7 +848,6 @@ struct AutoChessWorldMapView: View {
     /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
     var staticBackdropOverride: UIImage? = nil
 
-    @State private var dragStartPan: SIMD2<Float>? = nil
     @State private var smoothCamTarget: SIMD2<Float>? = nil
     @State private var smoothCamDistance: Float? = nil
 
@@ -856,9 +861,10 @@ struct AutoChessWorldMapView: View {
     ) -> AutoChessVoxelCamera {
         let pan = autoChess.mapCameraPanOffset
         let centroid = elevationMap.mapCentroidXY()
+        let userDist = max(58.0, min(156.0, autoChess.mapCameraDistance))
 
         if autoChess.mapCameraOverview {
-            return AutoChessVoxelCamera(target: centroid, distance: AutoChessVoxelCamera.overviewDistance)
+            return AutoChessVoxelCamera(target: centroid, distance: max(userDist, AutoChessVoxelCamera.overviewDistance - 4.0))
         }
 
         if autoChess.marchActive {
@@ -891,7 +897,7 @@ struct AutoChessWorldMapView: View {
                     let i0 = min(pts.count - 2, max(0, Int(floor(exact))))
                     let f = Float(exact - Double(i0))
                     let p = pts[i0] + (pts[i0 + 1] - pts[i0]) * f
-                    return AutoChessVoxelCamera(target: SIMD2(p.x, p.y) + pan, distance: AutoChessVoxelCamera.walkDistance)
+                    return AutoChessVoxelCamera(target: SIMD2(p.x, p.y) + pan, distance: userDist)
                 }
             }
         }
@@ -910,21 +916,24 @@ struct AutoChessWorldMapView: View {
                 }
             }
             if count > 0 {
-                return AutoChessVoxelCamera(target: (sum / count) + pan, distance: AutoChessVoxelCamera.forkDistance)
+                let forkDist = abs(userDist - AutoChessVoxelCamera.defaultCloseDistance) < 1.0
+                    ? AutoChessVoxelCamera.forkDistance : userDist
+                return AutoChessVoxelCamera(target: (sum / count) + pan, distance: forkDist)
             }
         }
 
         // Idle: frame the active team's current node (spacious intimate diorama framing!).
         let activeLane: Int = {
+            if let st = autoChess.selectedMapTeamIndex, state.mapBoard?.teamProgress[st] != nil { return st }
             if let wt = autoChess.mapWalkTeamIndex, state.mapBoard?.teamProgress[wt] != nil { return wt }
             if state.mapBoard?.teamProgress[autoChess.mapDiceTeamIndex] != nil { return autoChess.mapDiceTeamIndex }
             return 0
         }()
         if let nid = state.mapBoard?.teamProgress[activeLane]?.currentNodeID,
            let nw = elevationMap.nodeByID[nid] {
-            return AutoChessVoxelCamera(target: nw.pos + SIMD2(0, 2.5) + pan, distance: AutoChessVoxelCamera.defaultCloseDistance)
+            return AutoChessVoxelCamera(target: nw.pos + SIMD2(0, 2.5) + pan, distance: userDist)
         }
-        return AutoChessVoxelCamera(target: centroid + pan, distance: AutoChessVoxelCamera.defaultCloseDistance)
+        return AutoChessVoxelCamera(target: centroid + pan, distance: userDist)
     }
 
     var body: some View {
@@ -942,16 +951,23 @@ struct AutoChessWorldMapView: View {
                     state: state,
                     now: now
                 )
-                // Instant exact match for static audit frames & active dragging; silky damping for live auto-follow!
+                // Instant exact match for static audit frames; silky damping for live auto-follow!
                 let liveCam: AutoChessVoxelCamera = {
-                    if staticBackdropOverride != nil || dragStartPan != nil {
+                    if staticBackdropOverride != nil {
                         return desiredCam
                     }
                     let curT = smoothCamTarget ?? desiredCam.target
                     let curD = smoothCamDistance ?? desiredCam.distance
-                    let nextT = curT + (desiredCam.target - curT) * 0.16
-                    let nextD = curD + (desiredCam.distance - curD) * 0.16
+                    let nextT = curT + (desiredCam.target - curT) * 0.24
+                    let nextD = curD + (desiredCam.distance - curD) * 0.24
                     return AutoChessVoxelCamera(target: nextT, distance: nextD)
+                }()
+                let _ = { autoChess.lastRenderedMapCamera = liveCam }()
+
+                let selectedSet: Set<String> = {
+                    var s = Set<String>()
+                    if let sid = autoChess.selectedMapHeroID { s.insert(sid) }
+                    return s
                 }()
 
                 let liveActors = AutoChessWorldSquadOverlay.computeHeroActors(
@@ -978,6 +994,7 @@ struct AutoChessWorldMapView: View {
                             clearedStages: state.clearedStages,
                             currentStage: state.currentStage,
                             heroes: liveActors,
+                            selectedHeroIDs: selectedSet,
                             camera: liveCam
                         )
                         .frame(width: 1280, height: 720)
@@ -1019,28 +1036,6 @@ struct AutoChessWorldMapView: View {
                 }
                 .frame(width: 1280, height: 720)
                 .clipped()
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 6)
-                        .onChanged { value in
-                            guard !autoChess.marchActive, !autoChess.mapCameraOverview else { return }
-                            if dragStartPan == nil { dragStartPan = autoChess.mapCameraPanOffset }
-                            let base = dragStartPan ?? .zero
-                            let scale = liveCam.worldSpanPerScreenPixel
-                            // Dragging right moves camera target left; dragging down moves camera target up (+Y north)
-                            let dx = -Float(value.translation.width) * scale
-                            let dy = Float(value.translation.height) * scale * 1.15
-                            let next = SIMD2<Float>(
-                                max(-AutoChessVoxelCamera.maxPanX, min(AutoChessVoxelCamera.maxPanX, base.x + dx)),
-                                max(AutoChessVoxelCamera.minPanY, min(AutoChessVoxelCamera.maxPanY, base.y + dy))
-                            )
-                            autoChess.mapCameraPanOffset = next
-                            smoothCamTarget = nil
-                        }
-                        .onEnded { _ in
-                            dragStartPan = nil
-                        }
-                )
                 .onChange(of: desiredCam.target) { _ in
                     if smoothCamTarget == nil { smoothCamTarget = desiredCam.target }
                 }
@@ -1052,8 +1047,8 @@ struct AutoChessWorldMapView: View {
                     guard staticBackdropOverride == nil else { return }
                     let curT = smoothCamTarget ?? desiredCam.target
                     let curD = smoothCamDistance ?? desiredCam.distance
-                    smoothCamTarget = curT + (desiredCam.target - curT) * 0.22
-                    smoothCamDistance = curD + (desiredCam.distance - curD) * 0.22
+                    smoothCamTarget = curT + (desiredCam.target - curT) * 0.35
+                    smoothCamDistance = curD + (desiredCam.distance - curD) * 0.35
                 }
                 .overlay(alignment: .top) {
                     VStack(spacing: 8) {
@@ -1077,42 +1072,6 @@ struct AutoChessWorldMapView: View {
                         }
                     }
                     .allowsHitTesting(false)
-                }
-                .overlay(alignment: .topTrailing) {
-                    // Unobtrusive icon-only Overview & Re-center camera toggles (no clutter!)
-                    if !autoChess.marchActive && staticBackdropOverride == nil {
-                        HStack(spacing: 6) {
-                            if simd_length(autoChess.mapCameraPanOffset) > 1.0 && !autoChess.mapCameraOverview {
-                                Button {
-                                    autoChess.mapCameraPanOffset = .zero
-                                } label: {
-                                    Image(systemName: "scope")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 30, height: 30)
-                                        .background(Color.black.opacity(0.64), in: Circle())
-                                        .overlay(Circle().stroke(Color.white.opacity(0.32), lineWidth: 1))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            Button {
-                                autoChess.mapCameraOverview.toggle()
-                                if !autoChess.mapCameraOverview {
-                                    autoChess.mapCameraPanOffset = .zero
-                                }
-                            } label: {
-                                Image(systemName: autoChess.mapCameraOverview ? "location.fill" : "map.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(autoChess.mapCameraOverview ? Color.yellow : .white)
-                                    .frame(width: 30, height: 30)
-                                    .background(Color.black.opacity(0.64), in: Circle())
-                                    .overlay(Circle().stroke(autoChess.mapCameraOverview ? Color.yellow.opacity(0.85) : Color.white.opacity(0.32), lineWidth: 1.2))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.top, 64)
-                        .padding(.trailing, 16)
-                    }
                 }
                 .overlay(alignment: .bottom) {
                     VStack(spacing: 6) {
@@ -1820,11 +1779,22 @@ enum AutoChessVisualAudit {
         }
 
         func renderStageImage(staticBackdrop: UIImage? = nil) -> UIImage? {
+            var combatBackdrop: UIImage? = nil
+            if staticBackdrop == nil, let eng = coord.engine, let battle = eng.state.activeBattle {
+                let snap = AutoChessStageView.buildVoxelCombatSnapshot(
+                    engine: eng,
+                    battle: battle,
+                    choreographer: coord.choreographer,
+                    now: Date()
+                )
+                combatBackdrop = AutoChessCombatStageController.renderOffscreenSnapshot(snapshot: snap, time: 1.6)
+            }
             let root = AutoChessStageView(
                 autoChess: coord,
                 teacherPreview: false,
                 externalConnected: false,
-                staticWorldBackdropOverride: staticBackdrop
+                staticWorldBackdropOverride: staticBackdrop,
+                staticCombatBackdropOverride: combatBackdrop
             )
             .frame(width: 1280, height: 720)
             let renderer = ImageRenderer(content: root)

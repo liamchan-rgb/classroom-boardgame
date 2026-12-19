@@ -1,3 +1,11 @@
+## 自走棋纯 Metal 3D 体素战斗舞台、环境生物生态、HD-2D 大地图手势对齐与直接点击控场升级（2026-12-19，基于 `f9c8053`，未改版本号、未存档）
+
+响应用户反馈（「下一步接入到战斗画面之中，同时大地图的操作逻辑要和之前hd2d地图一样能够拖拽移动视角，选人和队伍做一下优化，能够直接点击地图任务进行控制」「还要加一些环境生物」），零改动 `GameCore` 与旧存档：
+- **纯 Metal 3D 体素战斗舞台**（新增 `native/ClassroomProbe/Voxel/AutoChessVoxelCombatStage.swift`，更新 `generate_xcode_project.py` / `project.pbxproj`、`VoxelSculptedLibrary.swift`、`AutoChessStageView.swift`、`AutoChessCoordinator.swift`）：新增 `AutoChessVoxelCombatRenderer`（`25°` 长焦透视 `pitch = 0.56 rad`、林地/天空浮岛双主题战斗台、真实 `2048×2048` 柔和阴影、昼夜/黄昏/月夜/最终战氛围光、2/3 队 3D 石砌/大理石分队隔墙与火盆、宝箱/抢盲盒），并按物种精雕 Boss（荆棘树王/寒霜晶像/炎龙/黑曜魔王）、小怪/随从（狼/哥布林/石像/猫头鹰/蘑菇/史莱姆）与双层微体素球形能量护盾（`.back` 剔除 + 反向旋转符文星环）；`AutoChessStageView` 保留原有 0 像素对齐的 HP/护盾条、名牌、PixelFX 飞弹/特效、飘字、抢盲盒竞速条与终局拔河条，并通过 `AutoChessMetalCombatHost/Mirror` 兼容双屏。
+- **动态 3D 体素环境生物**（`VoxelSculptedLibrary.swift`、`AutoChessVoxelWorldMap.swift`、`AutoChessVoxelCombatStage.swift`）：新增 6 类程序化 3D 体素生物——飞鸟/海鸥、彩蝶、蹦跳小兔、吃草绵羊、湖面游鸭与发光萤火虫/天空精灵，分布于林地大地图（约 43 只）、天空浮岛（约 28 只）及战斗舞台外围（13 只），随时间做盘旋/翩飞/跳跃/游水动画并按视距裁剪。
+- **HD-2D 级大地图手势、直接点击控制与选人/队伍优化**（`MeadowTeacherDashboard.swift`、`AutoChessCoordinator.swift`、`AutoChessWorldMapView.swift`、`TeacherBookGrantBar.swift`、`AutoChessSetupSheet.swift`）：教师端预览挂载 `MeadowTeacherMapInput`（支持 1:1 拖拽平移、双指捏合与滚轮缩放、点击命中，且拖拽发放图标时不冲突）；支持直接点击岔路选路、点击 3D 英雄或底栏卡片选中并显示金色 3D 选中环 + 浮动快捷控场卡（`⭐+1 / ⚡+1 / 🎲 / 全队`）、点击地标掷骰/开战；`TeacherBookGrantBar` 新增内联一键队伍/座号学生标签（点击联动镜头聚焦）；`AutoChessSetupSheet` 新增一键 `随机分队`。
+- **验证与测试副本**：`generate_xcode_project.py` + `validate_xcode_project.py`（114 Swift 源码）、`scripts/local-build.sh test`（`ProbeCore` 11/11、`ClassroomGameCoreTests` 73/73）、`MAC_OPEN=0 scripts/local-build.sh mac` + `codesign --verify --deep --strict` 全绿；隔离 `HOME=/tmp/voxel-demo-audit-home` 跑通两轮 `-autoChessVisualReview`（`autochess-voxel-audit-v5`，自动渲染真实 GPU 3D 战斗快照），经首轮审图将战斗 Boss/英雄/狼类修正为 `3/4` 斜向面向敌方与镜头、收紧 Boss 球形护盾（`0.96×`、`alpha 0.78`）并缩小抬高飞鸟（`0.18`），复检确认林地/天空岛单人/2 队/3 队/终局炎龙战斗舞台、双层球形护盾、3D 分队隔墙、环境生物与 HUD 对齐均清晰精致；已刷新并在隔离 `HOME=/tmp/autochess-live-test-home` 后台重启 `artifacts/ClassroomProbe-AutoChessTest.app`（同步更新 `artifacts/ClassroomProbe-VoxelDemo.app`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上手势实测 `MeadowTeacherMapInput` 拖拽/滚轮/捏合缩放手感、点击 3D 英雄快捷卡与双屏镜像战斗帧率峰值。
+
 ## 自走棋 3D 大地图去扭曲三平面悬崖、体素护壁岩台与 1.95× 漫游跟随镜头升级（2026-12-19，基于 `f1b2ec8`，未改版本号、未存档）
 
 响应用户反馈（「高低差边缘的纹理太扭曲了，地图整体太挤太局促，不要追求一屏显示所有的内容」），零改动 `GameCore` 与旧存档：

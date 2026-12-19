@@ -4,6 +4,13 @@ import ClassroomGameCore
 import MeadowWorldSupport
 import MeadowBattleSupport
 
+/// Transient teacher-only quick-control popover anchored above a clicked map hero or landmark.
+enum AutoChessMapControlPopover: Equatable {
+    case hero(studentID: String, teamIndex: Int)
+    case teamNode(teamIndex: Int, nodeID: Int)
+    case landmark(nodeID: Int)
+}
+
 /// Ephemeral toast displayed on the book top bar or stage when a milestone fires.
 struct AutoChessToast: Equatable, Identifiable {
     let id: UUID
@@ -147,9 +154,15 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var mapWalkTeamIndex: Int?
     @Published var mapWalkNodePath: [Int] = []
     @Published var mapWalkStartedAt = Date()
-    /// Transient 3D camera state (pan offset in world XY & overview toggle; never persisted).
+    /// Transient 3D camera state (pan offset in world XY, continuous zoom distance & overview toggle; never persisted).
     @Published var mapCameraPanOffset: SIMD2<Float> = .zero
+    @Published var mapCameraDistance: Float = AutoChessVoxelCamera.defaultCloseDistance
     @Published var mapCameraOverview: Bool = false
+    /// Transient teacher selection & direct map control popover (bidirectionally synced with grant bar).
+    @Published var selectedMapHeroID: String? = nil
+    @Published var selectedMapTeamIndex: Int? = nil
+    @Published var activeMapPopover: AutoChessMapControlPopover? = nil
+    var lastRenderedMapCamera = AutoChessVoxelCamera()
     /// Host callback to pop the right-side `QuizDock` picker when a dice skill / waystone triggers.
     var onOpenMapSkillQuizDock: ((Int, AutoChessDiceSkillKind) -> Void)?
 
@@ -214,6 +227,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     let choreographer = AutoChessBattleChoreographer()
     let worldMapController = AutoChessWorldMapController()
+    let combatStageController = AutoChessCombatStageController()
     let store: AutoChessSaveStore
     let catalog: GameCatalog = (try? GameCatalog.initial()) ?? (try! GameCatalog.initial())
 
@@ -332,8 +346,13 @@ final class AutoChessCoordinator: ObservableObject {
         active = false
         pendingBattleSummary = nil
         mapCameraPanOffset = .zero
+        mapCameraDistance = AutoChessVoxelCamera.defaultCloseDistance
         mapCameraOverview = false
+        selectedMapHeroID = nil
+        selectedMapTeamIndex = nil
+        activeMapPopover = nil
         worldMapController.reset()
+        combatStageController.reset()
         statusMessage = "已保存并退出自走棋测试模式"
     }
 
@@ -633,7 +652,9 @@ final class AutoChessCoordinator: ObservableObject {
         mapWalkTeamIndex = nil
         mapDiceDisplayFace = nil
         mapCameraPanOffset = .zero
+        mapCameraDistance = AutoChessVoxelCamera.defaultCloseDistance
         mapCameraOverview = false
+        activeMapPopover = nil
         let msg = "🗺️ 已重新生成一张全新随机大地图（各队行动点与本轮掷骰计数已保留）！"
         statusMessage = msg
         showToast(msg, tint: .teal)
@@ -882,9 +903,84 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
+    // MARK: - HD-2D Parity 3D Map Camera Pan / Zoom / Focus Controls
+
+    func panMap(byCanvasDelta delta: CGPoint) {
+        guard !marchActive, engine?.state.activeBattle == nil else { return }
+        if mapCameraOverview {
+            mapCameraOverview = false
+        }
+        let scale = lastRenderedMapCamera.worldSpanPerScreenPixel
+        let dx = -Float(delta.x) * scale
+        let dy = Float(delta.y) * scale * 1.15
+        mapCameraPanOffset = SIMD2(
+            max(-AutoChessVoxelCamera.maxPanX, min(AutoChessVoxelCamera.maxPanX, mapCameraPanOffset.x + dx)),
+            max(AutoChessVoxelCamera.minPanY, min(AutoChessVoxelCamera.maxPanY, mapCameraPanOffset.y + dy))
+        )
+    }
+
+    func zoomMap(byScale scaleFactor: CGFloat, anchor: CGPoint) {
+        guard !marchActive, engine?.state.activeBattle == nil, scaleFactor.isFinite, scaleFactor > 0.05 else { return }
+        let before = lastRenderedMapCamera.screenToWorld(anchor, z: 0)
+        let nextDist = max(58.0, min(156.0, mapCameraDistance / Float(scaleFactor)))
+        mapCameraDistance = nextDist
+        mapCameraOverview = nextDist >= 140.0
+        var preview = lastRenderedMapCamera
+        preview.distance = nextDist
+        let after = preview.screenToWorld(anchor, z: 0)
+        let drift = before - after
+        mapCameraPanOffset = SIMD2(
+            max(-AutoChessVoxelCamera.maxPanX, min(AutoChessVoxelCamera.maxPanX, mapCameraPanOffset.x + drift.x)),
+            max(AutoChessVoxelCamera.minPanY, min(AutoChessVoxelCamera.maxPanY, mapCameraPanOffset.y + drift.y))
+        )
+    }
+
+    func resetMapCamera() {
+        mapCameraPanOffset = .zero
+        mapCameraDistance = AutoChessVoxelCamera.defaultCloseDistance
+        mapCameraOverview = false
+        activeMapPopover = nil
+    }
+
+    func toggleMapOverview() {
+        mapCameraOverview.toggle()
+        if mapCameraOverview {
+            mapCameraDistance = AutoChessVoxelCamera.overviewDistance
+        } else {
+            mapCameraDistance = AutoChessVoxelCamera.defaultCloseDistance
+            mapCameraPanOffset = .zero
+        }
+        activeMapPopover = nil
+    }
+
+    func focusMap(onWorldXY targetXY: SIMD2<Float>) {
+        guard let eng = engine, let board = eng.state.mapBoard else { return }
+        let topology = AutoChessWorldTopology.build(config: eng.state.config, board: board)
+        let elevMap = AutoChessVoxelElevationMap.cached(for: topology)
+        let activeLane = selectedMapTeamIndex ?? mapWalkTeamIndex ?? mapDiceTeamIndex
+        let baseXY: SIMD2<Float> = {
+            if let nid = board.teamProgress[activeLane]?.currentNodeID,
+               let nw = elevMap.nodeByID[nid] {
+                return nw.pos + SIMD2(0, 2.5)
+            }
+            return elevMap.mapCentroidXY()
+        }()
+        mapCameraOverview = false
+        mapCameraDistance = min(mapCameraDistance, AutoChessVoxelCamera.defaultCloseDistance + 8.0)
+        mapCameraPanOffset = SIMD2(
+            max(-AutoChessVoxelCamera.maxPanX, min(AutoChessVoxelCamera.maxPanX, targetXY.x - baseXY.x)),
+            max(AutoChessVoxelCamera.minPanY, min(AutoChessVoxelCamera.maxPanY, targetXY.y - baseXY.y))
+        )
+    }
+
+    func dismissMapPopover() {
+        activeMapPopover = nil
+    }
+
     func pauseBattleForBook() {
         battlePausedForBook = true
         worldMapController.setPaused(true)
+        combatStageController.setPaused(true)
         battleTimer?.invalidate()
         battleTimer = nil
         choreographerTimer?.invalidate()
@@ -897,9 +993,11 @@ final class AutoChessCoordinator: ObservableObject {
         guard active, let eng = engine else { return }
         guard let battle = eng.state.activeBattle, !battle.finished else {
             worldMapController.setPaused(false)
+            combatStageController.setPaused(true)
             return
         }
         worldMapController.setPaused(true)
+        combatStageController.setPaused(false)
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         if let waiting = battle.lanes.first(where: \.shieldActive) {
             activeQuizLane = waiting.laneIndex
@@ -911,6 +1009,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     private func startBattleLoops() {
         worldMapController.setPaused(true)
+        combatStageController.setPaused(false)
         startChoreographerLoop()
         battleTimer?.invalidate()
         lastStepTime = ProcessInfo.processInfo.systemUptime
@@ -1062,9 +1161,11 @@ final class AutoChessCoordinator: ObservableObject {
         switch action {
         case .worldMap:
             worldMapController.setPaused(false)
+            combatStageController.setPaused(true)
             statusMessage = "已回到战役大地图，随时准备进军下一关"
         case .book:
             worldMapController.setPaused(true)
+            combatStageController.setPaused(true)
             onGoBook?()
         case .nextStage:
             if let nextStage = engine?.state.currentStage {

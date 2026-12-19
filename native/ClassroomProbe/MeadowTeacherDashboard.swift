@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 import ClassroomGameCore
 import MeadowWorldSupport
 import MeadowBattleSupport
@@ -234,6 +235,20 @@ private struct TeacherGamePreview:View {
                     MeadowTeacherMapInput(canBegin:game.canBeginMapGesture,canTap:game.canTapCanvas,
                         tap:{game.canvasTap($0,selectingNode:selectingNode)},
                         pan:game.canvasPan,zoom:{game.canvasZoom($0,anchor:$1)},hover:game.canvasHover)
+                } else if game.miniGame == nil && game.autoChess.active && !game.autoChess.wheelOpen && !game.autoChess.marchActive && !game.autoChess.showSettlement && game.autoChess.engine?.state.activeBattle == nil && !dropTargets.isDragging {
+                    MeadowTeacherMapInput(
+                        canBegin: { _ in !game.modalOpen },
+                        canTap: { _ in !game.modalOpen },
+                        tap: { pt in handleAutoChessMapTap(at: pt) },
+                        pan: { delta in game.autoChess.panMap(byCanvasDelta: delta) },
+                        zoom: { scale, anchor in game.autoChess.zoomMap(byScale: scale, anchor: anchor) },
+                        hover: { _ in }
+                    )
+                }
+            }
+            .overlay {
+                if game.miniGame == nil && game.autoChess.active && !game.autoChess.wheelOpen && !game.autoChess.marchActive && !game.autoChess.showSettlement && game.autoChess.engine?.state.activeBattle == nil {
+                    AutoChessMapTeacherOverlay(game: game, autoChess: game.autoChess)
                 }
             }
             .overlay{if dropTargets.isDragging,game.surface != .book,game.miniGame == nil,game.campaign?.engine.state.battle != nil {GameDropTargetOverlay(game:game)}}
@@ -245,6 +260,271 @@ private struct TeacherGamePreview:View {
             .overlay{LaserCapture(laser:game.laser)}
             .onAppear{game.previewVisibility(previewID,visible:true)}
             .onDisappear{game.previewVisibility(previewID,visible:false);game.canvasHover(nil)}
+    }
+
+    /// Direct click hit-testing on 1280×720 Auto-Chess 3D World Map (roster strip, fork rings, 3D heroes, landmarks).
+    private func handleAutoChessMapTap(at pt: CGPoint) {
+        let ac = game.autoChess
+        guard let eng = ac.engine else { return }
+        let state = eng.state
+        let topology = AutoChessWorldTopology.build(config: state.config, board: state.mapBoard)
+        let elevMap = AutoChessVoxelElevationMap.cached(for: topology)
+        let cam = ac.lastRenderedMapCamera
+
+        // 1. Bottom hero roster strip click -> select student & glide camera onto their 3D hero!
+        if pt.y >= 605, !state.heroes.isEmpty {
+            let count = state.heroes.count
+            let idx = max(0, min(count - 1, Int(((pt.x - 12.0) / (1256.0 / CGFloat(count))))))
+            let hero = state.heroes[idx]
+            game.grantRecipientsCustomized = true
+            game.grantDraft.recipients = [hero.id]
+            ac.selectedMapHeroID = hero.id
+            ac.selectedMapTeamIndex = state.config.mode.isTeamMode ? hero.teamIndex : 0
+            if let nid = state.mapBoard?.teamProgress[hero.teamIndex]?.currentNodeID,
+               let nw = elevMap.nodeByID[nid] {
+                ac.focusMap(onWorldXY: nw.pos)
+            }
+            ac.activeMapPopover = .hero(studentID: hero.id, teamIndex: hero.teamIndex)
+            return
+        }
+
+        // 2. Fork choice node/badge click -> immediately pick that branch!
+        if let board = state.mapBoard,
+           let forkTeam = board.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 }) {
+            for cid in forkTeam.pendingBranchChoices {
+                if let wp = elevMap.nodeWorldPoint(nodeID: cid) {
+                    let nodePt = cam.worldToScreen(wp)
+                    let badgePt = cam.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
+                    if hypot(pt.x - nodePt.x, pt.y - nodePt.y) <= 44 || hypot(pt.x - badgePt.x, pt.y - badgePt.y) <= 36 {
+                        ac.activeMapPopover = nil
+                        ac.chooseExpeditionBranch(teamIndex: forkTeam.teamIndex, targetNodeID: cid)
+                        return
+                    }
+                }
+            }
+        }
+
+        // 3. Direct 3D Hero click -> select student/team + golden halo + quick-action bar!
+        let actors = AutoChessWorldSquadOverlay.computeHeroActors(
+            autoChess: ac, topology: topology, elevationMap: elevMap, state: state, now: Date()
+        )
+        let heroHit = actors.compactMap { actor -> (VoxelMapHeroActor, CGFloat)? in
+            let sp = cam.worldToScreen(actor.worldPosition + SIMD3<Float>(0, 0, 1.1))
+            let d = hypot(pt.x - sp.x, pt.y - sp.y)
+            return d <= 30 ? (actor, d) : nil
+        }.min { $0.1 < $1.1 }
+        if let (hitActor, _) = heroHit, let hero = state.heroes.first(where: { $0.id == hitActor.id }) {
+            game.grantRecipientsCustomized = true
+            game.grantDraft.recipients = [hero.id]
+            ac.selectedMapHeroID = hero.id
+            ac.selectedMapTeamIndex = state.config.mode.isTeamMode ? hero.teamIndex : 0
+            ac.activeMapPopover = .hero(studentID: hero.id, teamIndex: hero.teamIndex)
+            return
+        }
+
+        // 4. Landmark / Node click -> team roll / battle gate / wonder preview!
+        if let board = state.mapBoard {
+            let nodeHit = board.nodes.compactMap { node -> (AutoChessMapNode, CGFloat)? in
+                guard let wp = elevMap.nodeWorldPoint(nodeID: node.id) else { return nil }
+                let sp = cam.worldToScreen(wp + SIMD3<Float>(0, 1.8, 1.6))
+                let d = hypot(pt.x - sp.x, pt.y - sp.y)
+                return d <= 46 ? (node, d) : nil
+            }.min { $0.1 < $1.1 }
+
+            if let (node, _) = nodeHit {
+                if let prog = board.teamProgress.values.first(where: { $0.currentNodeID == node.id }) {
+                    ac.selectedMapTeamIndex = prog.teamIndex
+                    ac.activeMapPopover = .teamNode(teamIndex: prog.teamIndex, nodeID: node.id)
+                } else {
+                    ac.activeMapPopover = .landmark(nodeID: node.id)
+                }
+                return
+            }
+        }
+
+        // 5. Empty ground click -> dismiss popover
+        ac.dismissMapPopover()
+    }
+}
+
+/// Teacher-only interactive overlay on top of the 3D Voxel World Map (never mirrored to external TV!).
+private struct AutoChessMapTeacherOverlay: View {
+    @ObservedObject var game: MeadowTeacherCoordinator
+    @ObservedObject var autoChess: AutoChessCoordinator
+
+    var body: some View {
+        GeometryReader { geo in
+            let rect = ClassroomCanvas.fitted(in: geo.size)
+            let scale = rect.width / ClassroomCanvas.size.width
+
+            ZStack(alignment: .topLeading) {
+                // Top-right icon-only camera controls (Overview toggle + Re-center)
+                HStack(spacing: 6) {
+                    if simd_length(autoChess.mapCameraPanOffset) > 1.0 || abs(autoChess.mapCameraDistance - AutoChessVoxelCamera.defaultCloseDistance) > 4.0 {
+                        Button {
+                            autoChess.resetMapCamera()
+                        } label: {
+                            Image(systemName: "scope")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Color.black.opacity(0.68), in: Circle())
+                                .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        autoChess.toggleMapOverview()
+                    } label: {
+                        Image(systemName: autoChess.mapCameraOverview ? "location.fill" : "map.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(autoChess.mapCameraOverview ? Color.yellow : .white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.68), in: Circle())
+                            .overlay(Circle().stroke(autoChess.mapCameraOverview ? Color.yellow.opacity(0.88) : Color.white.opacity(0.35), lineWidth: 1.2))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 14)
+                .padding(.trailing, 14)
+                .frame(width: rect.width, height: rect.height, alignment: .topTrailing)
+                .position(x: rect.midX, y: rect.midY)
+
+                // Compact floating quick-control card right above clicked hero or landmark
+                if let pop = autoChess.activeMapPopover, let eng = autoChess.engine {
+                    quickPopover(pop: pop, engine: eng, rect: rect, scale: scale)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func quickPopover(pop: AutoChessMapControlPopover, engine eng: AutoChessEngine, rect: CGRect, scale: CGFloat) -> some View {
+        let state = eng.state
+        let topology = AutoChessWorldTopology.build(config: state.config, board: state.mapBoard)
+        let elevMap = AutoChessVoxelElevationMap.cached(for: topology)
+        let cam = autoChess.lastRenderedMapCamera
+
+        switch pop {
+        case .hero(let studentID, let teamIndex):
+            if let hero = state.heroes.first(where: { $0.id == studentID }) {
+                let nodeID = state.mapBoard?.teamProgress[teamIndex]?.currentNodeID
+                let baseWP = nodeID.flatMap { elevMap.nodeWorldPoint(nodeID: $0) } ?? SIMD3(0, 0, 0)
+                let sp = cam.worldToScreen(baseWP + SIMD3<Float>(0, 0, 3.8))
+                let px = max(rect.minX + 120, min(rect.maxX - 120, rect.minX + sp.x * scale))
+                let py = max(rect.minY + 95, min(rect.maxY - 120, rect.minY + (sp.y - 38) * scale))
+                let ap = state.mapBoard?.teamProgress[teamIndex]?.actionPoints ?? 0
+                let isTeam = state.config.mode.isTeamMode
+                let tColor = isTeam ? AutoChessTeamTheme.color(for: teamIndex) : GameTheme.primary
+
+                HStack(spacing: 6) {
+                    Text(hero.name)
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Button {
+                        autoChess.grantManual(studentIDs: [hero.id], score: 1, batteries: 0)
+                        game.revision += 1
+                    } label: {
+                        Text("⭐+1").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(Color.orange, in: Capsule()).foregroundStyle(.white)
+                    }.buttonStyle(.plain)
+                    Button {
+                        autoChess.grantManual(studentIDs: [hero.id], score: 0, batteries: 1)
+                        game.revision += 1
+                    } label: {
+                        Text("⚡+1").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(Color.cyan, in: Capsule()).foregroundStyle(.black)
+                    }.buttonStyle(.plain)
+                    if ap > 0 && !autoChess.isMapWalking {
+                        Button {
+                            autoChess.rollExpeditionDice(forTeam: teamIndex)
+                        } label: {
+                            Text("🎲").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                                .background(tColor, in: Capsule()).foregroundStyle(.white)
+                        }.buttonStyle(.plain)
+                    }
+                    if isTeam {
+                        Button {
+                            let ids = state.heroes.filter { $0.teamIndex == teamIndex }.map(\.id)
+                            game.grantRecipientsCustomized = true
+                            game.grantDraft.recipients = Set(ids)
+                        } label: {
+                            Text("全队").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                                .background(Color.white.opacity(0.22), in: Capsule()).foregroundStyle(.white)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.84), in: Capsule())
+                .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.4))
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                .position(x: px, y: py)
+            }
+
+        case .teamNode(let teamIndex, let nodeID):
+            if let wp = elevMap.nodeWorldPoint(nodeID: nodeID) {
+                let sp = cam.worldToScreen(wp + SIMD3<Float>(0, 2.0, 4.6))
+                let px = max(rect.minX + 110, min(rect.maxX - 110, rect.minX + sp.x * scale))
+                let py = max(rect.minY + 95, min(rect.maxY - 120, rect.minY + (sp.y - 34) * scale))
+                let ap = state.mapBoard?.teamProgress[teamIndex]?.actionPoints ?? 0
+                let isTeam = state.config.mode.isTeamMode
+                let tColor = isTeam ? AutoChessTeamTheme.color(for: teamIndex) : Color.teal
+
+                HStack(spacing: 6) {
+                    Text(isTeam ? AutoChessTeamTheme.name(for: teamIndex) : "全班")
+                        .font(.caption.bold()).foregroundStyle(.white)
+                    Button {
+                        autoChess.rollExpeditionDice(forTeam: teamIndex)
+                    } label: {
+                        Text("🎲 掷骰(\(ap))").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(ap > 0 ? tColor : Color.gray, in: Capsule()).foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(ap <= 0 || autoChess.isMapWalking)
+                    Button {
+                        let ids = state.heroes.filter { !isTeam || $0.teamIndex == teamIndex }.map(\.id)
+                        game.grantRecipientsCustomized = true
+                        game.grantDraft.recipients = Set(ids)
+                    } label: {
+                        Text("选全队").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                            .background(Color.white.opacity(0.22), in: Capsule()).foregroundStyle(.white)
+                    }.buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.84), in: Capsule())
+                .overlay(Capsule().stroke(tColor, lineWidth: 1.4))
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                .position(x: px, y: py)
+            }
+
+        case .landmark(let nodeID):
+            if let node = state.mapBoard?.nodes.first(where: { $0.id == nodeID }),
+               let wp = elevMap.nodeWorldPoint(nodeID: nodeID) {
+                let sp = cam.worldToScreen(wp + SIMD3<Float>(0, 2.0, 5.2))
+                let px = max(rect.minX + 100, min(rect.maxX - 100, rect.minX + sp.x * scale))
+                let py = max(rect.minY + 95, min(rect.maxY - 120, rect.minY + (sp.y - 30) * scale))
+
+                HStack(spacing: 6) {
+                    Text("\(node.kind.icon) \(node.title)")
+                        .font(.caption.bold()).foregroundStyle(.white).lineLimit(1)
+                    if node.kind.isBattleGate {
+                        Button {
+                            autoChess.activeMapPopover = nil
+                            autoChess.enterBattle(stage: state.currentStage)
+                        } label: {
+                            Text("⚔️ 开战").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(Color.red, in: Capsule()).foregroundStyle(.white)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.84), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1.2))
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                .position(x: px, y: py)
+            }
+        }
     }
 }
 
