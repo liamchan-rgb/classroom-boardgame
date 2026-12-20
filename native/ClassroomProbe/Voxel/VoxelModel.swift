@@ -268,6 +268,168 @@ struct VoxelGrid {
         }
     }
 
+    // MARK: Organic 3D Sculpting Primitives
+
+    mutating func fillCapsule(
+        from a: SIMD3<Float>, to b: SIMD3<Float>,
+        rStart: Float, rEnd: Float,
+        shader: (Int, Int, Int, Float) -> VoxelCell?
+    ) {
+        let maxR = max(rStart, rEnd) + 0.5
+        let lo = simd_min(a, b) - SIMD3<Float>(repeating: maxR)
+        let hi = simd_max(a, b) + SIMD3<Float>(repeating: maxR)
+        let x0 = max(0, Int(floor(lo.x))), x1 = min(sizeX - 1, Int(ceil(hi.x)))
+        let y0 = max(0, Int(floor(lo.y))), y1 = min(sizeY - 1, Int(ceil(hi.y)))
+        let z0 = max(0, Int(floor(lo.z))), z1 = min(sizeZ - 1, Int(ceil(hi.z)))
+        guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+        let ab = b - a
+        let abLenSq = simd_length_squared(ab)
+        for z in z0...z1 {
+            let pz = Float(z) + 0.5
+            for y in y0...y1 {
+                let py = Float(y) + 0.5
+                for x in x0...x1 {
+                    let p = SIMD3<Float>(Float(x) + 0.5, py, pz)
+                    let t: Float
+                    if abLenSq > 1e-6 {
+                        t = min(1.0, max(0.0, simd_dot(p - a, ab) / abLenSq))
+                    } else {
+                        t = 0.0
+                    }
+                    let proj = a + ab * t
+                    let r = rStart + (rEnd - rStart) * t
+                    if simd_length_squared(p - proj) <= r * r {
+                        if let c = shader(x, y, z, t) {
+                            set(x, y, z, c)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    mutating func fillBezierTube(
+        p0: SIMD3<Float>, p1: SIMD3<Float>, p2: SIMD3<Float>,
+        r0: Float, r1: Float, steps: Int = 18,
+        shader: (Int, Int, Int, Float) -> VoxelCell?
+    ) {
+        let count = max(1, steps)
+        let inv = 1.0 / Float(count)
+        func eval(_ t: Float) -> SIMD3<Float> {
+            let u = 1.0 - t
+            return u * u * p0 + 2.0 * u * t * p1 + t * t * p2
+        }
+        var prev = p0
+        var prevR = r0
+        for i in 1...count {
+            let t0 = Float(i - 1) * inv
+            let t1 = Float(i) * inv
+            let next = eval(t1)
+            let nextR = r0 + (r1 - r0) * t1
+            fillCapsule(from: prev, to: next, rStart: prevR, rEnd: nextR) { x, y, z, localT in
+                let tGlobal = t0 + (t1 - t0) * localT
+                return shader(x, y, z, tGlobal)
+            }
+            prev = next
+            prevR = nextR
+        }
+    }
+
+    mutating func fillRotatedEllipsoid(
+        center: SIMD3<Float>, radii: SIMD3<Float>,
+        rotX: Float = 0, rotY: Float = 0, rotZ: Float = 0,
+        shader: (Int, Int, Int, Float) -> VoxelCell?
+    ) {
+        let maxR = max(radii.x, max(radii.y, radii.z)) + 0.5
+        let x0 = max(0, Int(floor(center.x - maxR))), x1 = min(sizeX - 1, Int(ceil(center.x + maxR)))
+        let y0 = max(0, Int(floor(center.y - maxR))), y1 = min(sizeY - 1, Int(ceil(center.y + maxR)))
+        let z0 = max(0, Int(floor(center.z - maxR))), z1 = min(sizeZ - 1, Int(ceil(center.z + maxR)))
+        guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+        let irx = 1.0 / max(radii.x, 0.001)
+        let iry = 1.0 / max(radii.y, 0.001)
+        let irz = 1.0 / max(radii.z, 0.001)
+        let cX = cos(-rotX), sX = sin(-rotX)
+        let cY = cos(-rotY), sY = sin(-rotY)
+        let cZ = cos(-rotZ), sZ = sin(-rotZ)
+        for z in z0...z1 {
+            let dz = Float(z) + 0.5 - center.z
+            for y in y0...y1 {
+                let dy = Float(y) + 0.5 - center.y
+                for x in x0...x1 {
+                    let dx = Float(x) + 0.5 - center.x
+                    // Inverse Z -> Y -> X rotation
+                    let x1 = dx * cZ - dy * sZ
+                    let y1 = dx * sZ + dy * cZ
+                    let z1 = dz
+                    let x2 = x1 * cY + z1 * sY
+                    let y2 = y1
+                    let z2 = -x1 * sY + z1 * cY
+                    let lx = x2
+                    let ly = y2 * cX - z2 * sX
+                    let lz = y2 * sX + z2 * cX
+                    let nx = lx * irx
+                    let ny = ly * iry
+                    let nz = lz * irz
+                    let distSq = nx * nx + ny * ny + nz * nz
+                    if distSq <= 1.0, let c = shader(x, y, z, sqrt(distSq)) {
+                        set(x, y, z, c)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rasterizes a solid slab triangle plate. Shader receives `(x, y, z, u, v)` where `proj ≈ (1 - u - v)*a + u*b + v*c`.
+    mutating func fillTrianglePlate(
+        a: SIMD3<Float>, b: SIMD3<Float>, c: SIMD3<Float>,
+        thickness: Float,
+        shader: (Int, Int, Int, Float, Float) -> VoxelCell?
+    ) {
+        let e1 = b - a
+        let e2 = c - a
+        let crossN = simd_cross(e1, e2)
+        let nLen = simd_length(crossN)
+        guard nLen > 1e-6 else { return }
+        let n = crossN / nLen
+        let d00 = simd_dot(e1, e1)
+        let d01 = simd_dot(e1, e2)
+        let d11 = simd_dot(e2, e2)
+        let denom = d00 * d11 - d01 * d01
+        guard abs(denom) > 1e-6 else { return }
+        let invDenom = 1.0 / denom
+
+        let pad = thickness + 0.5
+        let lo = simd_min(a, simd_min(b, c)) - SIMD3<Float>(repeating: pad)
+        let hi = simd_max(a, simd_max(b, c)) + SIMD3<Float>(repeating: pad)
+        let x0 = max(0, Int(floor(lo.x))), x1 = min(sizeX - 1, Int(ceil(hi.x)))
+        let y0 = max(0, Int(floor(lo.y))), y1 = min(sizeY - 1, Int(ceil(hi.y)))
+        let z0 = max(0, Int(floor(lo.z))), z1 = min(sizeZ - 1, Int(ceil(hi.z)))
+        guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+
+        for z in z0...z1 {
+            let pz = Float(z) + 0.5
+            for y in y0...y1 {
+                let py = Float(y) + 0.5
+                for x in x0...x1 {
+                    let pa = SIMD3<Float>(Float(x) + 0.5, py, pz) - a
+                    let planeDist = simd_dot(pa, n)
+                    guard abs(planeDist) <= thickness else { continue }
+                    let proj = pa - n * planeDist
+                    let d20 = simd_dot(proj, e1)
+                    let d21 = simd_dot(proj, e2)
+                    let u = (d11 * d20 - d01 * d21) * invDenom
+                    let v = (d00 * d21 - d01 * d20) * invDenom
+                    let w = 1.0 - u - v
+                    if u >= -0.05 && v >= -0.05 && w >= -0.05 {
+                        if let cell = shader(x, y, z, min(1.0, max(0.0, u)), min(1.0, max(0.0, v))) {
+                            set(x, y, z, cell)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func hashNoise(_ x: Int, _ y: Int, _ z: Int = 0) -> Float {
         var h = UInt32(bitPattern: Int32(truncatingIfNeeded: x &* 374761393 &+ y &* 668265263 &+ z &* 2147483647))
         h = (h ^ (h >> 13)) &* 1274126177

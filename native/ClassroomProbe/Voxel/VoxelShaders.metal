@@ -257,21 +257,18 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             float wind = isAtk ? (smoothstep(0.0, 0.42, a) * (1.0 - smoothstep(0.42, 0.56, a))) : 0.0;
             float slam = isAtk ? (smoothstep(0.40, 0.56, a) * (1.0 - smoothstep(0.68, 1.0, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-            if (abs(p.x) > 5.8 && p.z > 3.5 && p.z < 18.5) {
-                float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float idleSw = sin(cyc + sx * 0.8) * 0.18;
-                float armAng = -2.25 * wind - 0.68 * slam + sx * 0.32 * hurt;
-                p = voxelRotX(p, float3(sx * 7.5, -0.2, 14.5), idleSw + armAng);
-            }
-            if (p.z > 4.5) {
-                float u = clamp((p.z - 4.5) / 10.0, 0.0, 1.0);
+            if (p.z > 3.6) {
+                float u = clamp((p.z - 3.6) / 10.0, 0.0, 1.0);
+                float wTorso = smoothstep(3.6, 6.2, p.z);
+                float sway = sin(cyc * 0.55) * 0.055;
                 p.z += breathe * u;
-                p = voxelRotX(p, float3(0.0, 0.0, 5.5), -0.36 * wind + 0.52 * slam - 0.48 * hurt);
-                p = voxelRotZ(p, float3(0.0, 0.0, 5.5), sin(t * 52.0 + phase) * 0.26 * hurt);
-                p.x *= (1.0 + sin(cyc) * 0.030 * u);
+                p = voxelRotX(p, float3(0.0, 0.0, 5.2), (-0.34 * wind + 0.52 * slam - 0.38 * hurt) * wTorso);
+                p = voxelRotZ(p, float3(0.0, 0.0, 5.2), (sway + sin(t * 52.0 + phase) * 0.14 * hurt) * wTorso);
+                float chestExpand = 1.0 + sin(cyc) * 0.025 * u + 0.05 * wind * u;
+                p.x *= chestExpand;
             }
-            p.z += 1.35 * wind - 0.45 * slam;
-            p.y += -1.65 * slam + 1.25 * hurt;
+            p.z += 1.65 * wind - 0.85 * slam;
+            p.y += -2.35 * slam + 1.35 * hurt;
         }
     } else if (mode > 3.5 && mode < 4.5) {
         // Mode 4: Quadruped Beast (Wolf/Boar 12x14x11, origin (-6,-7,0), front +Y)
@@ -382,9 +379,10 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
             float wind = isAtk ? (smoothstep(0.0, 0.38, a) * (1.0 - smoothstep(0.38, 0.52, a))) : 0.0;
             float slam = isAtk ? (smoothstep(0.38, 0.56, a) * (1.0 - smoothstep(0.75, 1.0, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-            if (abs(p.x) > 5.0 && p.y > 0.8 && p.z > 8.0) {
+            if (abs(p.x) > 4.4 && p.y > 0.2 && p.z > 6.8) {
                 float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float wingAng = sin(cyc * 1.65) * 0.52 + 0.88 * wind - 0.35 * slam;
+                float wWing = smoothstep(4.4, 5.8, abs(p.x)) * smoothstep(0.2, 1.8, p.y) * smoothstep(6.8, 9.2, p.z);
+                float wingAng = (sin(cyc * 1.65) * 0.50 + 0.82 * wind - 0.32 * slam) * wWing;
                 p = voxelRotY(p, float3(sx * 5.2, 2.5, 13.5), -sx * wingAng);
             }
             if (p.z > 4.0) {
@@ -412,9 +410,10 @@ static float3 voxelApplyLocalMotion(VoxelVertexIn v, constant VoxelFrameUniforms
                 float legSide = p.x >= 0.0 ? 1.0 : -1.0;
                 p = voxelRotX(p, float3(0.0, 0.0, 3.6), sC * legSide * 0.72 * move);
             }
-            if (abs(p.x) > 3.2 && p.z > 3.2 && p.z < 11.5) {
+            if (abs(p.x) > 2.8 && p.z > 2.8) {
                 float sx = p.x >= 0.0 ? 1.0 : -1.0;
-                float swing = -sC * sx * 0.58 * move - (sx > 0.0 ? atk * 1.65 : atk * 0.75);
+                float wArm = smoothstep(2.8, 4.0, abs(p.x)) * smoothstep(2.8, 4.2, p.z) * (1.0 - smoothstep(11.8, 14.5, p.z));
+                float swing = (-sC * sx * 0.54 * move - (sx > 0.0 ? atk * 1.45 : atk * 0.65)) * wArm;
                 p = voxelRotX(p, float3(sx * 3.5, 0.0, 8.8), swing);
             }
             if (p.z >= 3.6) {
