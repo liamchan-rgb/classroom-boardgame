@@ -24,15 +24,20 @@ struct ClassroomProbeApp: App {
     }
     var body: some Scene {
         WindowGroup {
-            TeacherHost()
-                .ignoresSafeArea()
-                .onChange(of: scenePhase) { _, phase in
-                    if phase != .active {
-                        MeadowCampaignSession.flushPendingSaves()
-                        TeacherSession.shared.pause(.background,enabled:true)
-                        TeacherSession.shared.concealNotes()
-                    } else {TeacherSession.shared.pause(.background,enabled:false)}
-                }
+            if ProcessInfo.processInfo.arguments.contains("-artReviewBench") {
+                VoxelArtReviewBenchView(onClose: nil)
+                    .ignoresSafeArea()
+            } else {
+                TeacherHost()
+                    .ignoresSafeArea()
+                    .onChange(of: scenePhase) { _, phase in
+                        if phase != .active {
+                            MeadowCampaignSession.flushPendingSaves()
+                            TeacherSession.shared.pause(.background,enabled:true)
+                            TeacherSession.shared.concealNotes()
+                        } else {TeacherSession.shared.pause(.background,enabled:false)}
+                    }
+            }
         }
         #if targetEnvironment(macCatalyst)
         // One teacher console only: no File ▸ New Window (a second console would fight over the game view).
@@ -320,6 +325,9 @@ final class ClassroomAppDelegate: NSObject, UIApplicationDelegate {
         }
         if let idx = args.firstIndex(of: "-miniGameVisualReview"), idx + 1 < args.count {
             MiniGameVisualAudit.runAndExit(outputDirectory: args[idx + 1])
+        }
+        if let idx = args.firstIndex(of: "-artReviewBenchAudit"), idx + 1 < args.count {
+            VoxelArtReviewBenchAudit.runAndExit(outputDirectory: args[idx + 1])
         }
         return true
     }

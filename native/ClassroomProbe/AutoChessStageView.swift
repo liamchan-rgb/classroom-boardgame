@@ -3272,6 +3272,13 @@ struct AutoChessTeacherBattleBar: View {
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .cyan))
 
+                        Button {
+                            game.openArtReviewBench(initialCategory: activeBattle != nil ? .stages : .monsters)
+                        } label: {
+                            Label("审核台", systemImage: "square.grid.2x2.fill")
+                        }
+                        .buttonStyle(GlassIconButtonStyle(tint: .mint))
+
                         Spacer(minLength: 0)
 
                         Button(role: .destructive) {

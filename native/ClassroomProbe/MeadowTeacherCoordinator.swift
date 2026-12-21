@@ -1175,6 +1175,13 @@ final class MeadowTeacherCoordinator:ObservableObject {
         screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1180,height:780)
         presenter.present(screen,animated:true)
     }
+    /// 3D 体素美术审核台：一站式浏览、筛选、360° 旋转检视全部 3D 角色、怪物/Boss、场地舞台、建筑、生态、道具与特效。
+    func openArtReviewBench(initialCategory: VoxelArtCategory = .monsters){
+        guard !busy,!modalOpen,let presenter=presentationHost else{return}
+        let screen=UIHostingController(rootView:VoxelArtReviewBenchView(initialCategory:initialCategory,onClose:{[weak self] in self?.presentationHost?.dismiss(animated:true)}))
+        screen.modalPresentationStyle = .formSheet;screen.preferredContentSize=CGSize(width:1360,height:880)
+        presenter.present(screen,animated:true)
+    }
     func loadJourney(_ save:MeadowCampaignSave)throws {
         guard !busy else{throw GameError("请等待动作结束。")}
         try save.validate()
