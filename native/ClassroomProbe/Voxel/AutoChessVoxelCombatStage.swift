@@ -515,6 +515,8 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         meshLibrary["woodBridge"] = makeGPU(VoxelSculptedLibrary.buildWoodArchBridge())
         meshLibrary["skyBridge"] = makeGPU(VoxelSculptedLibrary.buildSkyMarbleBridge())
         meshLibrary["campTent"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "CampTent", role: .camp, theme: .meadow))
+        meshLibrary["campPalisade"] = makeGPU(VoxelSculptedLibrary.buildCampTimberPalisade())
+        meshLibrary["campPlinth"] = makeGPU(VoxelSculptedLibrary.buildCampSteppingPlinth())
         meshLibrary["watchtower"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "NodeCombatTower", role: .elite, theme: .meadow))
         meshLibrary["shrine"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "Shrine", role: .wonder, theme: .meadow))
         meshLibrary["waystone"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "Waystone", role: .wonder, theme: .meadow))
@@ -681,20 +683,49 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         }()
 
         func brookCenterY(_ wx: Float) -> Float {
-            16.2 + sin(wx * 0.085 + phase * 0.35) * 1.65
+            14.8 + sin(wx * 0.085 + phase * 0.35) * 1.95
         }
         func brookHalfWidth(_ wx: Float) -> Float {
-            2.9 + 0.65 * sin(wx * 0.14 + 0.8)
+            3.35 + 0.72 * sin(wx * 0.14 + 0.8)
+        }
+        func roadCenterY(_ wx: Float) -> Float {
+            -2.4 + sin(wx * 0.08 + 0.4) * 2.5
         }
         func skyIslandAlpha(_ wx: Float, _ wy: Float) -> Float {
-            let main = Self.smoothstep(1.05, 0.84, hypot(wx / 32.5, (wy + 0.5) / 16.5))
-            let leftIso = Self.smoothstep(1.08, 0.82, hypot((wx + 31.0) / 8.8, (wy - 11.5) / 6.5))
-            let rightIso = Self.smoothstep(1.08, 0.82, hypot((wx - 31.0) / 8.8, (wy - 11.5) / 6.5))
-            let northIso = Self.smoothstep(1.08, 0.82, hypot(wx / 10.5, (wy - 22.0) / 6.8))
-            return max(main, max(leftIso, max(rightIso, northIso)))
+            if env == .skyBastionSanctum {
+                // Stepped rectilinear white-marble citadel courtyard + satellite wings
+                let court = Self.smoothstep(1.06, 0.86, max(abs(wx) / 28.8, abs(wy + 0.6) / 13.8))
+                let westWing = Self.smoothstep(1.06, 0.84, max(abs(wx + 31.0) / 8.8, abs(wy - 11.5) / 6.8))
+                let eastWing = Self.smoothstep(1.06, 0.84, max(abs(wx - 31.0) / 8.8, abs(wy - 11.5) / 6.8))
+                let northKeep = Self.smoothstep(1.06, 0.84, max(abs(wx) / 12.2, abs(wy - 22.0) / 7.2))
+                return max(court, max(westWing, max(eastWing, northKeep)))
+            }
+            // Asymmetric interconnected floating archipelago (NOT an oval pancake!)
+            let mainCenter = Self.smoothstep(1.06, 0.84, max(abs(wx) / 26.5, abs(wy + 0.8) / 12.2))
+            let westProm = Self.smoothstep(1.06, 0.82, max(abs(wx + 24.5) / 10.5, abs(wy + 4.2) / 9.2))
+            let eastProm = Self.smoothstep(1.06, 0.82, max(abs(wx - 24.5) / 10.8, abs(wy - 1.2) / 9.8))
+            let leftIso = Self.smoothstep(1.08, 0.82, hypot((wx + 32.0) / 9.0, (wy - 12.2) / 6.8))
+            let rightIso = Self.smoothstep(1.08, 0.82, hypot((wx - 31.8) / 9.2, (wy - 12.5) / 7.0))
+            let northIso = Self.smoothstep(1.08, 0.82, max(abs(wx) / 11.8, abs(wy - 22.2) / 6.8))
+            return max(mainCenter, max(westProm, max(eastProm, max(leftIso, max(rightIso, northIso)))))
         }
 
-        // 1. 512×384 terrainMask (R=arena apron path, G=colosseum stone terrace, B=meadow brook/pond depth, A=island alpha)
+        // Per-environment ground style passed to VoxelShaders.metal via tu.bossPoints[2].x:
+        //   0 = open wilderness / road / sky archipelago (NO oval ring!)
+        //   1 = rectilinear stone courtyard / shrine terrace / fortress court / sky citadel
+        //   2 = volcanic obsidian causeway + branching magma fissures
+        let groundStyle: Float = {
+            switch env {
+            case .meadowRiverside, .meadowAutumnOutpost, .skyCelestialDais:
+                return 0.0
+            case .meadowBlossomShrine, .meadowHighlandTower, .skyBastionSanctum:
+                return 1.0
+            case .meadowObsidianSanctum:
+                return 2.0
+            }
+        }()
+
+        // 1. 512×384 terrainMask (R=organic road/causeway, G=rectilinear terrace/court, B=brook/pond depth, A=island alpha)
         let maskW = 512, maskH = 384
         var maskBytes = [UInt8](repeating: 0, count: maskW * maskH * 4)
         for my in 0..<maskH {
@@ -703,21 +734,69 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             for mx in 0..<maskW {
                 let u = Float(mx) / Float(maskW - 1)
                 let wx = minX + u * spanX
-                let dArena = hypot(wx / 28.0, (wy + 2.0) / 12.2)
-                let plazaCov = Self.smoothstep(1.05, 0.78, dArena)
-                let northPath = Self.smoothstep(4.2, 2.0, abs(wx)) * Self.smoothstep(-2.0, 2.0, wy) * Self.smoothstep(28.0, 22.0, wy)
-                let campApron = Self.smoothstep(7.5, 4.2, hypot(wx + 24.5, wy - 9.5))
-                let roadCov = max(northPath * 0.88, campApron * 0.82)
+                var roadCov: Float = 0
+                var plazaCov: Float = 0
                 var wDepth: Float = 0
-                if hasBrook {
+
+                switch env {
+                case .meadowRiverside:
+                    // Open grassy forest glade + curving country road + bridge approach (NO oval stone floor!)
+                    let mainRoad = Self.smoothstep(5.4, 2.8, abs(wy - roadCenterY(wx)))
+                    let bridgeApproach = Self.smoothstep(4.2, 2.1, abs(wx)) * Self.smoothstep(-5.0, 0.5, wy) * Self.smoothstep(28.0, 21.0, wy)
+                    let campApron = Self.smoothstep(7.8, 4.4, hypot(wx + 24.5, wy - 8.8))
+                    roadCov = max(mainRoad * 0.88, max(bridgeApproach * 0.90, campApron * 0.78))
                     let bDist = abs(wy - brookCenterY(wx))
                     let hw = brookHalfWidth(wx)
-                    wDepth = Self.smoothstep(hw + 1.15, hw * 0.25, bDist)
-                } else if env == .meadowBlossomShrine {
-                    // Serene lotus pond behind right wing of the blossom shrine
-                    let dPond = hypot((wx - 17.5) / 11.5, (wy - 17.5) / 4.4)
-                    wDepth = Self.smoothstep(1.08, 0.42, dPond)
+                    wDepth = Self.smoothstep(hw + 1.25, hw * 0.25, bDist)
+
+                case .meadowAutumnOutpost:
+                    // Wide curving amber frontier highway + compact rectangular outpost yard before north watchtower
+                    let hwy = Self.smoothstep(7.6, 4.4, abs(wy - (-1.8 + sin(wx * 0.055) * 2.4)))
+                    let northSpur = Self.smoothstep(4.8, 2.4, abs(wx)) * Self.smoothstep(-2.0, 2.5, wy) * Self.smoothstep(18.0, 12.0, wy)
+                    roadCov = max(hwy * 0.90, northSpur * 0.86)
+                    let yardDist = max(abs(wx) / 12.0, abs(wy - 11.8) / 5.2)
+                    plazaCov = Self.smoothstep(1.06, 0.78, yardDist) * 0.88
+
+                case .meadowBlossomShrine:
+                    // Crisp rectangular sakura shrine courtyard + straight garden path + serene curved NE lotus pond
+                    let rectCourt = max(abs(wx) / 23.8, abs(wy + 1.5) / 9.6)
+                    plazaCov = Self.smoothstep(1.06, 0.82, rectCourt)
+                    let northWalk = Self.smoothstep(4.0, 1.9, abs(wx + 2.5)) * Self.smoothstep(5.0, 8.5, wy) * Self.smoothstep(22.0, 17.0, wy)
+                    let westLanternWalk = Self.smoothstep(3.4, 1.6, abs(wy + 1.5)) * Self.smoothstep(34.0, 24.0, abs(wx))
+                    roadCov = max(northWalk * 0.92, westLanternWalk * 0.80)
+                    let dPond = hypot((wx - 17.5) / 12.2, (wy - 16.5) / 5.2)
+                    wDepth = Self.smoothstep(1.08, 0.40, dPond)
+
+                case .meadowHighlandTower:
+                    // Wide rectangular weathered flagstone fortress court framed by straight rampart wall
+                    let rectCourt = max(abs(wx) / 26.0, abs(wy + 1.5) / 10.2)
+                    plazaCov = Self.smoothstep(1.05, 0.84, rectCourt)
+                    let gatePath = Self.smoothstep(4.6, 2.2, abs(wx)) * Self.smoothstep(6.0, 10.0, wy) * Self.smoothstep(24.0, 18.0, wy)
+                    roadCov = gatePath * 0.88
+
+                case .meadowObsidianSanctum:
+                    // Rectangular obsidian temple causeway leading straight north to the dark sanctum
+                    let causeway = max(abs(wx) / 25.5, abs(wy + 1.2) / 10.4)
+                    plazaCov = Self.smoothstep(1.05, 0.84, causeway)
+                    let altarStep = Self.smoothstep(5.6, 2.8, abs(wx)) * Self.smoothstep(5.0, 9.0, wy) * Self.smoothstep(25.0, 19.0, wy)
+                    roadCov = altarStep * 0.94
+
+                case .skyCelestialDais:
+                    // Straight white-marble cross-promenade linking asymmetric sky archipelago (NO oval pancake floor!)
+                    let horizWalk = Self.smoothstep(7.8, 5.0, abs(wy + 1.2)) * Self.smoothstep(31.5, 25.0, abs(wx))
+                    let northWalk = Self.smoothstep(4.6, 2.4, abs(wx)) * Self.smoothstep(-9.0, -4.0, wy) * Self.smoothstep(25.0, 19.0, wy)
+                    let wingWalkL = Self.smoothstep(3.8, 1.8, abs((wy - 3.8) + (wx + 20.0) * 0.55)) * Self.smoothstep(14.0, 8.0, abs(wx + 20.0))
+                    let wingWalkR = Self.smoothstep(3.8, 1.8, abs((wy - 3.8) - (wx - 20.0) * 0.55)) * Self.smoothstep(14.0, 8.0, abs(wx - 20.0))
+                    roadCov = max(horizWalk * 0.90, max(northWalk * 0.92, max(wingWalkL * 0.72, wingWalkR * 0.72)))
+
+                case .skyBastionSanctum:
+                    // Rectilinear white-marble citadel courtyard with straight ceremonial north approach
+                    let rectCourt = max(abs(wx) / 25.0, abs(wy + 1.2) / 10.2)
+                    plazaCov = Self.smoothstep(1.05, 0.84, rectCourt)
+                    let northApproach = Self.smoothstep(5.0, 2.4, abs(wx)) * Self.smoothstep(6.0, 9.5, wy) * Self.smoothstep(24.0, 19.0, wy)
+                    roadCov = northApproach * 0.92
                 }
+
                 let iAlpha: Float = isSky ? skyIslandAlpha(wx, wy) : 1.0
                 let idx = (my * maskW + mx) * 4
                 maskBytes[idx]     = UInt8(max(0, min(255, Int((roadCov * 255).rounded()))))
@@ -744,16 +823,16 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 let isSide = Self.smoothstep(22.5, 25.5, abs(wx)) * Self.smoothstep(5.5, 8.5, wy)
                 return isNorth * 1.45 + isSide * 0.95
             }
-            let backRise: Float = env == .meadowHighlandTower ? 6.2 : (isFinal ? 4.8 : 3.8)
-            let back = Self.smoothstep(env == .meadowHighlandTower ? 15.5 : 19.0, 38.0, wy) * backRise
-            let side = Self.smoothstep(30.0, 46.0, abs(wx)) * (env == .meadowHighlandTower ? 3.0 : 1.8)
+            let backRise: Float = env == .meadowHighlandTower ? 6.8 : (isFinal ? 5.0 : 3.8)
+            let back = Self.smoothstep(env == .meadowHighlandTower ? 13.5 : 18.5, 38.0, wy) * backRise
+            let side = Self.smoothstep(30.0, 46.0, abs(wx)) * (env == .meadowHighlandTower ? 3.2 : 1.8)
             var h = back + side
             if hasBrook {
                 let bDist = abs(wy - brookCenterY(wx))
                 let hw = brookHalfWidth(wx)
                 h -= Self.smoothstep(hw + 1.0, hw * 0.35, bDist) * 0.78
             } else if env == .meadowBlossomShrine {
-                let dPond = hypot((wx - 17.5) / 11.5, (wy - 17.5) / 4.4)
+                let dPond = hypot((wx - 17.5) / 12.2, (wy - 16.5) / 5.2)
                 h -= Self.smoothstep(1.06, 0.45, dPond) * 0.72
             }
             return h
@@ -811,19 +890,25 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         let parapetKey = isFinal ? "parapetFinal" : (isSky ? "parapetSky" : "parapetMeadow")
 
         if isSky {
-            // Main sculpted floating island dais + 3 staggered floating satellite islets!
-            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0, -0.5, -0.35)) * Self.scale3(2.95, 1.55, 0.85), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            // Main sculpted floating island dais (rectangular citadel vs asymmetric archipelago) + 3 satellite islets!
+            if env == .skyBastionSanctum {
+                props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0, -0.6, -0.35)) * Self.scale3(2.80, 1.46, 0.85), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            } else {
+                props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0, -0.8, -0.35)) * Self.scale3(2.45, 1.28, 0.82), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(-24.5, -4.2, -0.30)) * Self.scale3(1.02, 0.86, 0.76), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(24.5, 1.2, -0.30)) * Self.scale3(1.06, 0.90, 0.78), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            }
             // Satellite islets (left, right, north)
-            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(-31.0, 11.5, 0.55)) * Self.scale3(0.84, 0.62, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(31.0, 11.5, 0.55)) * Self.scale3(0.84, 0.62, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0.0, 22.0, 1.05)) * Self.scale3(1.02, 0.66, 0.62), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(-32.0, 12.2, 0.55)) * Self.scale3(0.86, 0.65, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(31.8, 12.5, 0.55)) * Self.scale3(0.88, 0.66, 0.58), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+            props.append(VoxelCombatProp(meshKey: "islandBase", model: Self.translation(SIMD3(0.0, 22.2, 1.05)) * Self.scale3(1.06, 0.68, 0.62), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
 
-            // Pitched 3D marble sky bridges linking satellite islets to the celestial arena!
+            // Pitched 3D marble sky bridges linking satellite islets to the celestial terrace!
             props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(-21.5, 9.2, 0.42)) * Self.rotationZ(-0.22) * Self.rotationY(0.10) * Self.scale3(0.58, 0.54, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(21.5, 9.2, 0.42)) * Self.rotationZ(0.22) * Self.rotationY(-0.10) * Self.scale3(0.58, 0.54, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             props.append(VoxelCombatProp(meshKey: "skyBridge", model: Self.translation(SIMD3(0, 15.2, 0.62)) * Self.rotationZ(Float.pi * 0.5) * Self.rotationY(-0.12) * Self.scale3(0.60, 0.54, 0.44), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
 
-            // Cascading translucent waterfalls on front edges & side islets
+            // Cascading translucent waterfalls on edges & side islets
             for (wx, wy, wz, sc) in [(-24.0, -14.8, 0.0, 0.46), (24.0, -14.8, 0.0, 0.46), (-32.0, 6.2, 0.7, 0.36), (32.0, 6.2, 0.7, 0.36)] as [(Float, Float, Float, Float)] {
                 props.append(VoxelCombatProp(meshKey: "skyWaterfall", model: Self.translation(SIMD3(wx, wy, wz)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.28, castsShadow: false))
             }
@@ -838,12 +923,19 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                 props.append(VoxelCombatProp(meshKey: "cloud", model: Self.translation(SIMD3(cc.0, cc.1, cc.2)) * Self.scale(cc.3), isCloud: true, cloudPhase: Float(idx) * 1.17, emissiveBoost: 0, castsShadow: false))
             }
 
-            // Twin framing marble colonnade arches leaving the central north sky-bridge vista wide open!
-            for (ax, ay, yaw, sc) in [(-15.2, 10.8, 0.22, 0.42), (15.2, 10.8, -0.22, 0.42)] as [(Float, Float, Float, Float)] {
-                props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ax, ay, 0)) * Self.rotationZ(yaw) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true))
+            // Straight marble colonnade / sky balustrades (NO curved oval parapet ring!)
+            for (ax, ay, sc) in [(-16.0, 10.6, 0.40), (16.0, 10.6, 0.40)] as [(Float, Float, Float)] {
+                props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ax, ay, 0)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true))
             }
-            for (px, py, yaw) in [(-24.2, 8.8, 0.42), (-7.8, 11.4, 0.08), (7.8, 11.4, -0.08), (24.2, 8.8, -0.42)] as [(Float, Float, Float)] {
-                props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, py, 0)) * Self.rotationZ(yaw) * Self.scale3(0.46, 0.38, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
+            if env == .skyBastionSanctum {
+                for px: Float in [-23.8, -8.2, 8.2, 23.8] {
+                    props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, 10.8, 0)) * Self.scale3(0.48, 0.36, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
+                }
+            } else {
+                // Airy open-terrace sky crystal pillars framing the promenade bridges!
+                for (px, py) in [(-24.0, 10.2), (-9.0, 10.4), (9.0, 10.4), (24.0, 10.2)] as [(Float, Float)] {
+                    props.append(VoxelCombatProp(meshKey: "pillarSky", model: Self.translation(SIMD3(px, py, 0)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.45, castsShadow: true))
+                }
             }
 
             // Satellite islet trees, crystal spires & optional Sky Bastion/Sanctum citadel landmark!
@@ -858,60 +950,48 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                    (-8.5, 24.5, 1.45, "tree:skySakura", 0.36), (8.5, 24.5, 1.45, "tree:skyGold", 0.38)]
                 : [(-33.5, 13.0, 0.95, "tree:skyGold", 0.38), (-28.5, 13.2, 0.95, "tree:skySakura", 0.34),
                    (28.5, 13.2, 0.95, "tree:skySakura", 0.35), (33.5, 12.8, 0.95, "tree:skyGold", 0.38),
-                   (-5.5, 24.0, 1.45, "tree:skySakura", 0.38), (5.5, 24.0, 1.45, "tree:skyGold", 0.40)]
+                   (-5.5, 24.0, 1.45, "tree:skySakura", 0.38), (5.5, 24.0, 1.45, "tree:skyGold", 0.40),
+                   (-30.0, -3.5, 0.0, "tree:skyGold", 0.34), (30.5, 2.5, 0.0, "tree:skySakura", 0.34)]
             for (i, t) in isletTrees.enumerated() {
                 props.append(VoxelCombatProp(meshKey: t.3, model: Self.translation(SIMD3(t.0, t.1, t.2)) * Self.rotationZ(Float(i) * 1.3) * Self.scale(t.4), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
             for (cx, cy, cz, sc) in [(-20.5, 10.6, 0.0, 0.34), (20.5, 10.6, 0.0, 0.34), (-30.0, 10.5, 0.95, 0.32), (30.0, 10.5, 0.95, 0.32), (0.0, 23.0, 1.45, 0.40)] as [(Float, Float, Float, Float)] {
                 props.append(VoxelCombatProp(meshKey: "skyCrystal", model: Self.translation(SIMD3(cx, cy, cz)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.52, castsShadow: true))
             }
-            // Waving celestial banners flanking the arches
+            // Waving celestial banners flanking the north promenade
             for (i, bx) in ([-12.2, 12.2, -22.2, 22.2] as [Float]).enumerated() {
                 let teamIdx = i % max(1, snap.teamIndices.count)
-                let by: Float = abs(bx) > 15 ? 8.8 : 11.2
-                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(teamIdx), model: Self.translation(SIMD3(bx, by, 0)) * Self.rotationZ(bx < 0 ? 0.14 : -0.14) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.22, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.4))
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(teamIdx), model: Self.translation(SIMD3(bx, 10.6, 0)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.22, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.4))
             }
         } else {
-            // Meadow Colosseum & Final Boss Volcanic Sanctum!
-            // 1. Twin grand stone arches framing an open sunlit bridge vista (+ obsidian center arch for Final Boss)
-            let archList: [(Float, Float, Float, Float)] = isFinal
-                ? [(-15.5, 10.8, 0.22, 0.40), (0.0, 12.4, 0.0, 0.46), (15.5, 10.8, -0.22, 0.40)]
-                : [(-14.6, 11.0, 0.18, 0.42), (14.6, 11.0, -0.18, 0.42)]
-            for ar in archList {
-                props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ar.0, ar.1, 0)) * Self.rotationZ(ar.2) * Self.scale(ar.3), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.58 : 0.42, castsShadow: true))
-            }
-            let parapetArc: [(Float, Float, Float)] = isFinal
-                ? [(-23.2, 8.2, 0.46), (-8.0, 11.6, 0.09), (8.0, 11.6, -0.09), (23.2, 8.2, -0.46), (-29.2, 2.0, 1.05), (29.2, 2.0, -1.05)]
-                : [(-7.4, 11.6, 0.08), (7.4, 11.6, -0.08), (22.6, 8.6, -0.44), (-29.2, 2.0, 1.05), (29.2, 2.0, -1.05)]
-            for p in parapetArc {
-                props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(p.0, p.1, 0)) * Self.rotationZ(p.2) * Self.scale3(0.45, 0.38, 0.34), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.42 : 0.20, castsShadow: true))
-            }
-
-            // 2. Waving Battle Banners flanking hero & monster sides
-            let bSpots: [(Float, Float, Int)] = [(-19.8, 9.6, 0), (-10.8, 11.6, 0), (10.8, 11.6, max(0, snap.teamIndices.count - 1)), (19.8, 9.6, max(0, snap.teamIndices.count - 1))]
+            // Distinct Non-Circular Meadow Battlefields & Volcanic Causeway!
+            // Waving Battle Banners flanking hero & monster sides
+            let bSpots: [(Float, Float, Int)] = [(-19.8, 10.0, 0), (-10.8, 11.4, 0), (10.8, 11.4, max(0, snap.teamIndices.count - 1)), (19.8, 10.0, max(0, snap.teamIndices.count - 1))]
             for (i, bs) in bSpots.enumerated() {
-                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(bs.2), model: Self.translation(SIMD3(bs.0, bs.1, 0)) * Self.rotationZ(bs.0 < 0 ? 0.16 : -0.16) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.32 : 0.16, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.35))
+                props.append(VoxelCombatProp(meshKey: bannerKeyForTeam(bs.2), model: Self.translation(SIMD3(bs.0, bs.1, 0)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: isFinal ? 0.32 : 0.16, castsShadow: true, animMode: 9, animPhase: Float(i) * 1.35))
             }
 
-            // 3. Left-wing Hero Camp (unobstructed royal tent, glowing campfire, weapon rack!)
-            if !isFinal {
+            // Left-wing Hero Camp (unobstructed royal tent, glowing campfire, weapon rack!)
+            if !isFinal && env != .meadowBlossomShrine {
                 props.append(VoxelCombatProp(meshKey: "campTent", model: Self.translation(SIMD3(-25.0, 10.2, 0)) * Self.rotationZ(0.38) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.35, castsShadow: true))
                 props.append(VoxelCombatProp(meshKey: "campfire", model: Self.translation(SIMD3(-20.6, 7.6, 0)) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0.72, castsShadow: true))
                 props.append(VoxelCombatProp(meshKey: "weaponRack", model: Self.translation(SIMD3(-25.8, 5.6, 0)) * Self.rotationZ(0.62) * Self.scale(0.25), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
             }
 
-            // 4. Environment-specific signature centerpiece landmarks & water features!
+            // Environment-specific bespoke architecture (zero repetitive colosseum oval!)
             switch env {
             case .meadowRiverside:
+                // Open forest glade & winding brook — timber palisade on camp flank, NO stone castle walls!
+                props.append(VoxelCombatProp(meshKey: "campPalisade", model: Self.translation(SIMD3(-28.0, 11.4, 0)) * Self.rotationZ(0.32) * Self.scale(0.46), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
                 let bridgeY = brookCenterY(0)
-                props.append(VoxelCombatProp(meshKey: "woodBridge", model: Self.translation(SIMD3(0, bridgeY, -0.05)) * Self.rotationZ(Float.pi * 0.5) * Self.scale3(0.46, 0.52, 0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
-                for rx: Float in [-22, -16, -9, 9, 17, 24] {
+                props.append(VoxelCombatProp(meshKey: "woodBridge", model: Self.translation(SIMD3(0, bridgeY, -0.05)) * Self.rotationZ(Float.pi * 0.5) * Self.scale3(0.48, 0.56, 0.44), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                for rx: Float in [-24, -18, -11, -5.5, 5.5, 11, 18, 24] {
                     let by = brookCenterY(rx)
                     let hw = brookHalfWidth(rx)
-                    props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(rx, by - hw * 0.85, -0.04)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(rx + 1.8, by + 0.35, -0.02)) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-                    if abs(rx) > 12 {
-                        props.append(VoxelCombatProp(meshKey: "flora:riverBoulders", model: Self.translation(SIMD3(rx - 1.5, by + hw * 0.8, -0.04)) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                    props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(rx, by - hw * 0.85, -0.04)) * Self.scale(0.30), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(rx + 1.6, by + 0.35, -0.02)) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                    if abs(rx) > 10 {
+                        props.append(VoxelCombatProp(meshKey: "flora:riverBoulders", model: Self.translation(SIMD3(rx - 1.5, by + hw * 0.8, -0.04)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
                     }
                 }
                 for di in 0..<2 {
@@ -919,31 +999,51 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                     creatures.append(VoxelCombatCreature(
                         motion: .swim, meshKey: "duck",
                         anchor: SIMD3(dx, brookCenterY(dx), -0.04),
-                        radiusX: 3.4, radiusY: 1.0, bobAmp: 0.04,
+                        radiusX: 3.6, radiusY: 1.1, bobAmp: 0.04,
                         speed: 0.48 + Float(di) * 0.14, phase: Float(di) * 2.2,
                         scale: 0.25, emissive: 0
                     ))
                 }
+
             case .meadowAutumnOutpost:
-                // Grand terracotta watchtower overlooking the autumn outpost clearing!
-                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(0, 16.4, tz(0, 16.4))) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.25, castsShadow: true))
+                // Frontier autumn highway & timber-palisade outpost (NO curved stone parapets!)
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(0, 16.4, tz(0, 16.4))) * Self.scale(0.38), isCloud: false, cloudPhase: 0, emissiveBoost: 0.30, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "campPalisade", model: Self.translation(SIMD3(-13.5, 13.8, tz(-13.5, 13.8))) * Self.rotationZ(0.18) * Self.scale(0.48), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "campPalisade", model: Self.translation(SIMD3(13.5, 13.8, tz(13.5, 13.8))) * Self.rotationZ(-0.18) * Self.scale(0.48), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "campPalisade", model: Self.translation(SIMD3(-25.8, 10.6, tz(-25.8, 10.6))) * Self.rotationZ(0.42) * Self.scale(0.44), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "campPalisade", model: Self.translation(SIMD3(25.8, 10.6, tz(25.8, 10.6))) * Self.rotationZ(-0.42) * Self.scale(0.44), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
                 props.append(VoxelCombatProp(meshKey: "weaponRack", model: Self.translation(SIMD3(23.5, 6.2, 0)) * Self.rotationZ(-0.55) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+
             case .meadowBlossomShrine:
-                // Peaceful blue-domed shrine gazebo + glowing cyan waystone + right-wing lotus pond!
-                props.append(VoxelCombatProp(meshKey: "shrine", model: Self.translation(SIMD3(-2.5, 17.2, tz(-2.5, 17.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.45, castsShadow: true))
-                props.append(VoxelCombatProp(meshKey: "waystone", model: Self.translation(SIMD3(5.8, 16.0, tz(5.8, 16.0))) * Self.scale(0.32), isCloud: false, cloudPhase: 0, emissiveBoost: 0.65, castsShadow: true))
-                for (px, py) in [(13.5, 17.0), (18.0, 18.2), (22.0, 16.8)] as [(Float, Float)] {
-                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(px, py, -0.02)) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                // Open rectangular sakura garden courtyard with stone lanterns, shrine & serene lotus pond!
+                props.append(VoxelCombatProp(meshKey: "shrine", model: Self.translation(SIMD3(-2.5, 17.2, tz(-2.5, 17.2))) * Self.scale(0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0.48, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "waystone", model: Self.translation(SIMD3(5.6, 15.8, tz(5.6, 15.8))) * Self.scale(0.34), isCloud: false, cloudPhase: 0, emissiveBoost: 0.68, castsShadow: true))
+                for (lx, ly) in [(-22.5, 9.8), (-11.2, 10.6), (11.2, 10.6), (-23.5, -8.5), (23.5, -8.5)] as [(Float, Float)] {
+                    props.append(VoxelCombatProp(meshKey: "pillarMeadow", model: Self.translation(SIMD3(lx, ly, tz(lx, ly))) * Self.scale(0.26), isCloud: false, cloudPhase: 0, emissiveBoost: 0.42, castsShadow: true))
                 }
-                props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(10.8, 16.2, -0.04)) * Self.scale(0.28), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
-                creatures.append(VoxelCombatCreature(motion: .swim, meshKey: "duck", anchor: SIMD3(17.5, 17.6, -0.04), radiusX: 2.8, radiusY: 1.0, bobAmp: 0.04, speed: 0.50, phase: 0.6, scale: 0.25, emissive: 0))
+                for (px, py) in [(12.2, 15.8), (17.2, 17.8), (22.4, 16.0), (19.6, 14.4)] as [(Float, Float)] {
+                    props.append(VoxelCombatProp(meshKey: "flora:lilyPadLotus", model: Self.translation(SIMD3(px, py, -0.02)) * Self.scale(0.36), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                }
+                props.append(VoxelCombatProp(meshKey: "flora:cattailReeds", model: Self.translation(SIMD3(9.8, 15.4, -0.04)) * Self.scale(0.30), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: false))
+                creatures.append(VoxelCombatCreature(motion: .swim, meshKey: "duck", anchor: SIMD3(17.5, 16.8, -0.04), radiusX: 3.0, radiusY: 1.1, bobAmp: 0.04, speed: 0.50, phase: 0.6, scale: 0.25, emissive: 0))
+
             case .meadowHighlandTower:
-                // Twin fortress watchtowers perched on rugged highland terraces!
-                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(-10.5, 18.2, tz(-10.5, 18.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.30, castsShadow: true))
-                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(10.5, 18.2, tz(10.5, 18.2))) * Self.scale(0.40), isCloud: false, cloudPhase: 0, emissiveBoost: 0.30, castsShadow: true))
-                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(0.0, 25.0, tz(0, 25.0) - 0.6)) * Self.scale3(0.82, 0.55, 0.68), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+                // Straight fortified highland rampart wall anchored by twin watchtowers on steep cliffs!
+                for px: Float in [-22.5, -13.5, -5.0, 5.0, 13.5, 22.5] {
+                    props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, 11.8, tz(px, 11.8))) * Self.scale3(0.46, 0.36, 0.36), isCloud: false, cloudPhase: 0, emissiveBoost: 0.22, castsShadow: true))
+                }
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(-13.8, 16.6, tz(-13.8, 16.6))) * Self.scale(0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0.32, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "watchtower", model: Self.translation(SIMD3(13.8, 16.6, tz(13.8, 16.6))) * Self.scale(0.42), isCloud: false, cloudPhase: 0, emissiveBoost: 0.32, castsShadow: true))
+                props.append(VoxelCombatProp(meshKey: "cliffMeadow", model: Self.translation(SIMD3(0.0, 23.5, tz(0, 23.5) - 0.6)) * Self.scale3(0.95, 0.60, 0.72), isCloud: false, cloudPhase: 0, emissiveBoost: 0, castsShadow: true))
+
             case .meadowObsidianSanctum:
-                // Dramatic Obsidian Temple towering directly behind the Final Boss altar!
+                // Straight symmetrical obsidian colonnade causeway before the towering Final Boss temple!
+                for (ax, ay, sc) in [(-16.2, 11.8, 0.42), (0.0, 12.2, 0.48), (16.2, 11.8, 0.42)] as [(Float, Float, Float)] {
+                    props.append(VoxelCombatProp(meshKey: archKey, model: Self.translation(SIMD3(ax, ay, 0)) * Self.scale(sc), isCloud: false, cloudPhase: 0, emissiveBoost: 0.60, castsShadow: true))
+                }
+                for px: Float in [-24.5, -8.4, 8.4, 24.5] {
+                    props.append(VoxelCombatProp(meshKey: parapetKey, model: Self.translation(SIMD3(px, 11.8, 0)) * Self.scale3(0.46, 0.36, 0.36), isCloud: false, cloudPhase: 0, emissiveBoost: 0.44, castsShadow: true))
+                }
                 props.append(VoxelCombatProp(meshKey: "bossSanctum", model: Self.translation(SIMD3(0.0, 20.8, tz(0, 20.8) - 0.3)) * Self.scale(0.46), isCloud: false, cloudPhase: 0, emissiveBoost: 0.65, castsShadow: true))
             default:
                 break
@@ -1091,7 +1191,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
         }
 
         let arenaMode: Float = isFinal ? 2.0 : 1.0
-        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, arenaMode), bossPoints: (biomeBias, .zero, .zero, .zero))
+        let u = VoxelCombatTerrainUniforms(biomeParams: SIMD4(phase, isSky ? 1.0 : 0.0, 0.0, arenaMode), bossPoints: (biomeBias, .zero, SIMD4(groundStyle, 0, 0, 0), .zero))
 
         stateLock.lock()
         self.terrainBuffer = tBuf
@@ -1176,7 +1276,7 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
                     prev.velSpeed = stepDist / safeDt
                     prev.pos = nextPos
                     let yawDelta = atan2(sin(targetYaw - prev.yaw), cos(targetYaw - prev.yaw))
-                    let yawAlpha = 1.0 - exp(-safeDt * 10.5)
+                    let yawAlpha = 1.0 - exp(-safeDt * 13.5)
                     prev.yaw += yawDelta * yawAlpha
                 }
                 smoothedActors[id] = prev

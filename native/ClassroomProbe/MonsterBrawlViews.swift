@@ -272,7 +272,8 @@ struct BrawlPainter {
                     screenPos: lp(cos(a) * 0.72, sin(a) * 0.72),
                     facing: cos(a) < 0 ? 1 : -1,
                     scale: 0.22 + Float(e.tier) * 0.04,
-                    isBoss: false, animPhase: Float(i) * 0.7
+                    isBoss: false, animPhase: Float(i) * 0.7,
+                    targetScreenPos: Self.center
                 )
             }
             return MiniGameVoxelSnapshot(preset: .brawlColosseum, monsters: mons, brawlRing: 1.0, brawlFloatZ: floatZ)
@@ -330,13 +331,23 @@ struct BrawlPainter {
                 return 0
             }()
             let aura = s.giant ? 1 : (s.power ? 2 : (s.haste ? 3 : 0))
+            let myPt = lp(s.x, s.y)
+            let nearestRivalPt: CGPoint? = fight.fighters.indices
+                .filter { j in
+                    j != i && (fight.outAt[j].map { ft < $0 } ?? true)
+                }
+                .min { a, b in
+                    hypot(snaps[a].x - s.x, snaps[a].y - s.y) < hypot(snaps[b].x - s.x, snaps[b].y - s.y)
+                }
+                .map { lp(snaps[$0].x, snaps[$0].y) }
             monsters.append(MiniGameVoxelMonster(
-                id: f.id, species: f.species, screenPos: lp(s.x, s.y),
+                id: f.id, species: f.species, screenPos: myPt,
                 facing: s.facing >= 0 ? 1 : -1, scale: baseScale,
                 squashX: sx, squashY: sy,
                 flashWhite: (hurtAge.map { $0 >= 0 && $0 < 0.15 ? Float(1 - $0 / 0.15) * 0.85 : 0 }) ?? 0,
                 dead: false, isBoss: false, shieldActive: s.shield > 0.5, shieldScale: baseScale * 0.96,
-                moveIntensity: min(1.0, speedMag * 18.0), actionProgress: act, animPhase: Float(i) * 0.7, auraKind: aura
+                moveIntensity: min(1.0, speedMag * 18.0), actionProgress: act, animPhase: Float(i) * 0.7, auraKind: aura,
+                targetScreenPos: nearestRivalPt
             ))
         }
 

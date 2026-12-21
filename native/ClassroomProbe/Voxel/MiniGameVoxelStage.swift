@@ -45,6 +45,8 @@ struct MiniGameVoxelHero: Equatable {
     var animPhase: Float = 0.0
     var hasCrown: Bool = false
     var ringColor: SIMD4<Float>? = nil
+    var targetScreenPos: CGPoint? = nil
+    var yawAngle: Float? = nil
 }
 
 struct MiniGameVoxelMonster: Equatable {
@@ -68,6 +70,8 @@ struct MiniGameVoxelMonster: Equatable {
     var actionProgress: Float = 0.0   // 0..1 atk/cast, <0 hurt, >1.5 collapse
     var animPhase: Float = 0.0
     var auraKind: Int = 0             // 1=giant, 2=power, 3=haste
+    var targetScreenPos: CGPoint? = nil
+    var yawAngle: Float? = nil
 }
 
 struct MiniGameVoxelFX: Equatable {
@@ -254,6 +258,10 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
     private var hasWater = false
     private var isSkyScene = false
     private var isFinalRingStyle = false
+    private var groundStyle: Float = 0.0
+    private var activePreset: MiniGameVoxelPreset = .campDefense
+    private var smoothedYaws: [String: Float] = [:]
+    private var lastDrawTime = CACurrentMediaTime()
     private var biomeBias = SIMD4<Float>(0, 0, 0, 0)
     private var terrainTint = SIMD4<Float>(0, 0, 0, 0)
     private var skyTop = SIMD3<Float>(0.30, 0.60, 0.88)
@@ -507,6 +515,9 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         hasWater = false
         isSkyScene = false
         isFinalRingStyle = false
+        groundStyle = 0.0
+        activePreset = preset
+        smoothedYaws.removeAll()
         biomeBias = SIMD4(0, 0, 0, 0)
         terrainTint = SIMD4(0, 0, 0, 0)
         lightingMood = 1.0
@@ -756,10 +767,73 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             for mx in 0..<maskW {
                 let u = Float(mx) / Float(maskW - 1)
                 let wx = minX + u * spanX
-                let dArena = hypot(wx / 28.0, (wy + 2.0) / 12.2)
-                let plazaCov = Self.smoothstep(1.05, 0.78, dArena)
-                let roadCov = Self.smoothstep(4.2, 2.0, abs(wx)) * Self.smoothstep(-2.0, 2.0, wy) * Self.smoothstep(28.0, 22.0, wy) * 0.82
-                let islandA = isSkyScene ? Self.smoothstep(1.05, 0.84, hypot(wx / 32.5, (wy + 0.5) / 16.5)) : 1.0
+                var roadCov: Float = 0
+                var plazaCov: Float = 0
+                var islandA: Float = 1.0
+
+                switch activePreset {
+                case .campDefense:
+                    // Open woodland clearing + wide horizontal dirt road across stepping stones (NO oval!)
+                    groundStyle = 0.0
+                    let hRoad = Self.smoothstep(7.2, 4.4, abs(wy + 2.0))
+                    roadCov = hRoad * 0.90
+
+                case .festivalRace:
+                    // Sunlit meadow + straight horizontal festival racetrack lanes (NO oval!)
+                    groundStyle = 0.0
+                    let track = Self.smoothstep(9.2, 6.2, abs(wy + 1.5))
+                    roadCov = track * 0.90
+
+                case .memoryGarden:
+                    // Rectilinear sunlit stone garden courtyard
+                    groundStyle = 1.0
+                    let rect = max(abs(wx) / 24.0, abs(wy + 1.5) / 9.5)
+                    plazaCov = Self.smoothstep(1.06, 0.84, rect)
+                    roadCov = Self.smoothstep(4.2, 2.0, abs(wx)) * Self.smoothstep(5.0, 9.0, wy) * Self.smoothstep(24.0, 18.0, wy) * 0.85
+
+                case .bossSanctum:
+                    // Rectilinear dark obsidian sanctum causeway + magma fissures
+                    groundStyle = 2.0
+                    let rect = max(abs(wx) / 25.5, abs(wy + 1.2) / 10.2)
+                    plazaCov = Self.smoothstep(1.05, 0.84, rect)
+                    roadCov = Self.smoothstep(4.8, 2.4, abs(wx)) * Self.smoothstep(5.0, 9.0, wy) * Self.smoothstep(25.0, 19.0, wy) * 0.90
+
+                case .arenaTournament:
+                    // Classic circular PvP tournament dais (intentionally circular!)
+                    groundStyle = 3.0
+                    let dArena = hypot(wx / 28.0, (wy + 2.0) / 12.2)
+                    plazaCov = Self.smoothstep(1.05, 0.78, dArena)
+                    roadCov = Self.smoothstep(4.2, 2.0, abs(wx)) * Self.smoothstep(-2.0, 2.0, wy) * Self.smoothstep(28.0, 22.0, wy) * 0.82
+                    islandA = Self.smoothstep(1.05, 0.84, hypot(wx / 32.5, (wy + 0.5) / 16.5))
+
+                case .trialTower(let biome):
+                    switch biome {
+                    case .sunlitArena:
+                        groundStyle = 3.0
+                        let dArena = hypot(wx / 28.0, (wy + 2.0) / 12.2)
+                        plazaCov = Self.smoothstep(1.05, 0.78, dArena)
+                        islandA = Self.smoothstep(1.05, 0.84, hypot(wx / 32.5, (wy + 0.5) / 16.5))
+                    case .frostSanctum:
+                        groundStyle = 1.0
+                        let rect = max(abs(wx) / 25.0, abs(wy + 1.2) / 10.2)
+                        plazaCov = Self.smoothstep(1.05, 0.84, rect)
+                        roadCov = Self.smoothstep(4.6, 2.2, abs(wx)) * Self.smoothstep(5.0, 9.0, wy) * Self.smoothstep(24.0, 18.0, wy) * 0.88
+                        islandA = Self.smoothstep(1.06, 0.86, max(abs(wx) / 31.0, abs(wy + 0.5) / 15.2))
+                    case .moonlitRuins, .emeraldAbyss, .emberSanctum, .astralSanctum:
+                        groundStyle = 2.0
+                        let rect = max(abs(wx) / 25.5, abs(wy + 1.2) / 10.2)
+                        plazaCov = Self.smoothstep(1.05, 0.84, rect)
+                        roadCov = Self.smoothstep(4.8, 2.4, abs(wx)) * Self.smoothstep(5.0, 9.0, wy) * Self.smoothstep(25.0, 19.0, wy) * 0.90
+                    case .sunlitMeadow, .woodlandTrail, .deepWoods, .duskArena:
+                        groundStyle = 0.0
+                        let curveY = -2.0 + sin(wx * 0.075 + 0.4) * 2.3
+                        roadCov = Self.smoothstep(6.2, 3.4, abs(wy - curveY)) * 0.88
+                    }
+
+                case .brawlColosseum:
+                    groundStyle = 3.0
+                }
+
                 let i = (my * maskW + mx) * 4
                 maskBytes[i + 0] = UInt8(min(255, max(0, roadCov * 255)))
                 maskBytes[i + 1] = UInt8(min(255, max(0, plazaCov * 255)))
@@ -821,9 +895,12 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         let w = Int(view.drawableSize.width)
         let h = Int(view.drawableSize.height)
         guard w > 0, h > 0 else { return }
-        let elapsed = Float(CACurrentMediaTime() - startTime)
+        let now = CACurrentMediaTime()
+        let frameDt = Float(max(0.004, min(0.05, now - lastDrawTime)))
+        lastDrawTime = now
+        let elapsed = Float(now - startTime)
         do {
-            try encodeFrame(command: cmd, finalPass: pass, width: w, height: h, time: elapsed)
+            try encodeFrame(command: cmd, finalPass: pass, width: w, height: h, time: elapsed, dt: frameDt, useSmoothing: true)
             cmd.present(drawable)
             cmd.commit()
         } catch {
@@ -833,7 +910,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
 
     // MARK: - Main Frame Encoding
 
-    func encodeFrame(command: MTLCommandBuffer, finalPass: MTLRenderPassDescriptor, width: Int, height: Int, time: Float) throws {
+    func encodeFrame(command: MTLCommandBuffer, finalPass: MTLRenderPassDescriptor, width: Int, height: Int, time: Float, dt: Float = 1.0 / 30.0, useSmoothing: Bool = true) throws {
         stateLock.lock()
         guard let snap = snapshot else { stateLock.unlock(); return }
         stateLock.unlock()
@@ -965,11 +1042,62 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(c.emissive, 1, 0, c.phase), animParams: animP), c.motion == .hop))
         }
 
-        // Live 3D Heroes (full Mode 2 class animations, optional floating 3D golden crown & ground ring!)
+        // Helper for exact 360° world-space yaw toward a target with optional shortest-angle live smoothing
+        func resolveYaw(id: String, from: SIMD2<Float>, targetPt: CGPoint?, explicitYaw: Float?, facing: Float, isPosYFront: Bool) -> Float {
+            let fallback: Float = isPosYFront ? (facing >= 0 ? -1.57 : 1.57) : (facing >= 0 ? 1.35 : -1.35)
+            let desired: Float
+            if let explicitYaw {
+                desired = explicitYaw
+            } else if let targetPt {
+                let to = AutoChessCombatProjection.screenToWorld(targetPt, z: 0)
+                let dx = to.x - from.x
+                let dy = to.y - from.y
+                if hypot(dx, dy) > 0.25 {
+                    desired = isPosYFront ? atan2(-dx, dy) : atan2(dx, -dy)
+                } else {
+                    desired = fallback
+                }
+            } else {
+                desired = fallback
+            }
+            guard useSmoothing else { return desired }
+            if let prev = smoothedYaws[id] {
+                let delta = atan2(sin(desired - prev), cos(desired - prev))
+                let next = prev + delta * (1.0 - exp(-dt * 13.5))
+                smoothedYaws[id] = next
+                return next
+            }
+            smoothedYaws[id] = desired
+            return desired
+        }
+        var seenYawIDs = Set<String>()
+        let isRaceOrGarden: Bool = {
+            if case .festivalRace = snap.preset { return true }
+            if case .memoryGarden = snap.preset { return true }
+            return false
+        }()
+
+        // Live 3D Heroes (full Mode 2 class animations, 360° target tracking, optional floating 3D golden crown & ground ring!)
         for h in snap.heroes {
             let gpu = heroGPU(h.style)
             let wp = AutoChessCombatProjection.screenToWorld(h.screenPos, z: 0)
-            let yaw: Float = h.facing >= 0 ? 0.92 : -0.92
+            let autoTarget: CGPoint? = {
+                if let t = h.targetScreenPos { return t }
+                if isRaceOrGarden { return nil }
+                if case .arenaTournament = snap.preset {
+                    return snap.heroes
+                        .filter { $0.id != h.id && $0.alive }
+                        .min { hypot($0.screenPos.x - h.screenPos.x, $0.screenPos.y - h.screenPos.y) < hypot($1.screenPos.x - h.screenPos.x, $1.screenPos.y - h.screenPos.y) }?
+                        .screenPos
+                }
+                return snap.monsters
+                    .filter { !$0.dead }
+                    .min { hypot($0.screenPos.x - h.screenPos.x, $0.screenPos.y - h.screenPos.y) < hypot($1.screenPos.x - h.screenPos.x, $1.screenPos.y - h.screenPos.y) }?
+                    .screenPos
+            }()
+            let keyID = "h:\(h.id)"
+            seenYawIDs.insert(keyID)
+            let yaw = resolveYaw(id: keyID, from: wp, targetPt: autoTarget, explicitYaw: h.yawAngle, facing: h.facing, isPosYFront: false)
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
             let atkSpeed: Float = h.style.archetype == .ranger ? 12.5 : (h.style.archetype == .mage ? 8.5 : 10.5)
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(
@@ -988,15 +1116,28 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Live 3D Monsters, Minions & Bosses (with squash/stretch, giant/power/haste auras & dual-ring spherical shield!)
+        // Live 3D Monsters, Minions & Bosses (with 360° target tracking, squash/stretch, auras & dual-ring spherical shield!)
         for mon in snap.monsters where !mon.dead {
             let gpu = monsterGPU(mon.species, isBoss: mon.isBoss)
             let wp = AutoChessCombatProjection.screenToWorld(mon.screenPos, z: 0)
             let profile = VoxelSculptedLibrary.creatureProfile(for: mon.species, isBoss: mon.isBoss)
             let frontIsPosY = profile.frontIsPosY
-            let yaw: Float = mon.isBoss
-                ? (frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 0.62 : -0.62))
-                : (frontIsPosY ? (mon.facing >= 0 ? -2.20 : 2.20) : (mon.facing >= 0 ? 0.95 : -0.95))
+            let autoTarget: CGPoint? = {
+                if let t = mon.targetScreenPos { return t }
+                if case .brawlColosseum = snap.preset {
+                    return snap.monsters
+                        .filter { $0.id != mon.id && !$0.dead }
+                        .min { hypot($0.screenPos.x - mon.screenPos.x, $0.screenPos.y - mon.screenPos.y) < hypot($1.screenPos.x - mon.screenPos.x, $1.screenPos.y - mon.screenPos.y) }?
+                        .screenPos
+                }
+                return snap.heroes
+                    .filter { $0.alive }
+                    .min { hypot($0.screenPos.x - mon.screenPos.x, $0.screenPos.y - mon.screenPos.y) < hypot($1.screenPos.x - mon.screenPos.x, $1.screenPos.y - mon.screenPos.y) }?
+                    .screenPos
+            }()
+            let keyID = "m:\(mon.id)"
+            seenYawIDs.insert(keyID)
+            let yaw = resolveYaw(id: keyID, from: wp, targetPt: autoTarget, explicitYaw: mon.yawAngle, facing: mon.facing, isPosYFront: frontIsPosY)
             let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing : ((profile.animMode == 4) ? max(0.35, mon.moveIntensity) : ((profile.animMode == 11) ? max(0.25, mon.moveIntensity) : profile.animMoveOrWing))
             let animP = SIMD4<Float>(profile.animMode, profile.animSpeed, mon.actionProgress, animW)
             let effectiveScale = mon.scale * profile.scaleMultiplier(forIsBoss: mon.isBoss)
@@ -1229,7 +1370,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         if hasTerrain, let tBuf = terrainBuffer, terrainVertexCount > 0, let maskTex = maskTexture {
             var tUniforms = MiniVoxelTerrainUniforms(
                 biomeParams: SIMD4(0.75, isSkyScene ? 1.0 : 0.0, time, isFinalRingStyle ? 2.0 : 1.0),
-                bossPoints: (biomeBias, terrainTint, .zero, .zero)
+                bossPoints: (biomeBias, terrainTint, SIMD4(groundStyle, 0, 0, 0), .zero)
             )
             enc.setRenderPipelineState(terrainPipeline)
             enc.setDepthStencilState(depthStateWrite)
@@ -1284,7 +1425,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
-        try encodeFrame(command: cmd, finalPass: pass, width: width, height: height, time: time)
+        try encodeFrame(command: cmd, finalPass: pass, width: width, height: height, time: time, useSmoothing: false)
         cmd.commit()
         cmd.waitUntilCompleted()
         if let err = cmd.error { throw err }

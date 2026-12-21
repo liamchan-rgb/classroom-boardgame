@@ -101,7 +101,7 @@ struct AutoChessStageView: View {
         }
     }
 
-    /// Computes world-space target-tracking 3D yaw angle so characters visibly turn toward their target while keeping 3/4 readability.
+    /// Computes exact full-360° world-space yaw so every character, mob & Boss faces directly toward its locked target.
     private static func computeCombatYaw(
         from: CGPoint,
         toward: CGPoint?,
@@ -110,40 +110,16 @@ struct AutoChessStageView: View {
         isBoss: Bool = false,
         allowCrossSide: Bool = false
     ) -> Float {
-        let fallback: Float
-        if isPosYFront {
-            fallback = defaultFacing >= 0 ? -2.18 : 2.18
-        } else if isBoss {
-            fallback = defaultFacing >= 0 ? 0.78 : -0.78
-        } else {
-            fallback = defaultFacing >= 0 ? 0.90 : -0.90
-        }
+        let fallback: Float = isPosYFront
+            ? (defaultFacing >= 0 ? -1.57 : 1.57)
+            : (defaultFacing >= 0 ? 1.35 : -1.35)
         guard let toward else { return fallback }
         let wpFrom = AutoChessCombatProjection.screenToWorld(from, z: 0)
         let wpTo = AutoChessCombatProjection.screenToWorld(toward, z: 0)
         let dx = wpTo.x - wpFrom.x
         let dy = wpTo.y - wpFrom.y
-        guard hypot(dx, dy) > 0.4 else { return fallback }
-        let exactYaw = isPosYFront ? atan2(-dx, dy) : atan2(dx, -dy)
-        let diff = atan2(sin(exactYaw - fallback), cos(exactYaw - fallback))
-        let weight: Float = isBoss ? 0.55 : 0.62
-        var blended = fallback + diff * weight
-        if !isPosYFront {
-            if allowCrossSide {
-                blended = max(-1.24, min(1.24, blended))
-            } else if isBoss {
-                if defaultFacing < 0 {
-                    blended = max(-1.08, min(-0.46, blended))
-                } else {
-                    blended = max(0.46, min(1.08, blended))
-                }
-            } else if defaultFacing < 0 {
-                blended = max(-1.22, min(-0.52, blended))
-            } else {
-                blended = max(0.52, min(1.22, blended))
-            }
-        }
-        return blended
+        guard hypot(dx, dy) > 0.25 else { return fallback }
+        return isPosYFront ? atan2(-dx, dy) : atan2(dx, -dy)
     }
 
     private static func smoothstep01(_ x: Double) -> Double {
@@ -270,25 +246,37 @@ struct AutoChessStageView: View {
             let lungeAge: Double? = pose.lungeAt.map { now.timeIntervalSince($0) }
             let actionAge: Double? = pose.actionAt.map { now.timeIntervalSince($0) }
             let isRangerClass = (pose.classID == "ranger" || pose.classID == "windstalker" || pose.classID == "scout") && pose.isHero
-            let lungeDx: CGFloat = {
+            let aimTarget = choreographer.unitTargetPos[pose.id] ?? lane.flatMap { l in
+                l.mobHP <= 0 ? choreographer.bossPositions[l.laneIndex] : nil
+            }
+            let lungeDir: CGPoint = {
+                if let aimTarget {
+                    let dx = aimTarget.x - pose.x
+                    let dy = aimTarget.y - pose.y
+                    let d = hypot(dx, dy)
+                    if d > 1.0 { return CGPoint(x: dx / d, y: (dy / d) * 0.68) }
+                }
+                return CGPoint(x: pose.facing, y: 0)
+            }()
+            let lungeMag: CGFloat = {
                 guard let age = lungeAge, age >= 0 else { return 0 }
                 if pose.isMelee {
                     guard age < 0.46 else { return 0 }
                     let p = age / 0.46
                     if p < 0.28 {
-                        // Crisp windup pullback before dashing forward!
-                        return -pose.facing * CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale
+                        // Crisp windup pullback before dashing toward locked target!
+                        return -CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale
                     } else if p < 0.55 {
                         let s = (p - 0.28) / 0.27
-                        return pose.facing * CGFloat(-12.0 + s * 56.0) * pose.scale
+                        return CGFloat(-12.0 + s * 56.0) * pose.scale
                     } else {
                         let r = (p - 0.55) / 0.45
-                        return pose.facing * CGFloat(44.0 * (1.0 - r * r)) * pose.scale
+                        return CGFloat(44.0 * (1.0 - r * r)) * pose.scale
                     }
                 } else {
                     guard age < 0.48 else { return 0 }
                     let env = CGFloat(sin((age / 0.48) * .pi))
-                    return pose.facing * env * (isRangerClass ? -12.0 : 14.0) * pose.scale
+                    return env * (isRangerClass ? -12.0 : 14.0) * pose.scale
                 }
             }()
             // Subtle tactical combat footwork sway for ranged units so the backline never looks frozen
@@ -308,10 +296,7 @@ struct AutoChessStageView: View {
             let moveW: Float = pose.isMoving ? 1.0 : 0.0
             let laneCleared = lane?.completed ?? false
             let actionState: Float = !heroAlive ? 2.0 : (laneCleared ? 1.35 : (hurtFlash > 0.05 ? -hurtFlash : atkProg))
-            let drawPt = CGPoint(x: pose.x + lungeDx + swayX, y: pose.y)
-            let aimTarget = choreographer.unitTargetPos[pose.id] ?? lane.flatMap { l in
-                l.mobHP <= 0 ? choreographer.bossPositions[l.laneIndex] : nil
-            }
+            let drawPt = CGPoint(x: pose.x + lungeDir.x * lungeMag + swayX, y: pose.y + lungeDir.y * lungeMag)
             let allowCross = (battle.kind == .teamShowdown)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID] {
@@ -376,7 +361,7 @@ struct AutoChessStageView: View {
             let mobMove: Float = abs(mob.x - mob.targetX) > 6 ? 1.0 : 0.30
             let mobPhase = Float(mob.depthJitter * 6.0)
             let isPosY = VoxelSculptedLibrary.creatureProfile(for: mob.species, isBoss: false).frontIsPosY
-            let mobTarget = choreographer.units
+            let mobTarget = choreographer.mobTargetPos[mob.id] ?? choreographer.units
                 .filter { $0.laneIndex == mob.laneIndex && (laneByIdx[mob.laneIndex]?.heroVitals[$0.ownerID]?.alive != false) }
                 .min { hypot($0.x - mob.x, $0.y - mob.y) < hypot($1.x - mob.x, $1.y - mob.y) }
                 .map { CGPoint(x: $0.x, y: $0.y) }
@@ -432,26 +417,34 @@ struct AutoChessStageView: View {
             let bCastAge = choreographer.bossCastAt[lane.laneIndex].map { now.timeIntervalSince($0) }
             let bCast: Float = bCastAge.map { ($0 >= 0 && $0 < 0.82) ? Float($0 / 0.82) : 0 } ?? 0
 
-            // Boss directional slam lunge & hurt recoil shudder!
-            let dirX: CGFloat = bossTarget.map { ($0.x >= baseBossPos.x) ? 1 : -1 } ?? CGFloat(defaultFacing)
-            let bLungeDx: CGFloat = {
+            // Boss 2D directional slam lunge & hurt recoil shudder toward locked target!
+            let bDir: CGPoint = {
+                if let bossTarget {
+                    let dx = bossTarget.x - baseBossPos.x
+                    let dy = bossTarget.y - baseBossPos.y
+                    let d = hypot(dx, dy)
+                    if d > 1.0 { return CGPoint(x: dx / d, y: (dy / d) * 0.68) }
+                }
+                return CGPoint(x: CGFloat(defaultFacing), y: 0)
+            }()
+            let bLungeMag: CGFloat = {
                 let age = choreographer.bossLungeAt[lane.laneIndex].map { now.timeIntervalSince($0) } ?? -1
                 if age >= 0 && age < 0.72 {
                     let p = age / 0.72
                     if p < 0.38 {
-                        return -dirX * CGFloat(sin((p / 0.38) * .pi * 0.5)) * 14.0
+                        return -CGFloat(sin((p / 0.38) * .pi * 0.5)) * 14.0
                     } else if p < 0.62 {
                         let s = (p - 0.38) / 0.24
-                        return dirX * CGFloat(-14.0 + s * 50.0)
+                        return CGFloat(-14.0 + s * 50.0)
                     } else {
                         let r = (p - 0.62) / 0.38
-                        return dirX * CGFloat(36.0 * (1.0 - r * r))
+                        return CGFloat(36.0 * (1.0 - r * r))
                     }
                 }
                 return 0
             }()
-            let bHurtDx: CGFloat = bHurt > 0.01 ? -dirX * CGFloat(sin(Double(bHurt) * Double.pi) * 16.0) : 0
-            let bPos = CGPoint(x: baseBossPos.x + bLungeDx + bHurtDx, y: baseBossPos.y)
+            let bHurtMag: CGFloat = bHurt > 0.01 ? -CGFloat(sin(Double(bHurt) * Double.pi) * 16.0) : 0
+            let bPos = CGPoint(x: baseBossPos.x + bDir.x * (bLungeMag + bHurtMag), y: baseBossPos.y + bDir.y * (bLungeMag + bHurtMag))
             let dropOffsetZ: Float = {
                 guard let ent = choreographer.bossEnteredAt[lane.laneIndex] else { return 0 }
                 let age = now.timeIntervalSince(ent)

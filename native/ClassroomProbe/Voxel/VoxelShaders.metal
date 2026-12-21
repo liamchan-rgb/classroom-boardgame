@@ -999,45 +999,74 @@ fragment float4 voxelTerrainFragment(
                     + sunCol * (ndl * vis * 0.64);
     col *= lightSum;
 
-    // Combat Arena Colosseum carved rings & glowing arcane circle (active only when tu.biomeParams.w > 0.5!)
+    // Combat ground details driven by tu.bossPoints[2].x:
+    //   0 = open wilderness / forest glade / country road / sky archipelago (no oval ring!)
+    //   1 = rectilinear stone courtyard / shrine terrace / fortress court / sky citadel
+    //   2 = volcanic obsidian causeway with jagged branching magma fissures
+    //   3 = classic circular PvP tournament ring (explicitly reserved for arenaTournament / sunlitArena)
     if (tu.biomeParams.w > 0.5) {
-        bool isFinal = tu.biomeParams.w > 1.5;
+        float groundStyle = tu.bossPoints[2].x;
         float ct = tu.biomeParams.z;
-        float2 ac = wp - float2(0.0, -2.0);
-        float dEll = length(float2(ac.x / 27.5, ac.y / 11.8));
-        float ang = atan2(ac.y, ac.x);
-
-        // Outer carved colosseum curb ring & inner fighting circle
+        float2 ac = wp - float2(0.0, -1.5);
         float stoneStyle = tu.bossPoints[0].w;
-        float outerRing = smoothstep(0.035, 0.0, abs(dEll - 0.95));
-        float innerRing = smoothstep(0.028, 0.0, abs(dEll - 0.47));
-        float radialSpokes = smoothstep(0.035, 0.0, abs(fract(ang * 1.90986 + 0.5) - 0.5)) * smoothstep(0.42, 0.48, dEll) * (1.0 - smoothstep(0.91, 0.96, dEll));
-        float3 curbTint = isFinal ? float3(0.18, 0.14, 0.22)
-                        : (isSky ? float3(0.88, 0.82, 0.62)
-                        : (stoneStyle > 1.5 ? float3(0.40, 0.44, 0.49)
-                        : (stoneStyle > 0.5 ? float3(0.64, 0.48, 0.32) : float3(0.56, 0.52, 0.44))));
-        col = mix(col, curbTint, max(outerRing * 0.78, max(innerRing * 0.48, radialSpokes * 0.26)));
-
-        // Subtle glowing arcane battle runes
-        float pulse = 0.62 + 0.38 * sin(ct * 2.2 - dEll * 5.0);
-        float runeDash = smoothstep(0.28, 0.68, sin(ang * 24.0 + ct * (isFinal ? 0.55 : -0.35)));
-        float runeBand = smoothstep(0.022, 0.0, abs(dEll - 0.47)) * runeDash;
-        float outerRune = smoothstep(0.018, 0.0, abs(dEll - 0.88)) * smoothstep(0.35, 0.75, sin(ang * 32.0 - ct * 0.22));
-        float3 runeCol = isFinal
-            ? float3(1.0, 0.36, 0.18)
+        float pulse = 0.62 + 0.38 * sin(ct * 2.2 - length(ac) * 0.16);
+        float3 curbTint = groundStyle > 1.5 && groundStyle < 2.5
+            ? float3(0.18, 0.14, 0.22)
+            : (isSky ? float3(0.88, 0.82, 0.62)
+            : (stoneStyle > 1.5 ? float3(0.42, 0.46, 0.52)
+            : (stoneStyle > 0.5 ? float3(0.64, 0.48, 0.32) : float3(0.56, 0.52, 0.44))));
+        float mood = frame.skyHorizon.w;
+        float3 fissureCol = (mood > 6.5 && mood < 7.5)
+            ? float3(0.24, 0.96, 0.66)
+            : ((mood > 1.5 && mood < 2.5) || (mood > 5.5 && mood < 6.5)
+                ? float3(0.62, 0.36, 1.0)
+                : float3(1.0, 0.36, 0.14));
+        float3 runeCol = (groundStyle > 1.5 && groundStyle < 2.5)
+            ? fissureCol
             : (isSky ? float3(0.36, 0.92, 1.0)
             : (stoneStyle > 1.5 ? float3(0.55, 0.82, 1.0)
             : (tu.bossPoints[0].y > 0.55 ? float3(1.0, 0.72, 0.88) : float3(1.0, 0.84, 0.40))));
-        col += runeCol * ((runeBand * 0.42 + outerRune * 0.26) * pulse);
 
-        if (isFinal) {
-            // Dramatic obsidian perimeter & warm volcanic magma cracks around Final Boss sanctum!
-            float obsRim = smoothstep(0.72, 1.05, dEll) * (1.0 - smoothstep(1.18, 1.48, dEll));
-            col = mix(col, float3(0.15, 0.11, 0.17) * max(lightSum.r, 0.55), obsRim * 0.78);
-            float crack = smoothstep(0.84, 0.97, abs(sin(wp.x * 0.55 + vtNoise(wp * 0.38) * 3.8)));
-            float magmaMask = smoothstep(0.76, 1.04, dEll) * (1.0 - smoothstep(1.10, 1.32, dEll)) * crack;
-            col += float3(1.0, 0.34, 0.08) * (magmaMask * (0.45 + 0.30 * sin(ct * 3.4)));
+        if (groundStyle >= 0.5 && groundStyle < 1.5) {
+            // Style 1: Rectilinear stone terrace border trim & subtle square-grid courtyard inlay (zero oval!)
+            float boxD = max(abs(ac.x) / 24.5, abs(ac.y) / 9.8);
+            float outerBorder = smoothstep(0.036, 0.0, abs(boxD - 0.95));
+            float innerBorder = smoothstep(0.022, 0.0, abs(boxD - 0.86));
+            float cornerMask = smoothstep(0.76, 0.88, abs(ac.x) / 24.5) * smoothstep(0.62, 0.82, abs(ac.y) / 9.8);
+            float inCourt = 1.0 - smoothstep(0.91, 0.96, boxD);
+            float crossX = smoothstep(0.28, 0.0, abs(ac.x)) * inCourt;
+            float crossY = smoothstep(0.24, 0.0, abs(ac.y)) * inCourt;
+            float tileInlay = max(crossX, crossY) * 0.24;
+            col = mix(col, curbTint, max(outerBorder * 0.78, max(innerBorder * 0.36, tileInlay)));
+            col += runeCol * ((innerBorder * 0.22 + outerBorder * cornerMask * 0.65) * pulse);
+        } else if (groundStyle >= 1.5 && groundStyle < 2.5) {
+            // Style 2: Volcanic obsidian causeway & organic branching glowing magma fissures
+            float boxD = max(abs(ac.x) / 25.5, abs(ac.y) / 10.2);
+            float obsRim = smoothstep(0.86, 1.12, boxD) * (1.0 - smoothstep(1.36, 1.72, boxD));
+            col = mix(col, float3(0.14, 0.10, 0.17) * max(lightSum.r, 0.55), obsRim * 0.82);
+            float borderLine = smoothstep(0.034, 0.0, abs(boxD - 0.94));
+            float dash = smoothstep(0.25, 0.72, sin((ac.x + ac.y) * 1.4 - ct * 0.9));
+            col = mix(col, curbTint, borderLine * 0.80);
+            col += runeCol * (borderLine * dash * 0.52 * pulse);
+            // Branching volcanic magma veins radiating outside the straight obsidian causeway
+            float crackA = smoothstep(0.83, 0.965, abs(sin(wp.x * 0.42 + vtNoise(wp * 0.34) * 4.4)));
+            float crackB = smoothstep(0.86, 0.975, abs(sin((wp.x * 0.22 + wp.y * 0.62) + vtNoise(wp * 0.28 + 5.7) * 4.1)));
+            float magmaMask = smoothstep(0.92, 1.08, boxD) * (1.0 - smoothstep(1.38, 1.66, boxD)) * max(crackA, crackB * 0.78);
+            col += fissureCol * (magmaMask * (0.52 + 0.32 * sin(ct * 3.4 + wp.x * 0.25)));
+        } else if (groundStyle >= 2.5) {
+            // Style 3: Classic circular PvP tournament ring (only on explicitly circular arenas)
+            float dEll = length(float2(ac.x / 27.5, (wp.y + 2.0) / 11.8));
+            float ang = atan2(wp.y + 2.0, ac.x);
+            float outerRing = smoothstep(0.035, 0.0, abs(dEll - 0.95));
+            float innerRing = smoothstep(0.028, 0.0, abs(dEll - 0.47));
+            float radialSpokes = smoothstep(0.035, 0.0, abs(fract(ang * 1.90986 + 0.5) - 0.5)) * smoothstep(0.42, 0.48, dEll) * (1.0 - smoothstep(0.91, 0.96, dEll));
+            col = mix(col, curbTint, max(outerRing * 0.78, max(innerRing * 0.48, radialSpokes * 0.26)));
+            float runeDash = smoothstep(0.28, 0.68, sin(ang * 24.0 + ct * -0.35));
+            float runeBand = smoothstep(0.022, 0.0, abs(dEll - 0.47)) * runeDash;
+            float outerRune = smoothstep(0.018, 0.0, abs(dEll - 0.88)) * smoothstep(0.35, 0.75, sin(ang * 32.0 - ct * 0.22));
+            col += runeCol * ((runeBand * 0.42 + outerRune * 0.26) * pulse);
         }
+        // Style 0 (< 0.5): intentionally open natural wilderness/road/sky archipelago — zero rings!
     }
 
     // Warm/cool aerial perspective fog scaled to active camera distance

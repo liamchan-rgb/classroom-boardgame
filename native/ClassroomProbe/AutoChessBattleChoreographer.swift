@@ -69,6 +69,7 @@ struct AutoChessMobActor: Identifiable, Equatable {
     var deadAt: Date?
     var dead: Bool
     var isIntruder: Bool = false
+    var lockedUnitID: String? = nil
 }
 
 struct AutoChessUnitPose: Identifiable, Equatable {
@@ -236,6 +237,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
     @Published var bossCastAt: [Int: Date] = [:]
     @Published var bossCompletedAt: [Int: Date] = [:]
     @Published var unitTargetPos: [String: CGPoint] = [:]
+    @Published var mobTargetPos: [UUID: CGPoint] = [:]
     @Published var lastCritAt: Date = .distantPast
     @Published var lastShieldBreakAt: Date = .distantPast
     @Published var lastCameraPunchAt: Date = .distantPast
@@ -263,6 +265,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
     private var lastTickDate = Date()
     private var lastForestHealAt: [Int: Date] = [:]
     private var lastBossAutoActAt: [Int: Date] = [:]
+    private var lastBossFocusSwitchAt: [Int: Date] = [:]
     private var volleyCounter: [Int: Int] = [:]
     private var rngSeed: UInt64 = 0x5EED_2026_C4E5
 
@@ -297,7 +300,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
         bossCastAt = [:]
         bossCompletedAt = [:]
         unitTargetPos = [:]
+        mobTargetPos = [:]
         lastBossAutoActAt = [:]
+        lastBossFocusSwitchAt = [:]
         lastCritAt = .distantPast
         lastShieldBreakAt = .distantPast
         lastCameraPunchAt = .distantPast
@@ -417,7 +422,9 @@ final class AutoChessBattleChoreographer: ObservableObject {
         bossCastAt = [:]
         bossCompletedAt = [:]
         unitTargetPos = [:]
+        mobTargetPos = [:]
         lastBossAutoActAt = [:]
+        lastBossFocusSwitchAt = [:]
         showdownChestOpen = false
         flyingMobs = []
         flyingGadgets = []
@@ -625,6 +632,42 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 units[idx] = u
             }
             separateLaneUnits(laneIndex: lane.laneIndex, laneCount: battle.lanes.count, kind: battle.kind, bounds: bounds, aliveOnlyIn: lane)
+
+            // Populate true ground-plane target positions so offscreen audits reflect 360° target tracking!
+            let aliveLaneUnits = units.filter { $0.laneIndex == lane.laneIndex && isPoseAlive($0, in: lane) }
+            let aliveLaneMobs = mobs.filter { $0.laneIndex == lane.laneIndex && !$0.dead }
+            if let bossTarget = aliveLaneUnits.min(by: { lhs, rhs in
+                if lhs.isMelee != rhs.isMelee { return lhs.isMelee && !rhs.isMelee }
+                return hypot(lhs.x - bPos.x, lhs.y - bPos.y) < hypot(rhs.x - bPos.x, rhs.y - bPos.y)
+            }) {
+                bossFocusPos[lane.laneIndex] = CGPoint(x: bossTarget.x, y: bossTarget.y)
+            }
+            for mIdx in mobs.indices where mobs[mIdx].laneIndex == lane.laneIndex && !mobs[mIdx].dead {
+                let m = mobs[mIdx]
+                if let tu = aliveLaneUnits.min(by: { hypot($0.x - m.x, $0.y - m.y) < hypot($1.x - m.x, $1.y - m.y) }) {
+                    mobs[mIdx].lockedUnitID = tu.id
+                    mobs[mIdx].facing = tu.x >= m.x ? 1 : -1
+                    mobTargetPos[m.id] = CGPoint(x: tu.x, y: tu.y)
+                }
+            }
+            for idx in units.indices where units[idx].laneIndex == lane.laneIndex {
+                guard isPoseAlive(units[idx], in: lane) else { continue }
+                let u = units[idx]
+                if battle.kind == .teamShowdown {
+                    if let rival = units.filter({ $0.teamIndex != u.teamIndex && isPoseAlive($0, in: lane) })
+                        .min(by: { hypot($0.x - u.x, $0.y - u.y) < hypot($1.x - u.x, $1.y - u.y) }) {
+                        units[idx].facing = rival.x >= u.x ? 1 : -1
+                        unitTargetPos[u.id] = CGPoint(x: rival.x, y: rival.y)
+                    }
+                } else if lane.mobHP > 0, let mob = aliveLaneMobs.min(by: { hypot($0.x - u.x, $0.y - u.y) < hypot($1.x - u.x, $1.y - u.y) }) {
+                    units[idx].lockedMobID = mob.id
+                    units[idx].facing = mob.x >= u.x ? 1 : -1
+                    unitTargetPos[u.id] = CGPoint(x: mob.x, y: mob.y)
+                } else {
+                    units[idx].facing = bPos.x >= u.x ? 1 : -1
+                    unitTargetPos[u.id] = CGPoint(x: bPos.x, y: bPos.y)
+                }
+            }
         }
     }
 
@@ -654,17 +697,27 @@ final class AutoChessBattleChoreographer: ObservableObject {
             let bPos = CGPoint(x: nextBossX, y: defaultBoss.y)
             bossPositions[lane.laneIndex] = bPos
 
-            // Dynamic Boss target tracking + autonomous visual combat rhythm (keeps Boss alive even while shield quiz pauses engine!)
+            // Dynamic Boss target tracking + rotating focus across surrounding heroes!
             if lane.mobHP <= 0 && !lane.completed {
-                let aliveHeroes = units.filter { $0.laneIndex == lane.laneIndex && $0.isHero && isPoseAlive($0, in: lane) }
-                let focusUnit = aliveHeroes.min { lhs, rhs in
-                    if lhs.isMelee != rhs.isMelee { return lhs.isMelee && !rhs.isMelee }
-                    return hypot(lhs.x - bPos.x, lhs.y - bPos.y) < hypot(rhs.x - bPos.x, rhs.y - bPos.y)
+                let aliveUnits = units.filter { $0.laneIndex == lane.laneIndex && isPoseAlive($0, in: lane) }
+                let engagedAttackers = aliveUnits.filter { $0.isMelee && $0.motion == .engaged }
+                let candidates = engagedAttackers.isEmpty ? aliveUnits.filter { $0.isHero } : engagedAttackers
+                let switchElapsed = now.timeIntervalSince(lastBossFocusSwitchAt[lane.laneIndex] ?? .distantPast)
+                let focusUnit: AutoChessUnitPose?
+                if !candidates.isEmpty && (switchElapsed >= 2.2 || bossFocusPos[lane.laneIndex] == nil) {
+                    let pickIdx = Int(nextRand() % UInt64(candidates.count))
+                    focusUnit = candidates[pickIdx]
+                    lastBossFocusSwitchAt[lane.laneIndex] = now
+                } else {
+                    focusUnit = (engagedAttackers.isEmpty ? aliveUnits : engagedAttackers).min { lhs, rhs in
+                        if lhs.isMelee != rhs.isMelee { return lhs.isMelee && !rhs.isMelee }
+                        return hypot(lhs.x - bPos.x, lhs.y - bPos.y) < hypot(rhs.x - bPos.x, rhs.y - bPos.y)
+                    }
                 }
                 if let fu = focusUnit {
                     let targetPt = CGPoint(x: fu.x, y: fu.y)
                     let prev = bossFocusPos[lane.laneIndex] ?? targetPt
-                    let lerp = CGFloat(min(1.0, dt * 6.5))
+                    let lerp = CGFloat(min(1.0, dt * 8.5))
                     bossFocusPos[lane.laneIndex] = CGPoint(
                         x: prev.x + (targetPt.x - prev.x) * lerp,
                         y: prev.y + (targetPt.y - prev.y) * lerp
@@ -711,7 +764,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
 
-            // Advance active mobs coherently synced to engine `lane.enemyFrontX` (stops at pinned melee wall!).
+            // Advance active mobs coherently synced to engine `lane.enemyFrontX` + dynamic target locking!
+            let aliveLaneUnitsForMobs = units.filter { $0.laneIndex == lane.laneIndex && isPoseAlive($0, in: lane) }
             for idx in mobs.indices where mobs[idx].laneIndex == lane.laneIndex && !mobs[idx].dead {
                 let rawTarget = Self.projectDepth(
                     lane.enemyFrontX + mobs[idx].depthJitter,
@@ -727,6 +781,24 @@ final class AutoChessBattleChoreographer: ObservableObject {
                     mobs[idx].x += dx > 0 ? min(step, dx) : max(-step, dx)
                 } else if lane.frontlineHolding && randUnit() < 0.032 {
                     mobs[idx].attackAt = now
+                }
+                // Resolve mob's locked unit (prefer alive existing lock, else engaged opponent targeting this mob, else nearest alive unit)
+                let m = mobs[idx]
+                let targetUnit: AutoChessUnitPose? = {
+                    if let lid = m.lockedUnitID, let keep = aliveLaneUnitsForMobs.first(where: { $0.id == lid }) {
+                        return keep
+                    }
+                    if let duelist = aliveLaneUnitsForMobs.first(where: { $0.motion == .engaged && $0.lockedMobID == m.id }) {
+                        return duelist
+                    }
+                    return aliveLaneUnitsForMobs.min { hypot($0.x - m.x, $0.y - m.y) < hypot($1.x - m.x, $1.y - m.y) }
+                }()
+                if let tu = targetUnit {
+                    mobs[idx].lockedUnitID = tu.id
+                    mobs[idx].facing = tu.x >= m.x ? 1 : -1
+                    mobTargetPos[m.id] = CGPoint(x: tu.x, y: tu.y)
+                } else {
+                    mobTargetPos.removeValue(forKey: m.id)
                 }
             }
 
@@ -809,14 +881,27 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         }
                         let blendY: CGFloat = syncedMotion == .engaged ? 1.0 : 0.65
                         destY = u.homeY + (bossContactY - u.homeY) * blendY
-                        u.facing = baseFacing
-                        meleeTarget = (nil, CGPoint(x: bPos.x - baseFacing * (bossRadius * 0.42), y: bossContactY - 38))
+                        u.facing = (bPos.x - u.x) >= 0 ? 1 : -1
+                        meleeTarget = (nil, CGPoint(x: bPos.x - u.facing * (bossRadius * 0.42), y: bossContactY - 38))
                     }
                 } else {
-                    u.lockedMobID = nil
                     destX = engX + u.rowStaggerX
                     destY = u.homeY
-                    u.facing = baseFacing
+                    if lane.mobHP > 0, let locked = resolveLockedMob(for: &u, in: lane.laneIndex) {
+                        u.facing = (locked.x - u.x) >= 0 ? 1 : -1
+                    } else {
+                        u.lockedMobID = nil
+                        u.facing = (bPos.x - u.x) >= 0 ? 1 : -1
+                    }
+                }
+
+                // Update true ground-plane target pos EVERY tick (before range gate) so 360° yaw tracks smoothly during movement & idle!
+                if lane.mobHP > 0, let locked = u.lockedMobID.flatMap({ id in mobs.first(where: { $0.id == id && !$0.dead }) }) {
+                    unitTargetPos[u.id] = CGPoint(x: locked.x, y: locked.y)
+                    u.facing = (locked.x - u.x) >= 0 ? 1 : -1
+                } else {
+                    unitTargetPos[u.id] = CGPoint(x: bPos.x, y: bPos.y)
+                    u.facing = (bPos.x - u.x) >= 0 ? 1 : -1
                 }
 
                 let dx = destX - u.x
@@ -871,7 +956,11 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
 
                 let targetInfo = meleeTarget ?? pickTarget(in: lane, near: u, battle: battle)
-                unitTargetPos[u.id] = targetInfo.point
+                if let mID = targetInfo.mobID, let lockedMob = mobs.first(where: { $0.id == mID }) {
+                    unitTargetPos[u.id] = CGPoint(x: lockedMob.x, y: lockedMob.y)
+                } else {
+                    unitTargetPos[u.id] = CGPoint(x: bPos.x, y: bPos.y)
+                }
                 let shooterChest = CGPoint(x: u.x + u.facing * 26 * u.scale, y: u.y - 44 * u.scale)
                 let isRangerClass = (u.classID == "ranger" || u.classID == "windstalker" || u.classID == "scout") && u.isHero
 
@@ -1056,7 +1145,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 u.y = min(610, max(310, u.y))
 
                 // Melee units in showdown MUST close distance before striking!
-                unitTargetPos[u.id] = CGPoint(x: enemy.x, y: enemy.y - 36 * enemy.scale)
+                unitTargetPos[u.id] = CGPoint(x: enemy.x, y: enemy.y)
                 let inStrikeRange = u.isMelee ? (dist <= desiredDist + 18) : (dist <= 560)
                 if inStrikeRange && now >= u.nextActAt {
                     u.nextActAt = now.addingTimeInterval(0.95 + randUnit() * 0.50)
@@ -1100,9 +1189,10 @@ final class AutoChessBattleChoreographer: ObservableObject {
     private func pickTarget(in lane: AutoChessLaneBattle, near unit: AutoChessUnitPose, battle: AutoChessBattleState) -> (mobID: UUID?, point: CGPoint) {
         let aliveMobs = mobs.filter { $0.laneIndex == lane.laneIndex && !$0.dead }
         if !aliveMobs.isEmpty, lane.mobHP > 0 {
-            let picked = unit.isMelee
-                ? (nearestAliveMob(for: unit, in: lane.laneIndex) ?? aliveMobs[0])
-                : aliveMobs[Int(nextRand() % UInt64(aliveMobs.count))]
+            if let lid = unit.lockedMobID, let locked = aliveMobs.first(where: { $0.id == lid }) {
+                return (locked.id, CGPoint(x: locked.x, y: locked.y - 34))
+            }
+            let picked = nearestAliveMob(for: unit, in: lane.laneIndex) ?? aliveMobs[0]
             return (picked.id, CGPoint(x: picked.x, y: picked.y - 34))
         }
         let bPos = bossPositions[lane.laneIndex] ?? CGPoint(x: 915, y: 565)
@@ -1143,10 +1233,13 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
             }
         } else {
-            // Hitting Boss — bias focus toward attacker when no close melee is engaged
+            // Hitting Boss — swivel Boss focus toward attacker when struck by melee or ranged crits
             if let bPos = bossPositions[lane.laneIndex] {
-                if !units.contains(where: { $0.laneIndex == lane.laneIndex && $0.isHero && $0.isMelee && $0.motion == .engaged && isPoseAlive($0, in: lane) }) {
+                let isMeleeAttacker = attacker.isMelee && attacker.motion == .engaged
+                let hasOtherMelee = units.contains(where: { $0.laneIndex == lane.laneIndex && $0.isHero && $0.isMelee && $0.motion == .engaged && isPoseAlive($0, in: lane) })
+                if isMeleeAttacker || !hasOtherMelee {
                     bossFocusPos[lane.laneIndex] = CGPoint(x: attacker.x, y: attacker.y)
+                    lastBossFocusSwitchAt[lane.laneIndex] = now
                 }
                 if lane.shieldActive {
                     shieldPhases[lane.laneIndex] = .hit(now)
