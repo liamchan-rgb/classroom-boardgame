@@ -16,32 +16,56 @@ enum VoxelMaterial: UInt8 {
     }
 }
 
+// MARK: - Rigid Per-Voxel Skeletal Bones
+
+/// Rigid bone tags encoded into vertex `uvExtra.z` when > 0 so GPU animation rotates limbs cleanly without shearing or flattening cubes.
+enum VoxelBone: UInt8 {
+    case root = 0
+    case torso = 1
+    case head = 2
+    case jaw = 3
+    case leftArm = 4
+    case rightArm = 5
+    case leftLeg = 6
+    case rightLeg = 7
+    case hindLeft = 8
+    case hindRight = 9
+    case leftWing = 10
+    case rightWing = 11
+    case tail = 12
+    case cape = 13
+    case crest = 14
+}
+
 struct VoxelCell: Equatable {
     var r: UInt8
     var g: UInt8
     var b: UInt8
     var a: UInt8
     var material: VoxelMaterial
+    var bone: UInt8
 
     static let empty = VoxelCell(r: 0, g: 0, b: 0, a: 0, material: .solid)
 
     var isEmpty: Bool { a == 0 }
     var isOpaque: Bool { a > 0 && !material.isTranslucent }
 
-    init(r: UInt8, g: UInt8, b: UInt8, a: UInt8 = 255, material: VoxelMaterial = .solid) {
+    init(r: UInt8, g: UInt8, b: UInt8, a: UInt8 = 255, material: VoxelMaterial = .solid, bone: UInt8 = 0) {
         self.r = r
         self.g = g
         self.b = b
         self.a = a
         self.material = material
+        self.bone = bone
     }
 
-    init(hex: UInt32, alpha: UInt8 = 255, material: VoxelMaterial = .solid) {
+    init(hex: UInt32, alpha: UInt8 = 255, material: VoxelMaterial = .solid, bone: UInt8 = 0) {
         self.r = UInt8((hex >> 16) & 0xFF)
         self.g = UInt8((hex >> 8) & 0xFF)
         self.b = UInt8(hex & 0xFF)
         self.a = alpha
         self.material = material
+        self.bone = bone
     }
 
     var simdColor: SIMD4<Float> {
@@ -55,7 +79,8 @@ struct VoxelCell: Equatable {
             g: clampByte(Float(g) * factor),
             b: clampByte(Float(b) * factor),
             a: a,
-            material: material
+            material: material,
+            bone: bone
         )
     }
 }
@@ -79,6 +104,7 @@ struct VoxelGrid {
     let sizeX: Int
     let sizeY: Int
     let sizeZ: Int
+    var currentBone: VoxelBone = .root
     private(set) var cells: [VoxelCell]
 
     init(sizeX: Int, sizeY: Int, sizeZ: Int) {
@@ -87,6 +113,13 @@ struct VoxelGrid {
         self.sizeY = sizeY
         self.sizeZ = sizeZ
         self.cells = Array(repeating: .empty, count: sizeX * sizeY * sizeZ)
+    }
+
+    mutating func withBone(_ bone: VoxelBone, _ body: (inout VoxelGrid) -> Void) {
+        let prev = currentBone
+        currentBone = bone
+        body(&self)
+        currentBone = prev
     }
 
     @inline(__always)
@@ -106,7 +139,9 @@ struct VoxelGrid {
 
     mutating func set(_ x: Int, _ y: Int, _ z: Int, _ cell: VoxelCell) {
         guard inBounds(x, y, z) else { return }
-        cells[index(x, y, z)] = cell
+        var c = cell
+        if !c.isEmpty && c.bone == 0 { c.bone = currentBone.rawValue }
+        cells[index(x, y, z)] = c
     }
 
     mutating func clear(_ x: Int, _ y: Int, _ z: Int) {
@@ -152,11 +187,13 @@ struct VoxelGrid {
         let y0 = max(0, yRange.lowerBound), y1 = min(sizeY - 1, yRange.upperBound)
         let z0 = max(0, zRange.lowerBound), z1 = min(sizeZ - 1, zRange.upperBound)
         guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+        var stamped = cell
+        if !stamped.isEmpty && stamped.bone == 0 { stamped.bone = currentBone.rawValue }
         for z in z0...z1 {
             for y in y0...y1 {
                 let row = (z * sizeY + y) * sizeX
                 for x in x0...x1 {
-                    cells[row + x] = cell
+                    cells[row + x] = stamped
                 }
             }
         }
@@ -545,8 +582,11 @@ enum VoxelMesher {
         }
 
         @inline(__always)
-        func occludes(_ x: Int, _ y: Int, _ z: Int) -> Int {
+        func occludes(_ x: Int, _ y: Int, _ z: Int, matchingBone: UInt8) -> Int {
             let c = cellAt(x, y, z)
+            if matchingBone > 0 {
+                return (c.isOpaque && c.bone == matchingBone) ? 1 : 0
+            }
             return c.isOpaque ? 1 : 0
         }
 
@@ -562,6 +602,7 @@ enum VoxelMesher {
                     let matF = Float(cell.material.rawValue)
                     let phase = grid.hashNoise(x, y, z) * 6.2831853
                     let baseWind: Float = cell.material == .foliage ? 1.0 : 0.0
+                    let extraZ: Float = cell.bone > 0 ? Float(cell.bone) : baseWind
 
                     for face in faces {
                         if skipBottomFaceAtZ0 && z == 0 && face.normal.z == -1 { continue }
@@ -571,12 +612,12 @@ enum VoxelMesher {
                         let neighbor = cellAt(nx, ny, nz)
 
                         if isTrans {
-                            // Cull internal faces between identical translucent materials (e.g., water body)
-                            if !neighbor.isEmpty && (neighbor.isOpaque || neighbor.material == cell.material) {
+                            // Cull internal faces between identical translucent materials on the same bone (keep joint end-caps sealed!)
+                            if !neighbor.isEmpty && (neighbor.isOpaque || neighbor.material == cell.material) && neighbor.bone == cell.bone {
                                 continue
                             }
                         } else {
-                            if neighbor.isOpaque { continue }
+                            if neighbor.isOpaque && neighbor.bone == cell.bone { continue }
                         }
 
                         var verts = (
@@ -599,17 +640,20 @@ enum VoxelMesher {
                                 let s1 = occludes(
                                     nx + face.axisU.x * sign.0,
                                     ny + face.axisU.y * sign.0,
-                                    nz + face.axisU.z * sign.0
+                                    nz + face.axisU.z * sign.0,
+                                    matchingBone: cell.bone
                                 )
                                 let s2 = occludes(
                                     nx + face.axisV.x * sign.1,
                                     ny + face.axisV.y * sign.1,
-                                    nz + face.axisV.z * sign.1
+                                    nz + face.axisV.z * sign.1,
+                                    matchingBone: cell.bone
                                 )
                                 let c = occludes(
                                     nx + face.axisU.x * sign.0 + face.axisV.x * sign.1,
                                     ny + face.axisU.y * sign.0 + face.axisV.y * sign.1,
-                                    nz + face.axisU.z * sign.0 + face.axisV.z * sign.1
+                                    nz + face.axisU.z * sign.0 + face.axisV.z * sign.1,
+                                    matchingBone: cell.bone
                                 )
                                 let occ = (s1 == 1 && s2 == 1) ? 3 : (s1 + s2 + c)
                                 ao = aoCurve[occ]
@@ -623,7 +667,7 @@ enum VoxelMesher {
                                 position: SIMD4(px, py, pz, ao),
                                 normalMat: SIMD4(face.normalF.x, face.normalF.y, face.normalF.z, matF),
                                 color: col,
-                                uvExtra: SIMD4(face.uvs[i].x, face.uvs[i].y, baseWind, phase)
+                                uvExtra: SIMD4(face.uvs[i].x, face.uvs[i].y, extraZ, phase)
                             )
                             return (v, ao)
                         }

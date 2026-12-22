@@ -1420,7 +1420,10 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             let (wp, yaw, velSpeed) = smoothActor(id: keyID, targetPos: rawWP, targetYaw: rawYaw)
             seenActorIDs.insert(keyID)
             let dynMove = max(mon.moveIntensity, min(1.0, velSpeed / 4.5))
-            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing : ((profile.animMode == 4) ? max(0.35, dynMove) : ((profile.animMode == 11) ? max(0.25, dynMove) : profile.animMoveOrWing))
+            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing :
+                ((profile.animMode == 4) ? max(0.35, dynMove) :
+                ((profile.animMode == 11) ? max(0.25, dynMove) :
+                ((profile.animMode == 3 || profile.animMode == 10 || profile.animMode == 12 || profile.animMode == 13) ? dynMove : profile.animMoveOrWing)))
             let animP = SIMD4<Float>(profile.animMode, profile.animSpeed, mon.actionProgress, animW)
             let effectiveScale = mon.scale * profile.scaleMultiplier(forIsBoss: mon.isBoss)
             let totalZ = mon.hopOffset + mon.dropOffsetZ

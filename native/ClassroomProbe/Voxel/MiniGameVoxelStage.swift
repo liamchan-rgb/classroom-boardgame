@@ -1138,7 +1138,10 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let keyID = "m:\(mon.id)"
             seenYawIDs.insert(keyID)
             let yaw = resolveYaw(id: keyID, from: wp, targetPt: autoTarget, explicitYaw: mon.yawAngle, facing: mon.facing, isPosYFront: frontIsPosY)
-            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing : ((profile.animMode == 4) ? max(0.35, mon.moveIntensity) : ((profile.animMode == 11) ? max(0.25, mon.moveIntensity) : profile.animMoveOrWing))
+            let animW: Float = (profile.animMode == 1) ? profile.animMoveOrWing :
+                ((profile.animMode == 4) ? max(0.35, mon.moveIntensity) :
+                ((profile.animMode == 11) ? max(0.25, mon.moveIntensity) :
+                ((profile.animMode == 3 || profile.animMode == 10 || profile.animMode == 12 || profile.animMode == 13) ? mon.moveIntensity : profile.animMoveOrWing)))
             let animP = SIMD4<Float>(profile.animMode, profile.animSpeed, mon.actionProgress, animW)
             let effectiveScale = mon.scale * profile.scaleMultiplier(forIsBoss: mon.isBoss)
             let m = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw) * Self.scale3(effectiveScale * mon.squashX, effectiveScale * mon.squashX, effectiveScale * mon.squashY)

@@ -999,26 +999,27 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
 
     private func animParams(for spec: VoxelArtMeshSpec, pose: VoxelArtActionPose, time: Float) -> SIMD4<Float> {
         guard spec.animMode > 0.5 else { return .zero }
+        let isArticulated = (spec.animMode == 2 || spec.animMode == 3 || spec.animMode == 4 || spec.animMode == 10 || spec.animMode == 11 || spec.animMode == 12 || spec.animMode == 13)
         var action: Float = 0
         var move: Float = spec.animMoveOrWing
         switch pose {
         case .idle:
             action = 0
-            if spec.animMode == 2 || spec.animMode == 4 || spec.animMode == 11 { move = 0.08 }
+            if isArticulated { move = 0.06 }
         case .move:
             action = 0
-            if spec.animMode == 2 || spec.animMode == 4 || spec.animMode == 11 { move = 1.0 }
+            if isArticulated { move = 1.0 }
         case .attack:
             action = (time * 1.15).truncatingRemainder(dividingBy: 1.0)
-            if spec.animMode == 2 || spec.animMode == 4 || spec.animMode == 11 { move = 0.35 }
+            if isArticulated { move = 0.35 }
         case .hurt:
             action = -abs(sin(time * 4.8))
         case .victory:
             action = spec.animMode == 2 ? 1.35 : (time * 1.1).truncatingRemainder(dividingBy: 0.9)
-            if spec.animMode == 2 { move = 0.2 }
+            if isArticulated { move = 0.2 }
         case .ko:
             action = 2.0
-            if spec.animMode == 2 || spec.animMode == 4 || spec.animMode == 11 { move = 0 }
+            if isArticulated { move = 0.0 }
         }
         return SIMD4<Float>(spec.animMode, spec.animSpeed, action, move)
     }
@@ -2054,9 +2055,12 @@ struct VoxelArtReviewBenchView: View {
     private var viewportArea: some View {
         ZStack {
             if let auditPreviewImage {
-                Image(uiImage: auditPreviewImage)
-                    .resizable()
-                    .scaledToFill()
+                Color.clear
+                    .overlay(
+                        Image(uiImage: auditPreviewImage)
+                            .resizable()
+                            .scaledToFill()
+                    )
                     .clipped()
             } else if let stageSource = selectedAsset.stageSource {
                 VoxelArtLiveStageView(source: stageSource, includeActors: stageIncludeActors)
@@ -2632,6 +2636,48 @@ enum VoxelArtReviewBenchAudit {
         let rendererSwiftUI = ImageRenderer(content: benchView)
         rendererSwiftUI.scale = 1.0
         save(rendererSwiftUI.uiImage, "08_bench_ui_layout.png")
+
+        // 09: Rigid-Bone Articulation Verification Sheet (Idle / Move / Attack — zero cube flattening!)
+        let showcaseIDs = [
+            "creature.ruinDragon",
+            "creature.runeKnight",
+            "creature.frostPhoenix",
+            "creature.shadowOwl",
+            "creature.stingWasp",
+            "creature.eclipseBehemoth",
+            "creature.caveTroll",
+            "creature.bubbleCrab"
+        ]
+        var poseItems: [(String, String?, UIImage?)] = []
+        let poseChecks: [(VoxelArtActionPose, String, Float)] = [
+            (.idle, "待机", 0.20),
+            (.move, "移动", 0.45),
+            (.attack, "攻击", 0.34)
+        ]
+        for id in showcaseIDs {
+            guard let asset = VoxelArtCatalog.asset(id: id) else { continue }
+            for (pose, pName, tSample) in poseChecks {
+                poseItems.append((
+                    "\(asset.name) · \(pName)",
+                    asset.badge,
+                    renderer.renderOffscreenImage(
+                        asset: asset,
+                        width: 340,
+                        height: 260,
+                        yaw: -0.56,
+                        pitch: 0.24,
+                        zoom: 1.06,
+                        mood: .sunlit,
+                        pose: pose,
+                        showPlinth: true,
+                        showShield: false,
+                        usePostProcess: false,
+                        time: tSample
+                    )
+                ))
+            }
+        }
+        save(renderSheet(title: "刚性骨骼多部位动作校验 · 待机 / 移动 / 攻击 (零压扁变形)", items: poseItems, cols: 3, cellW: 340, cellH: 230), "09_sheet_articulation_poses.png")
 
         exit(0)
     }
