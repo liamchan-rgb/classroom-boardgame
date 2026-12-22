@@ -193,7 +193,7 @@ enum VoxelSculptedLibrary {
     private static let cloudWhite = VoxelCell(hex: 0xFBFCFF)
     private static let cloudShade = VoxelCell(hex: 0xD8E6F5)
 
-    // MARK: 1. 2× Sculpted Micro-Voxel Hero (18×14×22)
+    // MARK: 1. 2× Sculpted Micro-Voxel Hero (18×14×22, 100% RIGGED — ZERO cube flattening!)
 
     static func buildSculptedHero(style: VoxelHeroStyle) -> VoxelMeshData {
         var g = VoxelGrid(sizeX: 18, sizeY: 14, sizeZ: 22)
@@ -213,138 +213,155 @@ enum VoxelSculptedLibrary {
         let eye = VoxelCell(hex: 0x1F2430)
         let glint = VoxelCell(hex: 0xFFFFFF)
 
-        // Boots & greaves (z 0...4)
-        for lx in [6, 10] {
-            g.fillBox(xRange: lx...(lx + 1), yRange: 5...8, zRange: 0...0, bootSole)
-            g.fillBox(xRange: lx...(lx + 1), yRange: 5...8, zRange: 1...2, boot)
-            g.fillBox(xRange: lx...(lx + 1), yRange: 6...8, zRange: 3...4, tunicShade)
-        }
-
-        // Waist belt & ornate clasp (z 5...6)
-        g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 5...6, belt)
-        g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 5...6, accent)
-
-        // Layered torso cuirass / tunic (z 7...11)
-        g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 7...11, tunic)
-        g.fillBox(xRange: 7...10, yRange: 4...4, zRange: 7...10, tunicLight)
-        // Collar / chest emblem
-        if style.archetype == .paladin || style.archetype == .knight {
-            g.set(8, 4, 9, accent)
-            g.set(9, 4, 9, accent)
-            g.set(8, 4, 8, gold)
-            g.set(9, 4, 8, gold)
-            g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 11...11, marbleMid)
-        } else if style.archetype == .mage {
-            g.set(8, 4, 9, glowCyan)
-            g.set(9, 4, 9, glowCyan)
-            g.fillBox(xRange: 6...11, yRange: 4...4, zRange: 6...6, gold)
-        } else {
-            // Ranger diagonal leather strap
-            g.set(6, 4, 10, belt); g.set(7, 4, 9, belt); g.set(8, 4, 8, belt); g.set(9, 4, 7, belt)
-        }
-
-        // Draped layered cape on back (+Y)
-        g.fillBox(xRange: 6...11, yRange: 9...9, zRange: 3...11, cape)
-        g.fillBox(xRange: 5...12, yRange: 10...10, zRange: 2...6, capeDark)
-
-        // Sculpted arms + shoulder pauldrons
-        for (ax, px) in [(4, 4...5), (12, 12...13)] {
-            g.fillBox(xRange: ax...(ax + 1), yRange: 6...8, zRange: 6...8, skin)
-            g.fillBox(xRange: px, yRange: 5...8, zRange: 9...11, style.archetype == .mage ? tunicShade : accent)
-            g.fillBox(xRange: ax...(ax + 1), yRange: 5...8, zRange: 8...8, tunicShade)
-        }
-
-        // Detailed chibi head (z 12...18) — larger expressive head reads crisply at map & battle scale
-        g.fillBox(xRange: 5...12, yRange: 4...9, zRange: 12...17, skin)
-        g.fillBox(xRange: 6...11, yRange: 3...3, zRange: 12...17, skin)
-        // Soft blush cheeks
-        g.set(6, 3, 13, skinBlush)
-        g.set(11, 3, 13, skinBlush)
-        // Crisp 2×2 eyes with white catchlight glint facing front (-Y)
-        for ex in [6, 10] {
-            g.set(ex, 3, 14, eye)
-            g.set(ex + 1, 3, 14, eye)
-            g.set(ex, 3, 15, ex == 6 ? glint : eye)
-            g.set(ex + 1, 3, 15, ex == 10 ? glint : eye)
-        }
-
-        // Hair base & layered side bangs
-        g.fillBox(xRange: 4...13, yRange: 4...10, zRange: 17...18, hair)
-        g.fillBox(xRange: 4...13, yRange: 8...10, zRange: 12...17, hair)
-        g.fillBox(xRange: 4...5, yRange: 4...8, zRange: 13...17, hair)
-        g.fillBox(xRange: 12...13, yRange: 4...8, zRange: 13...17, hair)
-        g.fillBox(xRange: 6...10, yRange: 3...3, zRange: 17...17, hairLight)
-
-        // Archetype headgear
-        switch style.archetype {
-        case .mage:
-            // Sculpted pointed wizard hat with gold band
-            g.fillBox(xRange: 2...15, yRange: 2...11, zRange: 18...18, cape)
-            g.fillBox(xRange: 4...13, yRange: 4...10, zRange: 19...19, gold)
-            g.fillBox(xRange: 5...12, yRange: 5...9, zRange: 20...20, cape)
-            g.fillBox(xRange: 7...10, yRange: 6...9, zRange: 21...21, cape.shaded(factor: 1.15))
-        case .paladin:
-            // Golden winged crest / circlet
-            g.fillBox(xRange: 5...12, yRange: 3...9, zRange: 18...18, gold)
-            g.set(8, 2, 18, glowCyan)
-            g.set(9, 2, 18, glowCyan)
-            g.set(4, 5, 19, marbleLight); g.set(3, 6, 20, marbleLight)
-            g.set(13, 5, 19, marbleLight); g.set(14, 6, 20, marbleLight)
-        case .knight:
-            // Knightly helm crest plume
-            g.fillBox(xRange: 8...9, yRange: 3...10, zRange: 19...20, cape)
-            g.fillBox(xRange: 8...9, yRange: 5...11, zRange: 21...21, cape.shaded(factor: 1.2))
-            if style.star >= 4 {
-                g.fillBox(xRange: 6...11, yRange: 3...4, zRange: 18...18, gold)
+        // Boots & greaves (z 0...4) — separate rigid bones
+        for (lx, lb) in [(6, VoxelBone.leftLeg), (10, .rightLeg)] {
+            g.withBone(lb) { g in
+                g.fillBox(xRange: lx...(lx + 1), yRange: 5...8, zRange: 0...0, bootSole)
+                g.fillBox(xRange: lx...(lx + 1), yRange: 5...8, zRange: 1...2, boot)
+                g.fillBox(xRange: lx...(lx + 1), yRange: 6...8, zRange: 3...4, tunicShade)
             }
-        case .ranger:
-            // Forest hood brim & golden feather
-            g.fillBox(xRange: 4...13, yRange: 3...10, zRange: 18...19, cape)
-            g.set(13, 4, 19, gold)
-            g.set(14, 5, 20, gold)
-            g.set(15, 6, 21, glowWarm)
         }
 
-        // Weapons & shields
-        switch style.archetype {
-        case .mage:
-            let staff = woodMid
-            let orb = VoxelCell(hex: style.weaponHex, material: .emissive)
-            g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 2...16, staff)
-            g.fillBox(xRange: 13...15, yRange: 3...5, zRange: 17...19, orb)
-            g.set(14, 4, 20, glowCyanBright)
-        case .ranger:
-            let bow = VoxelCell(hex: style.weaponHex)
-            let string = VoxelCell(hex: 0xECE5D3)
-            g.fillBox(xRange: 14...14, yRange: 3...3, zRange: 4...13, bow)
-            g.set(13, 4, 4, bow); g.set(13, 4, 13, bow)
-            g.fillBox(xRange: 13...13, yRange: 5...5, zRange: 5...12, string)
-            // Quiver on back
-            g.fillBox(xRange: 10...11, yRange: 10...11, zRange: 8...13, belt)
-            g.set(10, 11, 14, marbleLight); g.set(11, 10, 14, roofRed)
-        case .knight, .paladin:
-            let blade = VoxelCell(hex: style.weaponHex)
-            let bladeGlow = style.star >= 4 ? VoxelCell(hex: 0xFFF3B0, material: .emissive) : blade.shaded(factor: 1.08)
-            // Crossguard & hilt
-            g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 5...7, belt)
-            g.fillBox(xRange: 13...15, yRange: 3...5, zRange: 7...7, gold)
-            // Tapered greatsword blade
-            g.fillBox(xRange: 14...14, yRange: 3...4, zRange: 8...16, blade)
-            g.set(14, 3, 17, bladeGlow)
-            if let sHex = style.shieldHex {
+        // Waist belt, cuirass/tunic, emblem & ranger quiver (.torso)
+        g.withBone(.torso) { g in
+            g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 5...6, belt)
+            g.fillBox(xRange: 8...9, yRange: 4...4, zRange: 5...6, accent)
+            g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 7...11, tunic)
+            g.fillBox(xRange: 7...10, yRange: 4...4, zRange: 7...10, tunicLight)
+            if style.archetype == .paladin || style.archetype == .knight {
+                g.set(8, 4, 9, accent)
+                g.set(9, 4, 9, accent)
+                g.set(8, 4, 8, gold)
+                g.set(9, 4, 8, gold)
+                g.fillBox(xRange: 6...11, yRange: 5...8, zRange: 11...11, marbleMid)
+            } else if style.archetype == .mage {
+                g.set(8, 4, 9, glowCyan)
+                g.set(9, 4, 9, glowCyan)
+                g.fillBox(xRange: 6...11, yRange: 4...4, zRange: 6...6, gold)
+            } else {
+                g.set(6, 4, 10, belt); g.set(7, 4, 9, belt); g.set(8, 4, 8, belt); g.set(9, 4, 7, belt)
+                // Quiver on back
+                g.fillBox(xRange: 10...11, yRange: 10...11, zRange: 8...13, belt)
+                g.set(10, 11, 14, marbleLight); g.set(11, 10, 14, roofRed)
+            }
+        }
+
+        // Draped layered cape on back (+Y, rigid .cape bone)
+        g.withBone(.cape) { g in
+            g.fillBox(xRange: 6...11, yRange: 9...9, zRange: 3...11, cape)
+            g.fillBox(xRange: 5...12, yRange: 10...10, zRange: 2...6, capeDark)
+        }
+
+        // Left arm + pauldron + shield (.leftArm)
+        g.withBone(.leftArm) { g in
+            g.fillBox(xRange: 4...5, yRange: 6...8, zRange: 6...8, skin)
+            g.fillBox(xRange: 4...5, yRange: 5...8, zRange: 9...11, style.archetype == .mage ? tunicShade : accent)
+            g.fillBox(xRange: 4...5, yRange: 5...8, zRange: 8...8, tunicShade)
+            if (style.archetype == .knight || style.archetype == .paladin), let sHex = style.shieldHex {
                 let sMain = VoxelCell(hex: sHex)
                 let sBorder = gold
-                g.fillBox(xRange: 2...3, yRange: 4...6, zRange: 5...10, sMain)
-                g.fillBox(xRange: 2...2, yRange: 4...6, zRange: 10...10, sBorder)
-                g.fillBox(xRange: 2...2, yRange: 4...6, zRange: 5...5, sBorder)
+                let zLow = style.archetype == .paladin ? 4 : 5
+                let zHigh = style.archetype == .paladin ? 11 : 10
+                g.fillBox(xRange: 2...3, yRange: 4...6, zRange: zLow...zHigh, sMain)
+                g.fillBox(xRange: 2...2, yRange: 4...6, zRange: zHigh...zHigh, sBorder)
+                g.fillBox(xRange: 2...2, yRange: 4...6, zRange: zLow...zLow, sBorder)
                 g.set(2, 5, 8, accent)
                 g.set(2, 5, 7, accent)
+                if style.archetype == .paladin {
+                    g.set(2, 4, 9, sBorder); g.set(2, 6, 9, sBorder)
+                    g.set(2, 5, 9, glowCyanBright)
+                }
             }
         }
 
-        // High-star golden crown halo
-        if style.star >= 4 {
-            for x in [7, 10] { g.set(x, 3, 21, glowWarm) }
+        // Right arm + pauldron + weapon aligned cleanly in Y-Z forward-chopping plane (.rightArm)
+        g.withBone(.rightArm) { g in
+            g.fillBox(xRange: 12...13, yRange: 6...8, zRange: 6...8, skin)
+            g.fillBox(xRange: 12...13, yRange: 5...8, zRange: 9...11, style.archetype == .mage ? tunicShade : accent)
+            g.fillBox(xRange: 12...13, yRange: 5...8, zRange: 8...8, tunicShade)
+            switch style.archetype {
+            case .mage:
+                let staff = woodMid
+                let orb = VoxelCell(hex: style.weaponHex, material: .emissive)
+                g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 2...16, staff)
+                g.fillBox(xRange: 13...15, yRange: 3...5, zRange: 17...19, orb)
+                g.set(14, 4, 20, glowCyanBright)
+            case .ranger:
+                let bow = VoxelCell(hex: style.weaponHex)
+                let string = VoxelCell(hex: 0xECE5D3)
+                // Recurve bow curving forward toward -Y, arrow pointing straight toward -Y
+                g.fillBox(xRange: 14...14, yRange: 3...3, zRange: 4...13, bow)
+                g.set(14, 4, 4, bow); g.set(14, 4, 13, bow)
+                g.fillBox(xRange: 14...14, yRange: 5...5, zRange: 5...12, string)
+                g.fillBox(xRange: 14...14, yRange: 1...5, zRange: 8...8, marbleLight)
+                g.set(14, 0, 8, glint)
+            case .knight:
+                let blade = VoxelCell(hex: style.weaponHex)
+                let edge = style.star >= 4 ? VoxelCell(hex: 0xFFF3B0, material: .emissive) : blade.shaded(factor: 1.18)
+                // Y-Z plane sword: crossguard along Y, flat spine at y=4, razor edge facing -Y at y=3
+                g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 5...6, belt)
+                g.fillBox(xRange: 14...14, yRange: 2...6, zRange: 7...7, gold)
+                g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 8...15, blade)
+                g.fillBox(xRange: 14...14, yRange: 3...3, zRange: 8...16, edge)
+                g.set(14, 3, 17, edge)
+            case .paladin:
+                let blade = VoxelCell(hex: style.weaponHex)
+                let holyEdge = VoxelCell(hex: 0xFFF3B0, material: .emissive)
+                // Broader sacred greatsword in Y-Z plane: gold crossguard along Y, glowing holy edge facing -Y
+                g.fillBox(xRange: 14...14, yRange: 4...4, zRange: 4...6, belt)
+                g.fillBox(xRange: 13...15, yRange: 2...6, zRange: 7...7, gold)
+                g.fillBox(xRange: 14...14, yRange: 3...4, zRange: 8...16, blade)
+                g.fillBox(xRange: 14...14, yRange: 2...2, zRange: 8...17, holyEdge)
+                g.set(14, 3, 17, holyEdge)
+                g.set(14, 2, 18, holyEdge)
+            }
+        }
+
+        // Detailed chibi head + hair + archetype headgear + crown halo (.head)
+        g.withBone(.head) { g in
+            g.fillBox(xRange: 5...12, yRange: 4...9, zRange: 12...17, skin)
+            g.fillBox(xRange: 6...11, yRange: 3...3, zRange: 12...17, skin)
+            g.set(6, 3, 13, skinBlush)
+            g.set(11, 3, 13, skinBlush)
+            for ex in [6, 10] {
+                g.set(ex, 3, 14, eye)
+                g.set(ex + 1, 3, 14, eye)
+                g.set(ex, 3, 15, ex == 6 ? glint : eye)
+                g.set(ex + 1, 3, 15, ex == 10 ? glint : eye)
+            }
+            g.fillBox(xRange: 4...13, yRange: 4...10, zRange: 17...18, hair)
+            g.fillBox(xRange: 4...13, yRange: 8...10, zRange: 12...17, hair)
+            g.fillBox(xRange: 4...5, yRange: 4...8, zRange: 13...17, hair)
+            g.fillBox(xRange: 12...13, yRange: 4...8, zRange: 13...17, hair)
+            g.fillBox(xRange: 6...10, yRange: 3...3, zRange: 17...17, hairLight)
+
+            switch style.archetype {
+            case .mage:
+                g.fillBox(xRange: 2...15, yRange: 2...11, zRange: 18...18, cape)
+                g.fillBox(xRange: 4...13, yRange: 4...10, zRange: 19...19, gold)
+                g.fillBox(xRange: 5...12, yRange: 5...9, zRange: 20...20, cape)
+                g.fillBox(xRange: 7...10, yRange: 6...9, zRange: 21...21, cape.shaded(factor: 1.15))
+            case .paladin:
+                g.fillBox(xRange: 5...12, yRange: 3...9, zRange: 18...18, gold)
+                g.set(8, 2, 18, glowCyan)
+                g.set(9, 2, 18, glowCyan)
+                g.set(4, 5, 19, marbleLight); g.set(3, 6, 20, marbleLight)
+                g.set(13, 5, 19, marbleLight); g.set(14, 6, 20, marbleLight)
+            case .knight:
+                g.fillBox(xRange: 8...9, yRange: 3...10, zRange: 19...20, cape)
+                g.fillBox(xRange: 8...9, yRange: 5...11, zRange: 21...21, cape.shaded(factor: 1.2))
+                if style.star >= 4 {
+                    g.fillBox(xRange: 6...11, yRange: 3...4, zRange: 18...18, gold)
+                }
+            case .ranger:
+                g.fillBox(xRange: 4...13, yRange: 3...10, zRange: 18...19, cape)
+                g.set(13, 4, 19, gold)
+                g.set(14, 5, 20, gold)
+                g.set(15, 6, 21, glowWarm)
+            }
+            if style.star >= 4 {
+                for x in [7, 10] { g.set(x, 3, 21, glowWarm) }
+            }
         }
 
         return VoxelMesher.mesh(g, originOffset: SIMD3(-9, -7, 0), voxelScale: 1.0)
@@ -1439,24 +1456,24 @@ enum VoxelSculptedLibrary {
 
     static func creatureProfile(for species: String, isBoss: Bool = false) -> VoxelCreatureProfile {
         switch species {
-        // Large Boss-chassis species (22×18×24 unless noted)
+        // Large Boss-chassis species (22×18×24 unless noted) — animSpeed encodes Boss weapon style in Mode 3!
         case "thornTreant":
-            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.3, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 1.8, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "crystalGolem":
-            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 1.9, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "mushroomKing":
-            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.4, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 3.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "caveTroll":
-            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.3, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "goblinWarlord":
-            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.7, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
+            return VoxelCreatureProfile(animMode: 3, animSpeed: 2.8, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "eclipseBehemoth":
             return VoxelCreatureProfile(animMode: 3, animSpeed: 2.1, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
         case "ruinDragon":
             return VoxelCreatureProfile(animMode: 10, animSpeed: 3.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 25)
         case "frostPhoenix":
             return VoxelCreatureProfile(animMode: 12, animSpeed: 3.8, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: true, heightVoxels: 24)
-        // Mob/Minion-chassis species (12..18)
+        // Mob/Minion-chassis species (12..18) — animSpeed encodes Humanoid weapon style in Mode 11!
         case "frostAlphaWolf":
             return VoxelCreatureProfile(animMode: 4, animSpeed: 9.8, animMoveOrWing: 0.7, frontIsPosY: true, isLargeMesh: false, heightVoxels: 14)
         case "wolf":
@@ -1468,15 +1485,15 @@ enum VoxelSculptedLibrary {
         case "shadowOwl":
             return VoxelCreatureProfile(animMode: 12, animSpeed: 8.8, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
         case "acornBandit":
-            return VoxelCreatureProfile(animMode: 11, animSpeed: 10.5, animMoveOrWing: 0.6, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 11.2, animMoveOrWing: 0.6, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
         case "goblinArcher":
-            return VoxelCreatureProfile(animMode: 11, animSpeed: 9.5, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 12.2, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 14)
         case "goblinShaman":
-            return VoxelCreatureProfile(animMode: 11, animSpeed: 8.6, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 7.4, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
         case "stoneGuardian":
-            return VoxelCreatureProfile(animMode: 11, animSpeed: 7.8, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 6.2, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 15)
         case "runeKnight":
-            return VoxelCreatureProfile(animMode: 11, animSpeed: 8.8, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 18)
+            return VoxelCreatureProfile(animMode: 11, animSpeed: 9.0, animMoveOrWing: 0.5, frontIsPosY: false, isLargeMesh: false, heightVoxels: 18)
         case "bubbleCrab":
             return VoxelCreatureProfile(animMode: 13, animSpeed: 5.2, animMoveOrWing: 1.0, frontIsPosY: false, isLargeMesh: false, heightVoxels: 11)
         case "brambleSprite":
@@ -1594,11 +1611,19 @@ enum VoxelSculptedLibrary {
             }
             g.withBone(.leftArm) { g in
                 g.fillBezierTube(p0: SIMD3(6.8, 12.2, 14.4), p1: SIMD3(4.0, 10.4, 11.4), p2: SIMD3(3.2, 8.2, 9.0), r0: 1.8, r1: 1.35, steps: 10) { _, _, _, t in t > 0.7 ? fur : tunic }
+                // Offhand parrying dagger aligned cleanly in Y-Z plane (edge facing -Y)
+                g.fillCapsule(from: SIMD3(3.2, 6.2, 8.6), to: SIMD3(3.2, 9.8, 8.6), rStart: 0.65, rEnd: 0.65) { _, _, _, _ in goldDark }
+                g.fillTrianglePlate(a: SIMD3(3.2, 8.6, 9.0), b: SIMD3(3.2, 6.6, 9.2), c: SIMD3(3.2, 5.2, 17.6), thickness: 0.75) { _, _, _, u, v in
+                    (v > 0.55) ? VoxelCell(hex: 0xFFFFFF, material: .emissive) : steel
+                }
             }
             g.withBone(.rightArm) { g in
                 g.fillBezierTube(p0: SIMD3(17.2, 12.2, 14.4), p1: SIMD3(19.6, 10.0, 12.2), p2: SIMD3(20.0, 7.2, 11.6), r0: 1.8, r1: 1.4, steps: 10) { _, _, _, t in t > 0.7 ? fur : tunic }
-                g.fillCapsule(from: SIMD3(19.2, 7.6, 10.4), to: SIMD3(21.0, 6.2, 10.4), rStart: 1.0, rEnd: 1.0) { _, _, _, _ in goldDark }
-                g.fillBezierTube(p0: SIMD3(20.0, 6.8, 11.2), p1: SIMD3(20.6, 3.8, 16.4), p2: SIMD3(19.6, 1.8, 21.8), r0: 1.15, r1: 0.45, steps: 14) { _, _, _, t in t > 0.85 ? VoxelCell(hex: 0xFFFFFF, material: .emissive) : steel }
+                // Primary assassin kukri blade aligned cleanly in Y-Z plane (razor edge facing -Y)
+                g.fillCapsule(from: SIMD3(20.0, 5.4, 10.6), to: SIMD3(20.0, 9.4, 10.6), rStart: 0.75, rEnd: 0.75) { _, _, _, _ in goldDark }
+                g.fillTrianglePlate(a: SIMD3(20.0, 8.2, 11.2), b: SIMD3(20.0, 5.4, 11.6), c: SIMD3(20.0, 2.2, 22.0), thickness: 0.85) { _, _, _, u, v in
+                    (u + v > 0.75) ? VoxelCell(hex: 0xFFFFFF, material: .emissive) : steel
+                }
             }
             g.withBone(.head) { g in
                 g.fillRotatedEllipsoid(center: SIMD3(12, 12.2, 18.6), radii: SIMD3(5.2, 5.0, 4.4)) { _, _, _, _ in fur }
@@ -2127,11 +2152,13 @@ enum VoxelSculptedLibrary {
                 g.fillRotatedEllipsoid(center: SIMD3(23.2, 14.0, 20.8), radii: SIMD3(3.4, 3.6, 2.8), rotY: 0.30) { _, _, z, _ in z >= 22 ? plateHi : plate }
                 g.fillCapsule(from: SIMD3(24.8, 14.0, 22.8), to: SIMD3(27.6, 14.4, 26.6), rStart: 1.1, rEnd: 0.4) { _, _, _, _ in plateHi }
                 g.fillBezierTube(p0: SIMD3(23.6, 14.0, 20.0), p1: SIMD3(25.0, 12.2, 15.2), p2: SIMD3(25.2, 9.6, 12.6), r0: 2.0, r1: 1.8, steps: 10) { _, _, _, _ in plateDark }
-                g.fillCapsule(from: SIMD3(22.6, 9.0, 13.0), to: SIMD3(27.8, 9.0, 13.0), rStart: 1.0, rEnd: 1.0) { _, _, _, _ in plateHi }
+                // Y-Z plane crossguard & flat-forged frost-rune greatsword (razor edge facing -Y!)
+                g.fillCapsule(from: SIMD3(25.2, 6.2, 13.0), to: SIMD3(25.2, 11.8, 13.0), rStart: 0.95, rEnd: 0.95) { _, _, _, _ in plateHi }
                 g.fillCapsule(from: SIMD3(25.2, 9.2, 8.8), to: SIMD3(25.2, 9.2, 12.8), rStart: 0.9, rEnd: 0.85) { _, _, _, _ in plateDark }
-                g.fillCapsule(from: SIMD3(25.2, 9.0, 13.6), to: SIMD3(25.2, 6.2, 33.8), rStart: 1.65, rEnd: 0.5) { _, y, z, _ in
-                    (z % 4 == 0 && y < 9) ? runeBright : (z > 28 ? rune : blade)
+                g.fillTrianglePlate(a: SIMD3(25.2, 10.4, 13.6), b: SIMD3(25.2, 6.2, 13.6), c: SIMD3(25.2, 7.2, 34.8), thickness: 1.05) { _, y, z, u, v in
+                    (y <= 7) ? runeBright : ((z % 5 == 0 && y <= 9) ? rune : blade)
                 }
+                g.fillCapsule(from: SIMD3(25.2, 9.6, 13.8), to: SIMD3(25.2, 8.2, 30.8), rStart: 0.95, rEnd: 0.55) { _, _, z, _ in z % 6 == 0 ? rune : plateHi }
             }
             g.withBone(.head) { g in
                 g.fillRotatedEllipsoid(center: SIMD3(15, 13.8, 26.8), radii: SIMD3(4.8, 4.8, 5.0)) { _, _, _, _ in plateDark }
@@ -2423,9 +2450,10 @@ enum VoxelSculptedLibrary {
                 g.fillRotatedEllipsoid(center: SIMD3(35.8, 18.6, 30.8), radii: SIMD3(5.4, 5.8, 4.6), rotY: 0.25) { _, _, _, _ in armor }
                 g.fillCapsule(from: SIMD3(38.2, 18.4, 33.4), to: SIMD3(42.6, 18.4, 37.8), rStart: 1.8, rEnd: 0.5) { _, _, _, _ in steel }
                 g.fillBezierTube(p0: SIMD3(36.4, 18.6, 29.8), p1: SIMD3(39.8, 15.6, 21.8), p2: SIMD3(38.8, 12.2, 15.0), r0: 3.8, r1: 3.6, steps: 12) { _, _, _, _ in skin }
-                g.fillCapsule(from: SIMD3(38.8, 12.0, 9.0), to: SIMD3(39.4, 9.2, 41.0), rStart: 1.5, rEnd: 1.4) { _, _, _, _ in woodDark }
-                g.fillTrianglePlate(a: SIMD3(39.2, 9.4, 34.4), b: SIMD3(32.0, 6.2, 42.6), c: SIMD3(32.2, 6.2, 26.8), thickness: 1.4) { _, _, _, u, v in (u + v > 0.72) ? steel : armorHi }
-                g.fillTrianglePlate(a: SIMD3(39.2, 9.4, 34.4), b: SIMD3(43.2, 8.0, 41.8), c: SIMD3(43.2, 8.0, 28.0), thickness: 1.3) { _, _, _, u, v in (u + v > 0.72) ? steel : armorHi }
+                g.fillCapsule(from: SIMD3(39.2, 12.0, 9.0), to: SIMD3(39.2, 9.2, 41.0), rStart: 1.5, rEnd: 1.4) { _, _, _, _ in woodDark }
+                // True Y-Z plane double-bladed battle axe (razor steel edges aligned forward -Y & back +Y!)
+                g.fillTrianglePlate(a: SIMD3(39.2, 9.4, 34.4), b: SIMD3(39.2, 1.8, 43.2), c: SIMD3(39.2, 2.0, 25.8), thickness: 1.35) { _, _, _, u, v in (u + v > 0.72) ? steel : armorHi }
+                g.fillTrianglePlate(a: SIMD3(39.2, 9.4, 34.4), b: SIMD3(39.2, 15.8, 41.2), c: SIMD3(39.2, 15.6, 27.6), thickness: 1.3) { _, _, _, u, v in (u + v > 0.72) ? steel : armorHi }
             }
             g.withBone(.head) { g in
                 g.fillRotatedEllipsoid(center: SIMD3(22, 16.4, 36.2), radii: SIMD3(6.8, 6.2, 5.8)) { _, _, _, _ in skin }
@@ -2719,12 +2747,12 @@ enum VoxelSculptedLibrary {
             g.withBone(.rightArm) { g in
                 g.fillRotatedEllipsoid(center: SIMD3(37.2, 20.6, 30.8), radii: SIMD3(5.8, 6.2, 5.2), rotY: 0.25) { _, _, z, _ in z >= 33 ? gold : goldDark }
                 g.fillBezierTube(p0: SIMD3(37.6, 20.6, 29.6), p1: SIMD3(41.0, 18.0, 20.6), p2: SIMD3(39.8, 14.6, 11.4), r0: 4.2, r1: 4.8, steps: 14) { _, _, _, t in t > 0.8 ? goldDark : obsidian }
-                // Forged Void Rift Cleaver!
-                g.fillCapsule(from: SIMD3(39.8, 14.0, 7.0), to: SIMD3(40.2, 10.4, 41.0), rStart: 1.5, rEnd: 1.4) { _, _, _, _ in goldDark }
-                g.fillTrianglePlate(a: SIMD3(40.2, 10.6, 33.4), b: SIMD3(31.2, 6.0, 45.6), c: SIMD3(31.8, 6.4, 24.4), thickness: 1.6) { _, _, _, u, v in
-                    (u + v > 0.78) ? riftEdge : ((u < 0.25) ? gold : voidSteel)
+                // Forged Void Rift Cleaver aligned cleanly in Y-Z plane (glowing cutting edge facing -Y!)
+                g.fillCapsule(from: SIMD3(40.0, 14.0, 7.0), to: SIMD3(40.0, 11.4, 42.0), rStart: 1.5, rEnd: 1.4) { _, _, _, _ in goldDark }
+                g.fillTrianglePlate(a: SIMD3(40.0, 11.8, 33.4), b: SIMD3(40.0, 2.0, 46.2), c: SIMD3(40.0, 2.6, 23.6), thickness: 1.55) { _, _, _, u, v in
+                    (u + v > 0.76) ? riftEdge : ((u < 0.25) ? gold : voidSteel)
                 }
-                g.fillSphere(cx: 39.8, cy: 10.2, cz: 33.8, rx: 2.2, ry: 2.0, rz: 2.2) { _, _, _, _ in ruby }
+                g.fillSphere(cx: 40.0, cy: 11.2, cz: 33.8, rx: 2.2, ry: 2.0, rz: 2.2) { _, _, _, _ in ruby }
             }
             g.withBone(.head) { g in
                 g.fillRotatedEllipsoid(center: SIMD3(23, 18.6, 36.8), radii: SIMD3(7.0, 6.6, 5.6)) { _, y, _, _ in y < 14 ? violet : obsidian }

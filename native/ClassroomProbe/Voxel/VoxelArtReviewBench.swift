@@ -361,8 +361,8 @@ enum VoxelArtCatalog {
 
         // 2. Hero Archetypes (4 live customizable archetypes)
         let heroArchetypes: [(VoxelHeroArchetype, String, String, Float, [String])] = [
-            (.knight, "骑士", "knight", 10.5, ["近战", "重劈", "盾牌"]),
-            (.paladin, "圣骑士", "paladin", 10.5, ["近战", "圣盾", "守卫"]),
+            (.knight, "骑士", "knight", 11.0, ["近战", "重劈", "盾牌"]),
+            (.paladin, "圣骑士", "paladin", 9.8, ["近战", "圣盾", "守卫"]),
             (.mage, "法师", "mage", 8.5, ["远程", "法杖", "施法"]),
             (.ranger, "游侠", "ranger", 12.5, ["远程", "弓箭", "敏捷"])
         ]
@@ -2678,6 +2678,57 @@ enum VoxelArtReviewBenchAudit {
             }
         }
         save(renderSheet(title: "刚性骨骼多部位动作校验 · 待机 / 移动 / 攻击 (零压扁变形)", items: poseItems, cols: 3, cellW: 340, cellH: 230), "09_sheet_articulation_poses.png")
+
+        // 10: Weapon-Specific Attack Style Verification Sheet (Windup t=0.22 / Strike t=0.40 / Follow t=0.56)
+        let weaponShowcaseIDs = [
+            "hero.knight",
+            "hero.paladin",
+            "hero.mage",
+            "hero.ranger",
+            "creature.runeKnight",
+            "creature.goblinArcher",
+            "creature.goblinShaman",
+            "creature.acornBandit",
+            "creature.stoneGuardian",
+            "creature.goblinWarlord",
+            "creature.eclipseBehemoth",
+            "creature.crystalGolem",
+            "creature.mushroomKing"
+        ]
+        var weaponItems: [(String, String?, UIImage?)] = []
+        let atkPhases: [(String, Float)] = [
+            ("蓄力", 0.22),
+            ("击发", 0.40),
+            ("收势", 0.56)
+        ]
+        for id in weaponShowcaseIDs {
+            guard let asset = VoxelArtCatalog.asset(id: id) else { continue }
+            let star = asset.category == .heroes ? 3 : 2
+            let pal = asset.category == .heroes ? 0 : 0
+            for (phaseName, progress) in atkPhases {
+                weaponItems.append((
+                    "\(asset.name) · \(phaseName) (\(String(format: "%.2f", progress)))",
+                    asset.badge,
+                    renderer.renderOffscreenImage(
+                        asset: asset,
+                        width: 340,
+                        height: 260,
+                        heroStar: star,
+                        heroPalette: pal,
+                        yaw: -0.58,
+                        pitch: 0.24,
+                        zoom: 1.06,
+                        mood: .sunlit,
+                        pose: .attack,
+                        showPlinth: true,
+                        showShield: false,
+                        usePostProcess: false,
+                        time: progress / 1.15
+                    )
+                ))
+            }
+        }
+        save(renderSheet(title: "武器动作模组校验 · 蓄力 (0.22) / 击发 (0.40) / 收势 (0.56) · 刀刃朝前(-Y)", items: weaponItems, cols: 3, cellW: 340, cellH: 230), "10_sheet_weapon_attack_styles.png")
 
         exit(0)
     }

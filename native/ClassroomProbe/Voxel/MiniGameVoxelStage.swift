@@ -1099,7 +1099,13 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             seenYawIDs.insert(keyID)
             let yaw = resolveYaw(id: keyID, from: wp, targetPt: autoTarget, explicitYaw: h.yawAngle, facing: h.facing, isPosYFront: false)
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
-            let atkSpeed: Float = h.style.archetype == .ranger ? 12.5 : (h.style.archetype == .mage ? 8.5 : 10.5)
+            let atkSpeed: Float
+            switch h.style.archetype {
+            case .mage: atkSpeed = 8.5
+            case .paladin: atkSpeed = 9.8
+            case .knight: atkSpeed = 11.0
+            case .ranger: atkSpeed = 12.5
+            }
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(
                 model: m, normalMatrix: m, tint: h.tint,
                 params: SIMD4(0.18, 1.0, h.flashWhite, h.animPhase),

@@ -1392,7 +1392,13 @@ final class AutoChessVoxelCombatRenderer: NSObject, MTKViewDelegate {
             seenActorIDs.insert("h:\(h.id)")
             let dynMove = max(h.moveIntensity, min(1.0, velSpeed / 4.5))
             let m = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle) * Self.scale(h.scale)
-            let atkSpeed: Float = h.style.archetype == .ranger ? 12.5 : (h.style.archetype == .mage ? 8.5 : 10.5)
+            let atkSpeed: Float
+            switch h.style.archetype {
+            case .mage: atkSpeed = 8.5
+            case .paladin: atkSpeed = 9.8
+            case .knight: atkSpeed = 11.0
+            case .ranger: atkSpeed = 12.5
+            }
             let heroAnim = SIMD4<Float>(2, atkSpeed, h.actionProgress, h.alive ? dynMove : 0)
             opaqueDraws.append((gpu, VoxelCombatDrawUniforms(
                 model: m, normalMatrix: m, tint: h.tint,

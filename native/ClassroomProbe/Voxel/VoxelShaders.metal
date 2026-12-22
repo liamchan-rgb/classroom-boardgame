@@ -148,138 +148,156 @@ static void voxelApplyLocalMotion(
         // Subtle counter-bob on body when wings beat downward
         p.z += -wave * (isFast ? 0.22 : 0.35);
     } else if (mode > 1.5 && mode < 2.5) {
-        // Mode 2: Sculpted Biped Hero (18x14x22, origin (-9,-7,0), front -Y, cape +Y)
+        // Mode 2: 100% Rigid-Bone Sculpted Biped Hero (18x14x22, origin (-9,-7,0), front -Y, cape +Y)
+        // Weapon attack styles selected cleanly by speed:
+        //   <= 9.0: Mage (levitate staff cast)
+        //   9.0..10.2: Paladin (tower-shield bash + overhead holy greatsword smite)
+        //   10.2..11.8: Knight (agile diagonal cross-slash + shield guard)
+        //   > 11.8: Ranger (side-stance recurve bow draw & loose)
         if (act > 1.5) {
-            // KO collapse backward
-            p = voxelRotX(p, float3(0.0, 0.0, 1.0), 1.38);
+            voxelRigRotX(p, n, float3(0.0, 0.0, 1.0), 1.38);
             p.z = max(-0.2, p.z - 0.5);
         } else if (act > 1.22) {
-            // Victory cheer jump: rhythmic hop + both arms/weapons raised high in celebration!
             float cheer = abs(sin(t * 7.5 + phase));
-            if (p.x > 2.6 && p.z >= 2.0 && p.z <= 17.5 && p.y < 2.2) {
-                p = voxelRotX(p, float3(4.0, -0.5, 9.8), 2.15 + cheer * 0.25);
-            } else if (p.x < -2.6 && p.z >= 2.0 && p.z <= 12.2 && p.y < 2.2) {
-                p = voxelRotX(p, float3(-4.0, -0.5, 9.5), 1.95 + cheer * 0.28);
+            if (bone > 0) {
+                if (bone == 5) {
+                    voxelRigRotX(p, n, float3(4.0, -0.5, 9.8), -2.25 - cheer * 0.25);
+                } else if (bone == 4) {
+                    voxelRigRotX(p, n, float3(-4.0, -0.5, 9.8), -2.05 - cheer * 0.28);
+                } else if (bone == 13) {
+                    voxelRigRotX(p, n, float3(0.0, 2.2, 11.0), 0.35 + cheer * 0.25);
+                }
+                if (bone == 1 || bone == 2 || bone == 4 || bone == 5 || bone == 13) {
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 5.2), sin(t * 5.2 + phase) * 0.14);
+                }
             }
             p.z += cheer * 1.45;
-            p = voxelRotZ(p, float3(0.0, 0.0, 5.2), sin(t * 5.2 + phase) * 0.14);
         } else {
             float move = clamp(moveW, 0.0, 1.0);
-            float walkSpd = speed > 0.01 ? speed : 10.5;
+            float walkSpd = speed > 0.01 ? speed : 11.0;
             float cyc = t * walkSpd + phase;
             float sC = sin(cyc);
-            float breathe = sin(t * 2.8 + phase) * 0.24;
+            float breathe = sin(t * 2.8 + phase) * 0.16;
             bool isAtk = (act > 0.01 && act <= 1.2);
             float a = clamp(act, 0.0, 1.0);
-            float wind = isAtk ? (smoothstep(0.0, 0.30, a) * (1.0 - smoothstep(0.30, 0.44, a))) : 0.0;
-            float strike = isAtk ? (smoothstep(0.28, 0.46, a) * (1.0 - smoothstep(0.58, 1.0, a))) : 0.0;
-            float follow = isAtk ? smoothstep(0.38, 0.62, a) * (1.0 - smoothstep(0.70, 1.0, a)) : 0.0;
+            float wind = isAtk ? (smoothstep(0.0, 0.18, a) * (1.0 - smoothstep(0.24, 0.36, a))) : 0.0;
+            float strike = isAtk ? (smoothstep(0.24, 0.38, a) * (1.0 - smoothstep(0.44, 0.58, a))) : 0.0;
+            float follow = isAtk ? (smoothstep(0.44, 0.56, a) * (1.0 - smoothstep(0.66, 0.96, a))) : 0.0;
             float atkEnv = isAtk ? sin(a * 3.14159265) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
-            bool isRanger = (speed >= 11.5);
-            bool isMage = (speed > 0.01 && speed <= 9.5);
+            bool isMage = (speed > 0.01 && speed <= 9.0);
+            bool isPaladin = (speed > 9.0 && speed <= 10.2);
+            bool isRanger = (speed > 11.8);
 
-            // Legs swing boldly in opposition when moving
-            if (p.z < 5.3 && p.y < 1.8) {
-                float legSide = p.x >= 0.0 ? 1.0 : -1.0;
-                float swing = sC * legSide * 0.88 * move;
-                if (isAtk && !isMage) {
-                    swing += legSide * (wind * 0.24 - strike * 0.38);
-                }
-                p = voxelRotX(p, float3(0.0, 0.0, 5.3), swing);
-                p.z += max(0.0, -cos(cyc * 2.0)) * 0.26 * move;
-            }
-            // Flowing cape on back (+Y)
-            if (p.y > 1.6 && p.z < 11.6 && p.z > 0.8) {
-                float capeW = clamp((11.6 - p.z) / 9.5, 0.0, 1.0);
-                float flutter = (0.18 + 0.56 * move + atkEnv * 0.42) * capeW;
-                p.y += flutter * (0.8 + 0.65 * sin(t * (5.8 + move * 8.5) + phase - p.z * 0.55));
-                if (isMage && isAtk) {
-                    p.y += 1.2 * strike * capeW;
-                }
-                p.x += sin(t * 4.2 + phase + p.z * 0.4) * 0.22 * capeW * (0.45 + move + atkEnv * 0.5);
-            }
-            // Archetype-distinct arms & weapon animations (correct right-handed signs: negative voxelRotX swings hanging limbs FORWARD & UP)
-            bool isRightArm = p.x > 2.6 && p.z >= 2.0 && p.z <= 17.5 && p.y < 2.2;
-            bool isLeftArm = p.x < -2.6 && p.z >= 2.0 && p.z <= 12.2 && p.y < 2.2;
-            if (isRightArm) {
-                float walkArm = -sC * 0.72 * move;
-                float slash = 0.0;
-                if (isAtk) {
-                    if (isRanger) {
-                        // Raise bow straight out (-1.62) then crisp snap-recoil kick (+0.36)
-                        slash = -1.62 * wind + (-0.42 + 0.36) * strike;
-                    } else if (isMage) {
-                        // Raise staff high overhead (-2.25) then thrust forward (-1.25)
-                        slash = -2.25 * wind - 1.25 * strike;
-                    } else {
-                        // Knight/Paladin violent overhead greatsword windup (-2.35) -> cleave downward (-0.55) + follow-through
-                        slash = -2.35 * wind - 0.55 * strike + 0.35 * follow;
+            if (bone > 0) {
+                if (bone == 6 || bone == 7) {
+                    float legS = (bone == 6) ? -1.0 : 1.0;
+                    float swing = sC * legS * 0.78 * move;
+                    if (isAtk && !isMage) {
+                        swing += legS * (isPaladin ? (0.30 * wind - 0.44 * strike - 0.20 * follow) : (0.22 * wind - 0.34 * strike - 0.16 * follow));
                     }
-                }
-                float idleReady = sin(t * 2.4 + phase) * 0.08;
-                p = voxelRotX(p, float3(4.0, -0.5, 9.8), walkArm + slash + idleReady);
-            } else if (isLeftArm) {
-                float walkArm = sC * 0.64 * move;
-                float offHand = 0.0;
-                if (isAtk) {
-                    if (isRanger) {
-                        // Pull bowstring back (+0.78) then snap forward
-                        offHand = 0.78 * wind - 0.25 * strike;
-                    } else if (isMage) {
-                        // Raise both arms overhead (-1.85) then channel forward
-                        offHand = -1.85 * wind - 0.85 * strike;
-                    } else {
-                        // Shield brace / counterbalance during cleave
-                        offHand = 0.42 * wind - 0.58 * strike;
+                    voxelRigRotX(p, n, float3(legS * 2.0, 0.0, 5.0), swing);
+                } else if (bone == 13) {
+                    float capeAng = 0.14 + 0.38 * move + (isMage ? 0.48 * strike : 0.28 * atkEnv) + sin(t * 5.8 + phase) * 0.09;
+                    voxelRigRotX(p, n, float3(0.0, 2.2, 11.0), capeAng);
+                } else if (bone == 5) {
+                    float rx = -sC * 0.64 * move + sin(t * 2.4 + phase) * 0.07;
+                    float rz = 0.0;
+                    if (isAtk) {
+                        if (isRanger) {
+                            // Keep upright bow aimed straight forward (-Y) with crisp release kick
+                            rx = -0.22 * wind - 0.12 * strike + 0.10 * follow;
+                            rz = 0.42 * (wind + strike) + 0.18 * follow;
+                        } else if (isMage) {
+                            // Upright staff: cock high overhead -> thrust orb forward -> recover
+                            rx = -0.78 * wind + 0.92 * strike + 0.42 * follow;
+                        } else if (isPaladin) {
+                            // Upright sacred greatsword: high overhead cock -> crushing forward smite
+                            rx = -0.96 * wind + 1.08 * strike + 1.28 * follow;
+                        } else {
+                            // Upright knight sword: diagonal cock back -> cross-body slash forward
+                            rx = -0.82 * wind + 1.02 * strike + 1.22 * follow;
+                            rz = 0.42 * wind - 0.58 * strike - 0.32 * follow;
+                        }
                     }
-                }
-                p = voxelRotX(p, float3(-4.0, -0.5, 9.5), walkArm + offHand);
-            }
-            // Upper body breathing, forward sprint lean (+angle leans forward -Y), 3-phase attack lean & hurt stagger
-            if (p.z >= 5.0) {
-                float upperW = clamp((p.z - 5.0) / 8.0, 0.0, 1.0);
-                p.z += breathe * upperW + abs(sC) * 0.72 * move * upperW;
-                float atkLean = 0.0;
-                float atkTwist = 0.0;
-                if (isAtk) {
-                    if (isRanger) {
-                        atkLean = -0.22 * wind - 0.30 * strike;
-                        atkTwist = -0.68 * wind + 0.28 * strike;
-                    } else if (isMage) {
-                        atkLean = -0.24 * wind + 0.40 * strike;
-                        atkTwist = 0.22 * wind - 0.36 * strike;
-                    } else {
-                        atkLean = -0.28 * wind + 0.48 * strike;
-                        atkTwist = 0.48 * wind - 0.78 * strike;
+                    voxelRigRotX(p, n, float3(4.0, -0.5, 9.8), rx);
+                    voxelRigRotZ(p, n, float3(4.0, -0.5, 9.8), rz);
+                } else if (bone == 4) {
+                    float lx = sC * 0.56 * move;
+                    float lz = 0.0;
+                    if (isAtk) {
+                        if (isRanger) {
+                            // Pull bowstring back across chest -> snap free on loose
+                            lx = -1.24 * wind - 0.42 * strike + 0.12 * follow;
+                            lz = -0.62 * wind + 0.25 * strike;
+                        } else if (isMage) {
+                            // Free hand channels arcane energy forward
+                            lx = -0.85 * wind - 1.25 * strike - 0.52 * follow;
+                            lz = -0.24 * wind;
+                        } else if (isPaladin) {
+                            // Aggressive tower shield bash forward!
+                            lx = 0.18 * wind - 1.18 * strike - 0.58 * follow;
+                            lz = 0.32 * wind + 0.22 * strike;
+                        } else {
+                            // Shield guard tight across chest
+                            lx = 0.20 * wind - 0.68 * strike - 0.42 * follow;
+                            lz = 0.38 * (wind + strike);
+                        }
                     }
+                    voxelRigRotX(p, n, float3(-4.0, -0.5, 9.8), lx);
+                    voxelRigRotZ(p, n, float3(-4.0, -0.5, 9.8), lz);
+                } else if (bone == 2) {
+                    float headX = isAtk ? (isRanger ? -0.04 * wind : (-0.12 * wind + 0.14 * strike)) : 0.0;
+                    float headZ = isAtk && isRanger ? (0.48 * (wind + strike)) : 0.0;
+                    voxelRigRotX(p, n, float3(0.0, 0.0, 12.0), headX - 0.25 * hurt);
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 12.0), headZ);
                 }
-                float lean = (0.26 * move + atkLean - 0.46 * hurt);
-                p = voxelRotX(p, float3(0.0, 0.0, 5.2), lean);
-                float twist = (sC * 0.14 * move + atkTwist + sin(t * 48.0 + phase) * 0.22 * hurt);
-                p = voxelRotZ(p, float3(0.0, 0.0, 5.2), twist);
-                if (hurt > 0.01) {
-                    p.y += hurt * 0.95;
+
+                // Hierarchical parent waist rotation (100% rigid — zero vertical stretch!)
+                if (bone == 1 || bone == 2 || bone == 4 || bone == 5 || bone == 13) {
+                    p.z += breathe + abs(sC) * 0.42 * move;
+                    float atkLean = 0.0;
+                    float atkTwist = 0.0;
+                    if (isAtk) {
+                        if (isRanger) {
+                            atkLean = -0.08 * wind - 0.12 * strike;
+                            atkTwist = -0.56 * (wind + strike * 0.85) - 0.22 * follow;
+                        } else if (isMage) {
+                            atkLean = -0.14 * wind + 0.20 * strike + 0.10 * follow;
+                            atkTwist = 0.16 * wind - 0.28 * strike;
+                        } else if (isPaladin) {
+                            atkLean = -0.20 * wind + 0.26 * strike + 0.18 * follow;
+                            atkTwist = 0.36 * wind - 0.56 * strike - 0.26 * follow;
+                        } else {
+                            atkLean = -0.16 * wind + 0.24 * strike + 0.16 * follow;
+                            atkTwist = 0.44 * wind - 0.68 * strike - 0.30 * follow;
+                        }
+                    }
+                    voxelRigRotX(p, n, float3(0.0, 0.0, 5.2), 0.16 * move + atkLean - 0.42 * hurt);
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 5.2), sC * 0.10 * move + atkTwist + sin(t * 48.0 + phase) * 0.18 * hurt);
                 }
             }
-            // Whole-body lunge hop / Mage levitation!
             if (isAtk) {
-                if (isMage) {
-                    p.z += 1.65 * (wind * 0.7 + strike);
-                } else if (isRanger) {
-                    p.z += 0.55 * strike;
-                } else {
-                    p.z += 1.15 * atkEnv;
-                }
+                if (isMage) { p.z += 1.35 * (wind * 0.7 + strike); }
+                else if (isRanger) { p.z += 0.35 * strike; }
+                else { p.z += 0.82 * atkEnv; }
             }
+            if (hurt > 0.01) { p.y += hurt * 0.85; }
         }
     } else if (mode > 2.5 && mode < 3.5) {
-        // Mode 3: Rigid-Bone Articulated Heavy Biped Boss (crystalGolem, mushroomKing, caveTroll, goblinWarlord, thornTreant, eclipseBehemoth, front -Y)
+        // Mode 3: Rigid-Bone Articulated Heavy Biped Boss — 4 Weapon Attack Styles by speed!
+        //   <= 2.0: Twin-Branch / Twin-Fist Slam (thornTreant, crystalGolem)
+        //   2.0..2.55: Colossal Overhead Cleaver / Club Slam (eclipseBehemoth, caveTroll)
+        //   2.55..3.0: Wide Sweeping Battle-Axe Cleave + Bomb Heave (goblinWarlord)
+        //   > 3.0: Royal Spore-Scepter Cast Slam (mushroomKing)
         if (act > 1.5) {
             float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
             voxelRigRotX(p, n, float3(0.0, 0.0, 1.6), 1.38 * drop);
             p.z = max(-0.4, p.z - 0.8 * drop);
         } else {
+            bool isTwinSlam = speed <= 2.0;
+            bool isWideAxeBomb = speed > 2.55 && speed <= 3.0;
+            bool isScepterCast = speed > 3.0;
             float cyc = t * (speed > 0.01 ? speed : 2.5) + phase;
             float move = clamp(moveW, 0.0, 1.0);
             float walkCyc = t * (speed > 0.01 ? speed * 2.2 : 5.4) + phase;
@@ -287,65 +305,89 @@ static void voxelApplyLocalMotion(
             float breathe = sin(cyc) * 0.42;
             bool isAtk = (act > 0.01 && act <= 1.2);
             float a = clamp(act, 0.0, 1.0);
-            float wind = isAtk ? (smoothstep(0.0, 0.36, a) * (1.0 - smoothstep(0.36, 0.50, a))) : 0.0;
-            float slam = isAtk ? (smoothstep(0.38, 0.54, a) * (1.0 - smoothstep(0.68, 1.0, a))) : 0.0;
-            float follow = isAtk ? (smoothstep(0.50, 0.70, a) * (1.0 - smoothstep(0.76, 1.0, a))) : 0.0;
+            float wind = isAtk ? (smoothstep(0.0, 0.18, a) * (1.0 - smoothstep(0.24, 0.36, a))) : 0.0;
+            float slam = isAtk ? (smoothstep(0.24, 0.38, a) * (1.0 - smoothstep(0.44, 0.58, a))) : 0.0;
+            float follow = isAtk ? (smoothstep(0.44, 0.56, a) * (1.0 - smoothstep(0.66, 0.96, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
 
             if (bone > 0) {
-                // Local rigid limb rotations (ZERO shearing/flattening!)
                 if (bone == 6 || bone == 7) {
                     float legS = (bone == 6) ? -1.0 : 1.0;
                     float legAng = sW * legS * 0.52 * move;
-                    if (isAtk) legAng += legS * (0.18 * wind - 0.28 * slam);
+                    if (isAtk) legAng += legS * (0.16 * wind - 0.24 * slam - 0.14 * follow);
                     voxelRigRotX(p, n, float3(legS * 3.8, 0.0, 6.2), legAng);
                     p.z += max(0.0, -cos(walkCyc) * legS) * 0.35 * move;
                 } else if (bone == 5) {
-                    // Right weapon arm: dramatic overhead windup -> brutal smash!
-                    float armAng = sin(cyc * 0.8) * 0.10 - sW * 0.46 * move;
-                    armAng += -2.05 * wind + 0.58 * slam + 0.24 * follow - 0.35 * hurt;
-                    voxelRigRotX(p, n, float3(6.8, -0.2, 14.8), armAng);
+                    float armX = sin(cyc * 0.8) * 0.10 - sW * 0.46 * move;
+                    float armZ = 0.0;
+                    if (isAtk) {
+                        if (isTwinSlam) {
+                            // Hanging fists/branches: -2.55 raises HIGH overhead -> -0.82 slams down forward!
+                            armX += -2.55 * wind - 0.82 * slam - 0.48 * follow;
+                            armZ += 0.18 * wind - 0.14 * slam;
+                        } else if (isWideAxeBomb) {
+                            // Upright double-bladed axe: cock high back -> sweeping diagonal cleave forward
+                            armX += -0.86 * wind + 1.04 * slam + 1.26 * follow;
+                            armZ += 0.48 * wind - 0.68 * slam - 0.34 * follow;
+                        } else if (isScepterCast) {
+                            // Upright royal scepter: raise overhead -> thrust forward to cast
+                            armX += -0.80 * wind + 0.96 * slam + 0.55 * follow;
+                        } else {
+                            // Upright colossal cleaver / spiked club: heroic overhead cock -> heavy vertical slam
+                            armX += -0.92 * wind + 1.06 * slam + 1.30 * follow;
+                        }
+                    }
+                    voxelRigRotX(p, n, float3(6.8, -0.2, 14.8), armX - 0.30 * hurt);
+                    voxelRigRotZ(p, n, float3(6.8, -0.2, 14.8), armZ);
                 } else if (bone == 4) {
-                    // Left offhand claw/bomb/shield arm
-                    float armAng = -sin(cyc * 0.8) * 0.09 + sW * 0.42 * move;
-                    armAng += -1.18 * wind - 0.36 * slam + 0.25 * hurt;
-                    voxelRigRotX(p, n, float3(-6.8, -0.2, 14.8), armAng);
+                    float armX = -sin(cyc * 0.8) * 0.09 + sW * 0.42 * move;
+                    float armZ = 0.0;
+                    if (isAtk) {
+                        if (isTwinSlam) {
+                            // Twin-fist / twin-branch slam: raise BOTH arms high overhead!
+                            armX += -2.55 * wind - 0.82 * slam - 0.48 * follow;
+                            armZ += -0.18 * wind + 0.14 * slam;
+                        } else if (isWideAxeBomb) {
+                            // Heaves lit iron bomb overhead -> hurls forward
+                            armX += -1.45 * wind - 0.55 * slam - 0.20 * follow;
+                        } else if (isScepterCast) {
+                            armX += -1.55 * wind - 0.75 * slam - 0.32 * follow;
+                            armZ += -0.35 * wind + 0.20 * slam;
+                        } else {
+                            armX += -0.78 * wind - 0.40 * slam;
+                        }
+                    }
+                    voxelRigRotX(p, n, float3(-6.8, -0.2, 14.8), armX + 0.24 * hurt);
+                    voxelRigRotZ(p, n, float3(-6.8, -0.2, 14.8), armZ);
                 } else if (bone == 3) {
-                    // Jaw roar open
                     float jawAng = max(0.0, sin(cyc * 0.8)) * 0.12 + 0.42 * wind + 0.28 * slam;
                     voxelRigRotX(p, n, float3(0.0, -2.6, 16.5), jawAng);
                 } else if (bone == 2) {
-                    // Head rears back to roar, snaps down on smash
-                    float headAng = -0.28 * wind + 0.32 * slam - 0.30 * hurt + sin(cyc * 0.7) * 0.06;
+                    float headAng = -0.18 * wind + 0.22 * slam - 0.26 * hurt + sin(cyc * 0.7) * 0.06;
                     voxelRigRotX(p, n, float3(0.0, -1.0, 17.0), headAng);
                     voxelRigRotZ(p, n, float3(0.0, -1.0, 17.0), sin(t * 44.0 + phase) * 0.14 * hurt);
                 } else if (bone == 13) {
-                    // Heavy billowing cloak
-                    float capeAng = 0.12 + 0.28 * move + 0.34 * wind - 0.10 * slam + sin(t * 4.2 + phase) * 0.08;
+                    float capeAng = 0.12 + 0.28 * move + 0.32 * wind + 0.14 * slam + sin(t * 4.2 + phase) * 0.08;
                     voxelRigRotX(p, n, float3(0.0, 3.6, 14.2), capeAng);
                 } else if (bone == 14) {
-                    // Energy crest / crown pulse
                     p.z += sin(t * 3.8 + phase) * 0.22 + 0.35 * wind;
                 }
 
-                // Hierarchical parent waist rotation for upper body (torso, head, jaw, arms, cape, crest)
                 if (bone == 1 || bone == 2 || bone == 3 || bone == 4 || bone == 5 || bone == 13 || bone == 14) {
                     p.z += breathe + abs(sW) * 0.48 * move;
-                    float leanX = 0.14 * move - 0.32 * wind + 0.48 * slam - 0.38 * hurt;
-                    float twistZ = sin(cyc * 0.5) * 0.05 + sW * 0.08 * move + 0.38 * wind - 0.52 * slam + sin(t * 50.0 + phase) * 0.16 * hurt;
+                    float leanX = 0.12 * move - (isTwinSlam ? 0.20 : 0.18) * wind + (isTwinSlam ? 0.30 : 0.26) * slam + 0.18 * follow - 0.32 * hurt;
+                    float twistZ = sin(cyc * 0.5) * 0.05 + sW * 0.08 * move;
+                    if (isAtk) {
+                        if (isWideAxeBomb) { twistZ += 0.44 * wind - 0.62 * slam - 0.28 * follow; }
+                        else if (isTwinSlam) { twistZ += 0.0; }
+                        else { twistZ += 0.30 * wind - 0.44 * slam - 0.18 * follow; }
+                    }
                     voxelRigRotX(p, n, float3(0.0, 0.0, 6.4), leanX);
-                    voxelRigRotZ(p, n, float3(0.0, 0.0, 6.4), twistZ);
-                }
-            } else {
-                // Fallback for any unrigged legacy mesh
-                if (p.z > 3.6) {
-                    float u = clamp((p.z - 3.6) / 10.0, 0.0, 1.0);
-                    p.z += breathe * u;
-                    voxelRigRotX(p, n, float3(0.0, 0.0, 5.2), (-0.30 * wind + 0.44 * slam - 0.34 * hurt));
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 6.4), twistZ + sin(t * 50.0 + phase) * 0.16 * hurt);
                 }
             }
-            p.z += 1.45 * wind - 0.65 * slam;
-            p.y += -2.1 * slam + 1.25 * hurt;
+            p.z += (isScepterCast ? 0.90 : 1.25) * wind - 0.55 * slam;
+            p.y += -1.8 * slam + 1.25 * hurt;
         }
     } else if (mode > 3.5 && mode < 4.5) {
         // Mode 4: Rigid-Bone Articulated Quadruped Predator (wolf, frostAlphaWolf, emberLizard, front +Y)
@@ -546,54 +588,109 @@ static void voxelApplyLocalMotion(
             }
         }
     } else if (mode > 10.5 && mode < 11.5) {
-        // Mode 11: Rigid-Bone Articulated Biped Warrior / Caster / Rogue (runeKnight, stoneGuardian, goblinArcher, goblinShaman, acornBandit, front -Y)
+        // Mode 11: Rigid-Bone Articulated Biped Mobs — 5 Distinct Weapon Attack Styles by speed!
+        //   <= 6.8: Twin-Fist Ground Pound (stoneGuardian)
+        //   6.8..8.2: Ritual Totem-Staff Cast (goblinShaman)
+        //   8.2..10.0: Shield-Guard Greatsword Cleave (runeKnight)
+        //   10.0..11.7: Low Agile Dual-Dagger Combo (acornBandit)
+        //   > 11.7: Side-Stance Recurve Bow Draw & Loose (goblinArcher)
         if (act > 1.5) {
             float drop = clamp((act - 1.5) * 2.0, 0.0, 1.0);
             voxelRigRotX(p, n, float3(0.0, 0.0, 1.2), 1.40 * drop);
             p.z = max(-0.2, p.z - 0.4 * drop);
         } else {
+            bool isTwinFist = speed <= 6.8;
+            bool isStaffCast = speed > 6.8 && speed <= 8.2;
+            bool isDualDagger = speed > 10.0 && speed <= 11.7;
+            bool isBow = speed > 11.7;
+
             float move = clamp(moveW, 0.0, 1.0);
             float walkSpd = speed > 0.01 ? speed : 9.0;
             float cyc = t * walkSpd + phase;
             float sC = sin(cyc);
             bool isAtk = (act > 0.01 && act <= 1.2);
             float a = clamp(act, 0.0, 1.0);
-            float wind = isAtk ? (smoothstep(0.0, 0.34, a) * (1.0 - smoothstep(0.34, 0.48, a))) : 0.0;
-            float strike = isAtk ? (smoothstep(0.32, 0.50, a) * (1.0 - smoothstep(0.66, 1.0, a))) : 0.0;
-            float follow = isAtk ? (smoothstep(0.46, 0.68, a) * (1.0 - smoothstep(0.74, 1.0, a))) : 0.0;
+            float wind = isAtk ? (smoothstep(0.0, 0.18, a) * (1.0 - smoothstep(0.24, 0.36, a))) : 0.0;
+            float strike = isAtk ? (smoothstep(0.24, 0.38, a) * (1.0 - smoothstep(0.44, 0.58, a))) : 0.0;
+            float follow = isAtk ? (smoothstep(0.44, 0.56, a) * (1.0 - smoothstep(0.66, 0.96, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
 
             if (bone > 0) {
                 if (bone == 6 || bone == 7) {
                     float legS = (bone == 6) ? -1.0 : 1.0;
-                    float legAng = sC * legS * 0.64 * move + legS * (0.20 * wind - 0.32 * strike);
+                    float legAng = sC * legS * 0.64 * move + legS * (0.18 * wind - 0.28 * strike - 0.14 * follow);
                     voxelRigRotX(p, n, float3(legS * 1.6, 0.0, 4.2), legAng);
                 } else if (bone == 5) {
-                    // Right weapon arm: 100% rigid sword/dagger/staff/bow — ZERO cube flattening!
-                    float armAng = -sC * 0.56 * move + sin(t * 2.6 + phase) * 0.08;
-                    armAng += -2.15 * wind + 0.52 * strike + 0.24 * follow - 0.28 * hurt;
-                    voxelRigRotX(p, n, float3(3.8, -0.2, 9.2), armAng);
+                    float rx = -sC * 0.56 * move + sin(t * 2.6 + phase) * 0.08;
+                    float rz = 0.0;
+                    if (isAtk) {
+                        if (isTwinFist) {
+                            // Hanging stone fists: raise HIGH overhead (-2.50) -> slam forward-down (-0.82)!
+                            rx += -2.50 * wind - 0.82 * strike - 0.46 * follow;
+                        } else if (isStaffCast) {
+                            // Upright totem-staff: cock high overhead -> thrust orb forward
+                            rx += -0.80 * wind + 0.94 * strike + 0.48 * follow;
+                        } else if (isDualDagger) {
+                            // Upright kukri: diagonal cock -> rapid cross-slash forward
+                            rx += -0.78 * wind + 1.02 * strike + 1.16 * follow;
+                            rz += 0.42 * wind - 0.62 * strike - 0.28 * follow;
+                        } else if (isBow) {
+                            // Upright recurve bow aimed straight forward (-Y)
+                            rx += -0.20 * wind - 0.12 * strike + 0.10 * follow;
+                            rz += 0.38 * (wind + strike) + 0.16 * follow;
+                        } else {
+                            // Rune Knight upright greatsword: heroic overhead cock -> heavy forward cleave
+                            rx += -0.90 * wind + 1.06 * strike + 1.28 * follow;
+                            rz += 0.26 * wind - 0.42 * strike - 0.22 * follow;
+                        }
+                    }
+                    voxelRigRotX(p, n, float3(3.8, -0.2, 9.2), rx - 0.28 * hurt);
+                    voxelRigRotZ(p, n, float3(3.8, -0.2, 9.2), rz);
                 } else if (bone == 4) {
-                    // Left shield/offhand arm: 100% rigid shield/offhand!
-                    float armAng = sC * 0.46 * move - 0.16;
-                    armAng += 0.34 * wind - 1.05 * strike + 0.26 * hurt;
-                    voxelRigRotX(p, n, float3(-3.8, -0.2, 9.0), armAng);
+                    float lx = sC * 0.46 * move - 0.16;
+                    float lz = 0.0;
+                    if (isAtk) {
+                        if (isTwinFist) {
+                            lx += -2.50 * wind - 0.82 * strike - 0.46 * follow;
+                        } else if (isStaffCast) {
+                            lx += -1.45 * wind - 0.72 * strike - 0.28 * follow;
+                            lz += -0.28 * wind;
+                        } else if (isDualDagger) {
+                            // Upright offhand parrying dagger: staggered cross-slash follow-up!
+                            lx += 0.25 * wind + 0.98 * strike + 0.42 * follow;
+                            lz += -0.35 * wind + 0.58 * strike;
+                        } else if (isBow) {
+                            lx += -1.20 * wind - 0.42 * strike + 0.12 * follow;
+                            lz += -0.62 * wind + 0.25 * strike;
+                        } else {
+                            // Rune Knight kite-shield brace forward
+                            lx += -0.78 * (wind + strike) - 0.35 * follow;
+                            lz += 0.36 * (wind + strike);
+                        }
+                    }
+                    voxelRigRotX(p, n, float3(-3.8, -0.2, 9.0), lx + 0.26 * hurt);
+                    voxelRigRotZ(p, n, float3(-3.8, -0.2, 9.0), lz);
                 } else if (bone == 2) {
-                    // Head combat tracking & hurt recoil
-                    voxelRigRotX(p, n, float3(0.0, 0.0, 11.0), -0.18 * wind + 0.24 * strike - 0.26 * hurt);
+                    float headZ = isAtk && isBow ? 0.48 * (wind + strike) : 0.0;
+                    voxelRigRotX(p, n, float3(0.0, 0.0, 11.0), -0.14 * wind + 0.18 * strike - 0.26 * hurt);
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 11.0), headZ);
                 } else if (bone == 13 || bone == 12) {
-                    // Billowing cape / tail
-                    float capeAng = 0.16 + 0.36 * move + 0.32 * wind + 0.20 * strike + sin(t * 5.2 + phase) * 0.10;
+                    float capeAng = 0.16 + 0.36 * move + 0.28 * wind + 0.18 * strike + sin(t * 5.2 + phase) * 0.10;
                     voxelRigRotX(p, n, float3(0.0, 2.2, 8.8), capeAng);
                 }
 
-                // Hierarchical torso twist & forward lean
                 if (bone == 1 || bone == 2 || bone == 4 || bone == 5 || bone == 12 || bone == 13) {
-                    p.z += sin(t * 3.0 + phase) * 0.20 + abs(sC) * 0.40 * move + 0.55 * wind;
-                    float lean = 0.18 * move - 0.24 * wind + 0.38 * strike - 0.38 * hurt;
-                    float twist = sC * 0.10 * move + 0.42 * wind - 0.58 * strike + sin(t * 48.0 + phase) * 0.18 * hurt;
+                    float floatZ = isStaffCast && isAtk ? 0.75 * wind : 0.0;
+                    p.z += sin(t * 3.0 + phase) * 0.20 + abs(sC) * 0.40 * move + 0.38 * wind + floatZ;
+                    float lean = 0.16 * move - (isTwinFist ? 0.18 : 0.16) * wind + (isBow ? -0.12 : (isDualDagger ? 0.30 : 0.24)) * strike + 0.14 * follow - 0.34 * hurt;
+                    float twist = sC * 0.10 * move;
+                    if (isAtk) {
+                        if (isBow) { twist += -0.54 * (wind + strike * 0.85) - 0.20 * follow; }
+                        else if (isTwinFist) { twist += 0.0; }
+                        else { twist += 0.36 * wind - 0.54 * strike - 0.22 * follow; }
+                    }
                     voxelRigRotX(p, n, float3(0.0, 0.0, 4.4), lean);
-                    voxelRigRotZ(p, n, float3(0.0, 0.0, 4.4), twist);
+                    voxelRigRotZ(p, n, float3(0.0, 0.0, 4.4), twist + sin(t * 48.0 + phase) * 0.18 * hurt);
                 }
             }
         }

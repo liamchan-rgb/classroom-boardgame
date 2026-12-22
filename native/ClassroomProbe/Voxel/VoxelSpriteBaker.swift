@@ -431,12 +431,22 @@ final class VoxelSpriteBaker {
         return img
     }
 
+    private static func heroAnimSpeed(for archetype: VoxelHeroArchetype) -> Float {
+        switch archetype {
+        case .mage: return 8.5
+        case .paladin: return 9.8
+        case .knight: return 11.0
+        case .ranger: return 12.5
+        }
+    }
+
     func heroPortraitImage(style: VoxelHeroStyle) -> UIImage? {
         let rev = VoxelCustomAppearanceStore.shared.revision
         let key = "portrait:\(rev):\(style.archetype.rawValue):\(style.bodyHex):\(style.capeHex):\(style.hairHex):\(style.star)" as NSString
         if let hit = spriteCache.object(forKey: key) { return hit }
         let mesh = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
-        guard let img = renderMesh(mesh, width: 160, height: 160, yaw: 0.42, pitch: 0.16, fitScale: 1.0, targetZ: 14.0, distance: 31.0, animParams: SIMD4(2, 10.5, 0, 0), time: 0.12) else {
+        let atkSpeed = Self.heroAnimSpeed(for: style.archetype)
+        guard let img = renderMesh(mesh, width: 160, height: 160, yaw: 0.42, pitch: 0.16, fitScale: 1.0, targetZ: 14.0, distance: 31.0, animParams: SIMD4(2, atkSpeed, 0, 0), time: 0.12) else {
             return nil
         }
         spriteCache.setObject(img, forKey: key)
@@ -450,16 +460,16 @@ final class VoxelSpriteBaker {
 
         let mesh = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
         let yaw: Float = mirrored ? -0.58 : 0.58
-        let atkSpeed: Float = style.archetype == .ranger ? 12.5 : (style.archetype == .mage ? 8.5 : 10.5)
+        let atkSpeed = Self.heroAnimSpeed(for: style.archetype)
         let anim: SIMD4<Float>
         let flash: Float
         switch pose {
         case .ready: anim = SIMD4(2, atkSpeed, 0.0, 0.0); flash = 0
         case .attack: anim = SIMD4(2, atkSpeed, 0.42, 0.45); flash = 0
-        case .guard: anim = SIMD4(2, 10.5, 0.15, 0.0); flash = 0
-        case .hurt: anim = SIMD4(2, 10.5, -0.78, 0.0); flash = 0.25
-        case .victory: anim = SIMD4(2, 10.5, 1.35, 0.0); flash = 0
-        case .defeat: anim = SIMD4(2, 10.5, 2.0, 0.0); flash = 0
+        case .guard: anim = SIMD4(2, atkSpeed, 0.15, 0.0); flash = 0
+        case .hurt: anim = SIMD4(2, atkSpeed, -0.78, 0.0); flash = 0.25
+        case .victory: anim = SIMD4(2, atkSpeed, 1.35, 0.0); flash = 0
+        case .defeat: anim = SIMD4(2, atkSpeed, 2.0, 0.0); flash = 0
         }
         guard let img = renderMesh(mesh, width: 256, height: 256, yaw: yaw, pitch: 0.30, fitScale: 1.0, targetZ: 10.8, distance: 56.0, animParams: anim, time: 0.14, flashWhite: flash) else {
             return nil
