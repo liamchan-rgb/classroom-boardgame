@@ -129,6 +129,21 @@ public extension QuizQuestion {
     func shuffledOptions() -> QuizShuffle { var g = SystemRandomNumberGenerator(); return shuffledOptions(using: &g) }
 }
 
+/// Speed/participation classification for a correct classwide answer.
+public enum QuizResponseKind: String, Codable, Equatable {
+    /// First student individually tapped/entered who answered correctly (首答).
+    case first
+    /// Any other correct classwide answer, including follow-up answers and bulk all-select/all-right (共答).
+    case together
+
+    public var title: String {
+        switch self {
+        case .first: return "首答"
+        case .together: return "共答"
+        }
+    }
+}
+
 /// One student's answer to one question, kept in the save for the answer report.
 public struct QuizAttempt: Codable, Equatable {
     public var player: String
@@ -157,6 +172,10 @@ public struct QuizAttempt: Codable, Equatable {
     public var practice: Bool? = nil
     /// Not picked when the class answered; the teacher put it in the student's mistakes (no answer was given).
     public var skipped: Bool? = nil
+    /// Classification for correct classwide answers (`first` = 首答, `together` = 共答).
+    public var responseKind: QuizResponseKind? = nil
+    /// 1-based tap/input order among students in this classwide round (nil when bulk-selected or unranked).
+    public var responseOrder: Int? = nil
     public var overtime: Bool { seconds > Double(limit) + 0.5 }
     public var rightCount: Int { correct.filter { $0 }.count }
     public init(player: String, playerName: String, node: Int, question: Int, picks: [Int?], texts: [String?], correct: [Bool], seconds: Double, limit: Int, at: Double) {
@@ -171,6 +190,9 @@ public struct QuizAttempt: Codable, Equatable {
 public enum QuizRewards {
     /// A right answer pays by difficulty: coins, one movement step for the student's team, and points (★ = 1 … ★★★ = 3).
     public static let baseCoins = [10, 20, 30]
+    /// Extra reward for the first student who individually answers a classwide question correctly (首答).
+    public static let firstCorrectBonusCoins = 5
+    public static let firstCorrectBonusPoints = 1
     public static let steps = 1
     public static let baseSeconds = [60, 90, 120]
     private static func item(_ id: String, _ weight: Int, _ count: Int = 1) -> LotteryPrize { LotteryPrize(item: id, count: count, coins: 0, weight: weight) }
@@ -203,9 +225,13 @@ public struct QuizRecord: Codable, Equatable {
     public var manualCoins: Int? = nil
     /// Timed challenges have no per-question clock, so no speed bonus.
     public var noSpeedBonus: Bool? = nil
-    public init(attempt: QuizAttempt, fullCoins: Int, points: Int, dropTier: Int?, free: Bool = false, manualCoins: Int? = nil, noSpeedBonus: Bool = false) {
+    /// Extra coins/points awarded to the first individually correct student in a classwide round (首答).
+    public var bonusCoins: Int? = nil
+    public var bonusPoints: Int? = nil
+    public init(attempt: QuizAttempt, fullCoins: Int, points: Int, dropTier: Int?, free: Bool = false, manualCoins: Int? = nil, noSpeedBonus: Bool = false, bonusCoins: Int? = nil, bonusPoints: Int? = nil) {
         self.attempt = attempt; self.fullCoins = fullCoins; self.points = points; self.dropTier = dropTier; self.free = free ? true : nil; self.manualCoins = manualCoins
         self.noSpeedBonus = noSpeedBonus ? true : nil
+        self.bonusCoins = bonusCoins; self.bonusPoints = bonusPoints
     }
 }
 
@@ -229,6 +255,10 @@ extension Evaluation {
         guard log.indices.contains(index), picks.count == log[index].correct.count, correct.count == picks.count else { throw GameError("作答记录无效。") }
         log[index].picks = picks; log[index].correct = correct
         log[index].texts = picks.map { _ in nil }; log[index].skipped = nil
+        if !correct.allSatisfy({ $0 }) {
+            log[index].responseKind = nil
+            log[index].responseOrder = nil
+        }
         state.quizLog = log
         events.append(GameEvent("quizRecordEdited", actor: log[index].player, amount: correct.filter { $0 }.count, detail: "\(index)"))
     }
@@ -260,19 +290,23 @@ extension Evaluation {
         guard attempt.node == (free ? -1 : actor.nodeID), (1...12).contains(n), attempt.picks.count == n, attempt.texts.count == n,
               attempt.seconds.isFinite, attempt.seconds >= 0, (10...600).contains(attempt.limit), attempt.question >= 0,
               (0...500).contains(record.fullCoins), (0...3).contains(record.points), (record.manualCoins ?? 0) >= 0, (record.manualCoins ?? 0) <= 1000,
+              (record.bonusCoins ?? 0) >= 0, (record.bonusCoins ?? 0) <= 500,
+              (record.bonusPoints ?? 0) >= 0, (record.bonusPoints ?? 0) <= 10,
               record.dropTier.map({ QuizRewards.drops.indices.contains($0) }) ?? true,
               attempt.texts.allSatisfy({ ($0?.count ?? 0) <= 120 }), log.count < 5000 else { throw GameError("答题记录无效。") }
         let right = attempt.rightCount, intime = !attempt.overtime
+        let extraCoins = right == n ? max(0, record.bonusCoins ?? 0) : 0
+        let extraPoints = right == n ? max(0, record.bonusPoints ?? 0) : 0
         if let manual = record.manualCoins {
             // The amount the campaign worked out (by difficulty, or the class's participation prize); flash-card
             // practice pays this way too now.
-            attempt.coins = manual; attempt.score = right == n ? record.points : 0
+            attempt.coins = manual + extraCoins; attempt.score = right == n ? record.points + extraPoints : 0
         } else if attempt.practice == true {
             // Practice recorded before it paid: nothing.
             attempt.coins = 0; attempt.score = 0
         } else {
-            attempt.coins = intime ? QuizRewards.coins(full: record.fullCoins, right: right, total: n, fast: record.dropTier != nil && record.noSpeedBonus != true && attempt.seconds * 2 <= Double(attempt.limit)) : 0
-            attempt.score = intime && right == n ? record.points : 0
+            attempt.coins = intime ? QuizRewards.coins(full: record.fullCoins, right: right, total: n, fast: record.dropTier != nil && record.noSpeedBonus != true && attempt.seconds * 2 <= Double(attempt.limit)) + extraCoins : 0
+            attempt.score = intime && right == n ? record.points + extraPoints : 0
         }
         if attempt.practice != true, record.manualCoins == nil, intime, right == n, let tier = record.dropTier {
             let table = QuizRewards.drops[tier]

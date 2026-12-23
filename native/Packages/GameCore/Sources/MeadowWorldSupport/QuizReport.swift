@@ -70,6 +70,23 @@ public struct QuizReport {
         public var total: Int
         public var rate: Double { total == 0 ? 0 : Double(right) / Double(total) }
     }
+    /// One question this student answered first correctly (首答), with how many times.
+    public struct FirstAnswerStat: Equatable {
+        public var question: Int
+        public var label: String
+        public var count: Int
+        public init(question: Int, label: String, count: Int) {
+            self.question = question; self.label = label; self.count = count
+        }
+    }
+    /// Effective classwide response classification for a line: explicit `responseKind` on new records,
+    /// legacy `shared == true` correct answers fall under `.together` (共答) so historical data never invents a 首答.
+    public static func responseKind(of a: QuizAttempt) -> QuizResponseKind? {
+        guard a.skipped != true, !a.correct.isEmpty, a.rightCount == a.correct.count else { return nil }
+        if let kind = a.responseKind { return kind }
+        if a.shared == true { return .together }
+        return nil
+    }
     public struct Student {
         public var id: String
         public var name: String
@@ -82,6 +99,12 @@ public struct QuizReport {
         public var score: Int { lines.reduce(0) { $0 + $1.attempt.score } }
         public var drops: [String] { lines.compactMap(\.attempt.drop) }
         public var overtime: Int { lines.filter(\.attempt.overtime).count }
+        /// Number of classwide answers where this student was individually first correct (首答).
+        public var firstCorrectCount: Int = 0
+        /// Number of classwide answers grouped into the unified follow-up / chorus category (共答).
+        public var togetherCorrectCount: Int = 0
+        /// Questions this student answered first correctly (首答), with counts, most frequent first.
+        public var firstCorrectQuestions: [FirstAnswerStat] = []
         public var byKind: [Tally] = []
         public var byDifficulty: [Tally] = []
         public var byTag: [Tally] = []
@@ -191,6 +214,26 @@ public struct QuizReport {
             s.byKind = tallies(own) { [$0.question.type.title] }
             s.byDifficulty = tallies(own) { [$0.question.difficulty.map { String(repeating: "★", count: $0) } ?? "未分级"] }.sorted { $0.name < $1.name }
             s.byTag = tallies(own) { $0.question.tags ?? [] }
+            var firstStats: [FirstAnswerStat] = []
+            for l in own {
+                switch Self.responseKind(of: l.attempt) {
+                case .first?:
+                    s.firstCorrectCount += 1
+                    let label = l.question.type == .flashcard ? (Self.word(l.question, part: 0)?.word ?? l.question.prompt) : Self.summary(l.question)
+                    if let idx = firstStats.firstIndex(where: { $0.question == l.attempt.question || ($0.label.lowercased() == label.lowercased() && l.question.type == .flashcard) }) {
+                        firstStats[idx].count += 1
+                    } else {
+                        firstStats.append(FirstAnswerStat(question: l.attempt.question, label: label, count: 1))
+                    }
+                case .together?:
+                    s.togetherCorrectCount += 1
+                case nil:
+                    break
+                }
+            }
+            s.firstCorrectQuestions = firstStats.enumerated()
+                .sorted { $0.element.count == $1.element.count ? $0.offset < $1.offset : $0.element.count > $1.element.count }
+                .map(\.element)
             var misses: [WordMiss] = [], fixed = Set<String>()
             for l in own { for (i, w) in l.words.enumerated() {
                 guard let w else { continue }

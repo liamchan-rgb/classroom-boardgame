@@ -862,6 +862,54 @@ public struct AutoChessEngine: Codable, Equatable {
         return events
     }
 
+    /// Awards the extra score, battery charge, and XP bonus to the first individually correct student (首答),
+    /// and logs their per-prompt first-answer count. Never invoked on bulk all-select/all-right rounds.
+    @discardableResult
+    public mutating func awardFirstCorrectBonus(
+        studentID: String,
+        prompt: String? = nil,
+        scoreBonus: Int = AutoChessFirstCorrectBonus.score,
+        batteryBonus: Int = AutoChessFirstCorrectBonus.battery,
+        xpBonus: Int = AutoChessFirstCorrectBonus.xp,
+        now: Date = Date()
+    ) -> [AutoChessPrepEvent] {
+        guard let heroIdx = state.heroes.firstIndex(where: { $0.id == studentID }) else { return [] }
+        var hero = state.heroes[heroIdx]
+        let ratio = teamCompensationRatio(for: hero.teamIndex)
+        var events: [AutoChessPrepEvent] = []
+
+        if scoreBonus > 0 {
+            hero.personalScore += scoreBonus
+            if state.config.mode.isTeamMode {
+                state.teamScoreFractions[hero.teamIndex, default: 0] += Double(scoreBonus) * ratio
+            }
+        }
+        if batteryBonus > 0 {
+            hero.batteries = min(3, hero.batteries + batteryBonus)
+        }
+        if xpBonus > 0 {
+            let totalXP = hero.xpFraction + Double(xpBonus) * ratio
+            let wholeXP = Int(totalXP.rounded(.down))
+            hero.xp += wholeXP
+            hero.xpFraction = totalXP - Double(wholeXP)
+            events.append(contentsOf: applyHeroProgression(&hero))
+        }
+        hero.firstCorrectCount = (hero.firstCorrectCount ?? 0) + 1
+        if let clean = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
+            var map = hero.firstCorrectPrompts ?? [:]
+            map[clean, default: 0] += 1
+            hero.firstCorrectPrompts = map
+        }
+        state.heroes[heroIdx] = hero
+        events.append(contentsOf: checkPersonalGoal(studentID: studentID))
+        if scoreBonus > 0 {
+            let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
+            creditTeamActionPointProgress(teamIndex: effectiveTeam, points: scoreBonus)
+        }
+        state.updatedAt = now
+        return events
+    }
+
     @discardableResult
     public mutating func recordClassRead(catalog: GameCatalog, now: Date = Date()) -> [AutoChessPrepEvent] {
         var allEvents: [AutoChessPrepEvent] = []
@@ -1893,6 +1941,8 @@ public struct AutoChessEngine: Codable, Equatable {
         answers: [(studentID: String, correct: Bool)],
         stars: Int,
         catalog: GameCatalog,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil,
         now: Date = Date()
     ) throws -> AutoChessQuizOutcome {
         guard var battle = state.activeBattle,
@@ -2023,11 +2073,24 @@ public struct AutoChessEngine: Codable, Equatable {
                 }
             }
 
-            // Cap highlight bonus per lane to prevent farm exploits.
-            if lane.highlightScoreAwarded < 4, let firstWinner = correctAnswers.first?.studentID {
-                _ = grantScore(to: firstWinner, amount: 2)
-                scoreAwards[firstWinner, default: 0] += 2
-                lane.highlightScoreAwarded += 2
+            // Only an explicitly ranked individual first-correct student receives the speed highlight bonus (bulk select gets none).
+            let verifiedFirst = firstCorrectID.flatMap { id in
+                correctAnswers.contains(where: { $0.studentID == id }) ? id : nil
+            }
+            if let verifiedFirst {
+                let extraScore = lane.highlightScoreAwarded < 4 ? AutoChessFirstCorrectBonus.score : 0
+                _ = awardFirstCorrectBonus(
+                    studentID: verifiedFirst,
+                    prompt: prompt,
+                    scoreBonus: extraScore,
+                    batteryBonus: AutoChessFirstCorrectBonus.battery,
+                    xpBonus: AutoChessFirstCorrectBonus.xp,
+                    now: now
+                )
+                if extraScore > 0 {
+                    scoreAwards[verifiedFirst, default: 0] += extraScore
+                    lane.highlightScoreAwarded += extraScore
+                }
             }
 
             var interTeamBanner: String? = nil
@@ -2074,7 +2137,8 @@ public struct AutoChessEngine: Codable, Equatable {
                 stunnedStudentIDs: [],
                 scoreAwards: scoreAwards,
                 interTeamBanner: interTeamBanner,
-                interferenceToLane: interferenceToLane
+                interferenceToLane: interferenceToLane,
+                firstCorrectStudentID: verifiedFirst
             )
         } else {
             // Quiz failed -> Boss shield rebound knocks down an alive frontline hero (with rageMark) and heals 8%.
@@ -3777,10 +3841,15 @@ public struct AutoChessEngine: Codable, Equatable {
         correctStudentIDs: [String],
         stars: Int,
         catalog: GameCatalog,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil,
         now: Date = Date()
     ) -> String {
         for sid in correctStudentIDs {
             _ = recordAnswer(studentID: sid, kind: .quiz(stars: stars), catalog: catalog, now: now)
+        }
+        if let first = firstCorrectID, correctStudentIDs.contains(first) {
+            _ = awardFirstCorrectBonus(studentID: first, prompt: prompt, now: now)
         }
         guard var board = state.mapBoard, let pending = board.pendingSkill else {
             return "答题完成！"

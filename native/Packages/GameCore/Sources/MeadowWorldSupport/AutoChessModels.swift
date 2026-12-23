@@ -436,6 +436,10 @@ public struct AutoChessHero: Codable, Equatable, Identifiable {
     public var minions: [AutoChessMinion]
     public var reachedPersonalGoal: Bool
     public var rageMark: Bool
+    /// Number of classwide rounds where this student answered first correctly (首答). Optional for old save compatibility.
+    public var firstCorrectCount: Int?
+    /// Per-question prompt count for first-correct answers (首答). Optional for old save compatibility.
+    public var firstCorrectPrompts: [String: Int]?
 
     public init(
         id: String,
@@ -455,7 +459,9 @@ public struct AutoChessHero: Codable, Equatable, Identifiable {
         forgeLevels: [ItemSlot: Int] = [:],
         minions: [AutoChessMinion] = [],
         reachedPersonalGoal: Bool = false,
-        rageMark: Bool = false
+        rageMark: Bool = false,
+        firstCorrectCount: Int? = nil,
+        firstCorrectPrompts: [String: Int]? = nil
     ) {
         self.id = id
         self.name = name
@@ -475,6 +481,8 @@ public struct AutoChessHero: Codable, Equatable, Identifiable {
         self.minions = minions
         self.reachedPersonalGoal = reachedPersonalGoal
         self.rageMark = rageMark
+        self.firstCorrectCount = firstCorrectCount
+        self.firstCorrectPrompts = firstCorrectPrompts
     }
 
     /// Minions selected for visual rendering (`limit: 2` in 3-team mode, `limit: 3` otherwise).
@@ -695,6 +703,13 @@ public enum AutoChessAnswerKind: Codable, Equatable {
         case .quiz(let stars): return stars >= 2 ? 1 : 0
         }
     }
+}
+
+/// Extra score and resources awarded to the first individually correct student in an Auto-Chess classwide round (首答).
+public enum AutoChessFirstCorrectBonus {
+    public static let score = 1
+    public static let battery = 1
+    public static let xp = 1
 }
 
 /// Unified reward events emitted by the 5 existing mini-games (and Monster Brawl).
@@ -1231,6 +1246,7 @@ public struct AutoChessQuizOutcome: Equatable {
     public var scoreAwards: [String: Int]
     public var interTeamBanner: String?
     public var interferenceToLane: Int?
+    public var firstCorrectStudentID: String?
 
     public init(
         shieldBroken: Bool,
@@ -1241,7 +1257,8 @@ public struct AutoChessQuizOutcome: Equatable {
         stunnedStudentIDs: [String],
         scoreAwards: [String: Int],
         interTeamBanner: String? = nil,
-        interferenceToLane: Int? = nil
+        interferenceToLane: Int? = nil,
+        firstCorrectStudentID: String? = nil
     ) {
         self.shieldBroken = shieldBroken
         self.rebound = rebound
@@ -1252,6 +1269,7 @@ public struct AutoChessQuizOutcome: Equatable {
         self.scoreAwards = scoreAwards
         self.interTeamBanner = interTeamBanner
         self.interferenceToLane = interferenceToLane
+        self.firstCorrectStudentID = firstCorrectStudentID
     }
 }
 

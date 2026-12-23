@@ -564,7 +564,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
             case "a" where !ClassQuizModel.isChoicePerStudent(draft.question) && (draft.question.type == .flashcard || self.miniGame?.kind == .arena):
                 self.selectAllClassQuizPlayers()
             default:
-                if let n=Int(key),n>0,let id=self.player(forSeat:n) {if model.players.contains(id){model.players.remove(id)}else{model.players.insert(id)};return true}
+                if let n=Int(key),n>0,let id=self.player(forSeat:n) {model.togglePlayer(id);return true}
                 // One answer per student: choice/fill uses A–H + 0; flashcard / Arena duel uses D 对 + C/0 错.
                 if ClassQuizModel.isChoicePerStudent(draft.question) {
                     let letters=Array("abcdefgh").map(String.init)
@@ -589,7 +589,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     func selectAllClassQuizPlayers(){
         guard let c=campaign,let model=classModel else{return}
         let everyone=Set(c.engine.state.players.filter{!$0.host}.map(\.id))
-        model.players=model.players==everyone ? []:everyone;model.note=nil
+        model.selectAll(everyone)
     }
     /// 老师点选 (or a draw that found nothing): the class question list in the dock.
     private func openClassPicker(){
@@ -615,15 +615,20 @@ final class MeadowTeacherCoordinator:ObservableObject {
         if ClassQuizModel.perStudent(draft.question,arena:isArena) {sendClassChoices(c,live:live,model:model,reward:reward);return}
         guard !model.players.isEmpty,draft.answered>0 else{model.note="先选回答的同学和他们说的答案。";return}
         let r=draft.result,right=draft.allRight,participation=reward.participationCoins
-        let order=c.engine.state.players.map(\.id)
+        let seatOrder=c.engine.state.players.map(\.id)
+        let orderedPicked=model.orderedSelectedPlayers
+        let firstID=(right && !model.sent.contains(where:\.right)) ? orderedPicked.first:nil
+        let submitOrder=orderedPicked + seatOrder.filter{model.players.contains($0) && !orderedPicked.contains($0)}
         do{
-            for id in order where model.players.contains(id) {
-                let a=try c.recordQuiz(actor:id,question:live.index,picks:recorded(r.picks,live),texts:r.texts,seconds:Date().timeIntervalSince(live.start),free:true,participation:participation,shared:true,askedAt:live.start)
+            for id in submitOrder {
+                let rank=orderedPicked.firstIndex(of:id).map{$0+1}
+                let kind:QuizResponseKind?=right ? (id==firstID ? .first:.together):nil
+                let a=try c.recordQuiz(actor:id,question:live.index,picks:recorded(r.picks,live),texts:r.texts,seconds:Date().timeIntervalSince(live.start),free:true,participation:participation,shared:true,askedAt:live.start,responseKind:kind,responseOrder:rank)
                 model.sent.append((a.playerName,right,a.coins))
             }
             let answered=model.players
-            let answers=order.filter{answered.contains($0)}.map{MiniGameAnswer(player:$0,right:right)}
-            model.players=[];model.note=nil
+            let answers=submitOrder.map{MiniGameAnswer(player:$0,right:right)}
+            model.clearSelection();model.note=nil
             renderer?.classroomRefresh();revision += 1
             // Sent: the TV reveals the answer as the coins go out.
             deliverClassQuizToMiniGame(question:live.index,answers:answers,answered:answered)
@@ -638,9 +643,13 @@ final class MeadowTeacherCoordinator:ObservableObject {
                 : "先记下每人的对错（直接点对/错，或 1–7 选人再按 D/C）。"
             return
         }
+        let orderedRight=model.orderedCorrectIDs(for:live.question)
+        let firstID=model.firstCorrectID(for:live.question)
+        let seatOrder=c.engine.state.players.map(\.id)
+        let submitOrder=model.choiceOrder.filter{model.choices[$0] != nil} + seatOrder.filter{model.choices[$0] != nil && !model.choiceOrder.contains($0)}
         do{
             var answers:[MiniGameAnswer]=[]
-            for id in c.engine.state.players.map(\.id) {
+            for id in submitOrder {
                 guard let choice=model.choices[id] else{continue}
                 let picks:[Int?]
                 if live.question.parts.count==1 {
@@ -648,13 +657,16 @@ final class MeadowTeacherCoordinator:ObservableObject {
                 } else {
                     picks=choice<0 ? Array(repeating:nil,count:live.question.parts.count) : recorded(live.question.parts.map(\.answer),live)
                 }
+                let isRight=ClassQuizModel.isRightChoice(choice,for:live.question)
+                let rank=orderedRight.firstIndex(of:id).map{$0+1}
+                let kind:QuizResponseKind?=isRight ? (id==firstID ? .first:.together):nil
                 let a=try c.recordQuiz(actor:id,question:live.index,picks:picks,seconds:Date().timeIntervalSince(live.start),
-                                       free:true,participation:reward.participationCoins,shared:true,askedAt:live.start)
+                                       free:true,participation:reward.participationCoins,shared:true,askedAt:live.start,responseKind:kind,responseOrder:rank)
                 model.sent.append((a.playerName,a.correct.allSatisfy{$0},a.coins))
                 answers.append(MiniGameAnswer(player:id,right:a.correct.allSatisfy{$0}))
             }
             let answered=Set(model.choices.keys)
-            model.players=[];model.note=nil
+            model.clearSelection();model.note=nil
             renderer?.classroomRefresh();revision += 1
             deliverClassQuizToMiniGame(question:live.index,answers:answers,answered:answered)
         }catch{model.note=error.localizedDescription}
@@ -787,7 +799,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
         let i=model.deck[model.cursor]
         quizToken += 1;model.waiting=false
         if model.classwide {
-            model.players=[];model.note=nil
+            model.clearSelection();model.note=nil
             quiz=LiveQuiz(token:quizToken,index:i,question:c.quizBank[i],mode:.practice,player:"",playerName:"全班",place:"全班闪卡",node:nil,start:Date(),instant:instant)
         } else if let unit=c.engine.state.units[model.player] {
             quiz=LiveQuiz(token:quizToken,index:i,question:c.quizBank[i],mode:.practice,player:model.player,playerName:unit.shortName,place:"闪卡练习",node:nil,start:Date(),instant:instant)
@@ -823,7 +835,7 @@ final class MeadowTeacherCoordinator:ObservableObject {
     }
     func setPracticeClasswide(_ on:Bool){
         guard let model=practiceModel,!model.waiting,model.classwide != on else{return}
-        model.classwide=on;model.right=0;model.total=0;model.players=[];model.note=nil;model.results=[:]
+        model.classwide=on;model.right=0;model.total=0;model.clearSelection();model.note=nil;model.results=[:]
         // The card on screen stays (one student ↔ the whole class answer the same card); only who answers changes.
         let current=quiz?.mode == .practice && quiz?.attempt == nil ? quiz?.index:nil
         rebuildDeck(keeping:current)
@@ -834,12 +846,11 @@ final class MeadowTeacherCoordinator:ObservableObject {
         guard let c=campaign,let model=practiceModel,!model.waiting else{return}
         if !model.classwide {setPracticeClasswide(true)}
         let everyone=Set(c.engine.state.players.filter{!$0.host && $0.isAlive}.map(\.id))
-        model.players=model.players==everyone ? []:everyone;model.note=nil
+        model.selectAll(everyone)
     }
     func togglePracticePlayer(_ id:String){
         guard let model=practiceModel,model.classwide,!model.waiting else{return}
-        if model.players.contains(id){model.players.remove(id)}else{model.players.insert(id)}
-        model.note=nil
+        model.togglePlayer(id)
     }
     /// Whole class: nobody to record, show the back and go on.
     private func skipClassCard(){
@@ -862,18 +873,31 @@ final class MeadowTeacherCoordinator:ObservableObject {
         if model.classwide {
             guard !model.players.isEmpty else{model.note="先按 1–7 选回答的同学。";return}
             let right=option != nil
+            let orderedPicked=model.orderedSelectedPlayers
+            let firstID=right ? orderedPicked.first:nil
+            let seatOrder=c.engine.state.players.map(\.id)
+            let submitOrder=orderedPicked + seatOrder.filter{model.players.contains($0) && !orderedPicked.contains($0)}
             do{
-                var names:[String]=[]
-                for id in c.engine.state.players.map(\.id) where model.players.contains(id) {
-                    let a=try c.recordQuiz(actor:id,question:live.index,picks:[option],seconds:Date().timeIntervalSince(live.start),free:true,shared:true,practice:true,askedAt:live.start)
+                var names:[String]=[],firstName:String?,otherNames:[String]=[]
+                for id in submitOrder {
+                    let rank=orderedPicked.firstIndex(of:id).map{$0+1}
+                    let kind:QuizResponseKind?=right ? (id==firstID ? .first:.together):nil
+                    let a=try c.recordQuiz(actor:id,question:live.index,picks:[option],seconds:Date().timeIntervalSince(live.start),free:true,shared:true,practice:true,askedAt:live.start,responseKind:kind,responseOrder:rank)
                     names.append(a.playerName)
+                    if right {
+                        if id==firstID {firstName=a.playerName} else {otherNames.append(a.playerName)}
+                    }
                 }
                 model.total += names.count;if right {model.right += names.count}
                 model.results[live.index]=right
                 askRecordSkipped(question:live.index,answered:model.players,practice:true)
                 model.waiting=true
                 live.attempt=classReveal(live.question,index:live.index)
-                live.headline=(right ? "答对：" : "答错：")+names.joined(separator:"、")
+                if right,let firstName {
+                    live.headline="首答：\(firstName)"+(otherNames.isEmpty ? "":" · 共答："+otherNames.joined(separator:"、"))
+                } else {
+                    live.headline=(right ? "共答：" : "答错：")+names.joined(separator:"、")
+                }
                 live.hold=1.6;quiz=live
                 renderer?.classroomRefresh();revision += 1
             }catch{model.note=error.localizedDescription}

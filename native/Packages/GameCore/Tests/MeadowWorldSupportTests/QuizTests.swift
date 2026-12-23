@@ -720,4 +720,53 @@ final class QuizTests:XCTestCase {
         XCTAssertEqual(s.quizBank.count,2);XCTAssertEqual(s.quizPool(.random).count,1)
         XCTAssertEqual(s.quizBank[try XCTUnwrap(s.drawQuestion(.random,for:"p1"))].parts[0].options,["猫"])
     }
+    func testFirstCorrectBonusAndUnifiedTogetherClassificationInReport()throws {
+        var q1=QuizBankParser.flashcard(front:"apple",back:"苹果",distractors:[]);q1.difficulty=1
+        var q2=QuizBankParser.flashcard(front:"banana",back:"香蕉",distractors:[]);q2.difficulty=2
+        let s=try quizSession([q1,q2])
+        // Round 1: p2 answered first (首答), p1 answered second (共答)
+        let aFirst=try s.recordQuiz(actor:"p2",question:0,picks:[0],seconds:3,free:true,shared:true,responseKind:.first,responseOrder:1)
+        let aFollow=try s.recordQuiz(actor:"p1",question:0,picks:[0],seconds:5,free:true,shared:true,responseKind:.together,responseOrder:2)
+        XCTAssertEqual(aFirst.coins, q1.reward + QuizRewards.firstCorrectBonusCoins)
+        XCTAssertEqual(aFirst.score, q1.points + QuizRewards.firstCorrectBonusPoints)
+        XCTAssertEqual(aFirst.responseKind, .first)
+        XCTAssertEqual(aFirst.responseOrder, 1)
+        XCTAssertEqual(aFollow.coins, q1.reward)
+        XCTAssertEqual(aFollow.score, q1.points)
+        XCTAssertEqual(aFollow.responseKind, .together)
+        XCTAssertEqual(aFollow.responseOrder, 2)
+
+        // Round 2: p2 answered q1 (apple) first again -> count becomes 2
+        _ = try s.recordQuiz(actor:"p2",question:0,picks:[0],seconds:2,free:true,shared:true,responseKind:.first,responseOrder:1)
+        // Round 3: p2 answered q2 (banana) first once -> count is 1; p1 answered bulk (no responseOrder) -> 共答
+        _ = try s.recordQuiz(actor:"p2",question:1,picks:[0],seconds:2,free:true,shared:true,responseKind:.first,responseOrder:1)
+        let aBulk=try s.recordQuiz(actor:"p1",question:1,picks:[0],seconds:4,free:true,shared:true,responseKind:.together,responseOrder:nil)
+        XCTAssertEqual(aBulk.coins, q2.reward)
+        XCTAssertEqual(aBulk.score, q2.points)
+        XCTAssertNil(aBulk.responseOrder)
+
+        // Legacy shared correct attempt without responseKind classifies as 共答 (never invents 首答).
+        let legacyAttempt=QuizAttempt(player:"p1",playerName:"P1",node:-1,question:0,picks:[0],texts:[nil],correct:[true],seconds:4,limit:60,at:1_800_000_000)
+        var legacy=legacyAttempt;legacy.shared=true
+        let report=QuizReport(log:s.quizLog+[legacy],bank:s.quizBank,order:["p1","p2"])
+        let p1=report.students[0],p2=report.students[1]
+        XCTAssertEqual(p1.firstCorrectCount, 0)
+        XCTAssertEqual(p1.togetherCorrectCount, 3)
+        XCTAssertTrue(p1.firstCorrectQuestions.isEmpty)
+        XCTAssertEqual(p2.firstCorrectCount, 3)
+        XCTAssertEqual(p2.togetherCorrectCount, 0)
+        XCTAssertEqual(p2.firstCorrectQuestions.map { "\($0.label)×\($0.count)" }, ["apple×2","banana×1"])
+
+        // Editing a 首答 record from right to wrong clears its speed classification.
+        try s.setQuizRecord(at:0,right:false)
+        XCTAssertNil(s.quizLog[0].responseKind)
+        XCTAssertNil(s.quizLog[0].responseOrder)
+
+        // Old JSON lacking responseKind/responseOrder decodes cleanly.
+        let encoded=try JSONEncoder().encode(aFirst)
+        var dict=try XCTUnwrap(JSONSerialization.jsonObject(with:encoded) as? [String:Any])
+        dict.removeValue(forKey:"responseKind");dict.removeValue(forKey:"responseOrder")
+        let decoded=try JSONDecoder().decode(QuizAttempt.self,from:try JSONSerialization.data(withJSONObject:dict))
+        XCTAssertNil(decoded.responseKind);XCTAssertNil(decoded.responseOrder)
+    }
 }

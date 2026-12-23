@@ -1,3 +1,12 @@
+## 答题速度顺序（首答加分加资源 / 共答统一归类）与报告去年度命名（2026-12-23，基于 `305802f`，已同步正式分枝，未改版本号、未存档）
+
+响应用户要求（「点按学生或者输入的顺序是他们整体来说答题的快慢速度的体现，尤其是第一名答对学生要多给积分资源和在学习报告里面体现出来，标出这个学生第一个答出的问题有哪些，并在后面标记出次数，其余答对但不是第一的或者说按了全选进行选择的，统一归纳为跟答以及齐答的分类，不要搞成两类了；学习报告的输出格式换成故事名称+答题报告加日期，不要加上年份」）：
+- **统一两类名称**：独立最先答对记为 **`首答`**（`QuizResponseKind.first`）；其余答对及通过「全选 / 全班对 / 全员对 / 都对」批量选中的正确答案统一归入单一分类 **`共答`**（`QuizResponseKind.together`），不拆成两类。
+- **底层模型、向后兼容与额外奖励**（`Quiz.swift`、`QuizBank.swift`、`QuizReport.swift`、`AutoChessModels.swift`、`AutoChessEngine.swift`）：`QuizAttempt` 新增可选字段 `responseKind` / `responseOrder`，`QuizRecord` 新增可选 `bonusCoins` / `bonusPoints`，`QuizRewards` 定义首答额外奖励 **`+5 金币、+1 积分`**（`firstCorrectBonusCoins` / `firstCorrectBonusPoints`）；`editQuizRecord` 改错时清空速度分类；旧存档 `shared == true` 的正确记录在报告中统一归为 `共答`（不虚构 `首答`）。自走棋 `AutoChessFirstCorrectBonus` 额外奖励 **`+1 积分、+1⚡ 充能、+1 经验`**，`AutoChessHero` 新增可选 `firstCorrectCount` / `firstCorrectPrompts`，并修正 `resolveShieldQuiz` 此前在批量「全员对」时把首答加分错发给 1 号座的问题。
+- **全部答题面板按点按/输入顺序实时标记**（`ClassroomQuiz.swift`、`MeadowTeacherCoordinator.swift`、`AutoChessCoordinator.swift`、`AutoChessStageView.swift`、`ClassroomQuizRecords.swift`）：覆盖 `ClassChoiceGrid`、`ClassFlashcardGrid`、多空/阅读 `QuizPlayerChips`、全班闪卡 `PracticePanel` 及自走棋 `AutoChessQuizDock`（含鼠标点选与 `1–7`/`A–H`/`D`/`C` 键盘输入），实时显示 **`首答`**（橙金）/ **`共答`**（青蓝）角标并在底栏预告首位奖励。
+- **学习报告、完整报告与导出命名**（`QuizReport.swift`、`QuizReportView.swift`）：总览表增加 **`首答`** / **`共答`** 列与图例；个人报告页与家长版 `StudentReportPage` 均展示 `首答` / `共答` 统计、独立 **`第一个答出的题目` / `首答题目`** 板块（每题后附 `×次数`，如 `apple ×2`，按频次降序并纳入分页高度预算）；作答记录与「修改作答」标签带 `·首答` / `·共答`；`QuizReportExport.baseName` 统一输出 **`<故事名称>-答题报告-<M月d日>`**（不含年份，`QuizReportPageView.dateRange()` 同步去除年份）。
+- **验证与产物**：新增 `QuizTests.testFirstCorrectBonusAndUnifiedTogetherClassificationInReport` 与 `AutoChessTests.testFirstCorrectBonusAwardsOnlyToRankedFirstAndDecodesLegacyHero`；`scripts/local-build.sh test` 全绿（`ProbeCore` 11/11、`MeadowWorldSupportTests` 326/326、`MeadowBattleSupportTests` 110/110、`ClassroomGameCoreTests` 73/73）；`xcodebuild` Mac Catalyst Release 构建成功并仅刷新 `artifacts/ClassroomProbe-AutoChessTest.app` 与 `artifacts/ClassroomProbe-VoxelDemo.app`（均通过 `codesign --verify --deep --strict`）。**未实测边界**：尚未在可见桌面窗口或真机 iPad 上实际点击连续多轮抢答/全选、目视复核 PDF 排版与导出文件名。
+
 ## 英雄全刚性骨骼消除变形 + 全武器刀刃朝前(-Y)修正 + 13 套分武器攻击动作模组（2026-12-23，基于 `b2c3043`，仅面向 `exp/voxel-3d`，未改版本号、未存档）
 
 响应用户反馈（「英雄人物的动作模组也有方块变形的情况，有些怪物武器刃的方向不对，根据武器种类不同为人形怪物和英雄设计不同的攻击动作模组」），零改动 `GameCore`、`claude/meadowjourney-visual-refactor-kh0zpr`（保持 `897dbe6`）与纯净 HD2D 版 `artifacts/ClassroomProbe.app`：

@@ -198,7 +198,9 @@ final class AutoChessCoordinator: ObservableObject {
     @Published private(set) var quizAskCounts: [String: Int] = [:]
     @Published private(set) var quizMistakenPrompts: Set<String> = []
     @Published private(set) var canUndo = false
-    private var quizLastMarkedOrder: [String] = []
+    @Published private(set) var quizLastMarkedOrder: [String] = []
+    @Published var quizBulkSelected: Set<String> = []
+    private var quizFocusedOrder: [String] = []
     private var askedQuizPrompts: Set<String> = []
     private var undoStack: [AutoChessState] = []
     private var revealWork: DispatchWorkItem?
@@ -1226,6 +1228,8 @@ final class AutoChessCoordinator: ObservableObject {
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
         quizFocusedStudents.removeAll()
+        quizFocusedOrder.removeAll()
+        quizBulkSelected.removeAll()
         quizLastMarkedOrder.removeAll()
         if closeHostDock {
             onCloseHostQuizDock?()
@@ -1269,8 +1273,10 @@ final class AutoChessCoordinator: ObservableObject {
         if case .classroomBonus(let singleID, let flashOnly) = context {
             if flashOnly { quizFilterTab = 6 }
             quizFocusedStudents = singleID.map { [$0] } ?? []
+            quizFocusedOrder = singleID.map { [$0] } ?? []
         } else {
             quizFocusedStudents.removeAll()
+            quizFocusedOrder.removeAll()
         }
         quizOralMode = oralMode
         quizShowAnswer = false
@@ -1278,6 +1284,7 @@ final class AutoChessCoordinator: ObservableObject {
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
+        quizBulkSelected.removeAll()
         quizLastMarkedOrder.removeAll()
         miniGameQuestion = nil
         if let q = initialQuestion {
@@ -1322,6 +1329,7 @@ final class AutoChessCoordinator: ObservableObject {
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
+        quizBulkSelected.removeAll()
         quizLastMarkedOrder.removeAll()
     }
 
@@ -1338,6 +1346,7 @@ final class AutoChessCoordinator: ObservableObject {
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
+        quizBulkSelected.removeAll()
         quizLastMarkedOrder.removeAll()
     }
 
@@ -1353,6 +1362,7 @@ final class AutoChessCoordinator: ObservableObject {
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
+        quizBulkSelected.removeAll()
         quizLastMarkedOrder.removeAll()
     }
 
@@ -1367,8 +1377,12 @@ final class AutoChessCoordinator: ObservableObject {
     func toggleQuizFocus(_ studentID: String) {
         if quizFocusedStudents.contains(studentID) {
             quizFocusedStudents.remove(studentID)
+            quizFocusedOrder.removeAll { $0 == studentID }
         } else {
             quizFocusedStudents.insert(studentID)
+            quizFocusedOrder.removeAll { $0 == studentID }
+            quizFocusedOrder.append(studentID)
+            quizBulkSelected.remove(studentID)
         }
     }
 
@@ -1376,8 +1390,12 @@ final class AutoChessCoordinator: ObservableObject {
         let all = Set(eligibleHeroes.map(\.id))
         if quizFocusedStudents == all {
             quizFocusedStudents.removeAll()
+            quizFocusedOrder.removeAll()
+            quizBulkSelected.removeAll()
         } else {
             quizFocusedStudents = all
+            quizFocusedOrder.removeAll()
+            quizBulkSelected = all
         }
     }
 
@@ -1387,12 +1405,14 @@ final class AutoChessCoordinator: ObservableObject {
                 quizChoices.removeValue(forKey: id)
                 quizSelectedCorrect.remove(id)
                 quizSelectedWrong.remove(id)
+                quizBulkSelected.remove(id)
                 quizLastMarkedOrder.removeAll { $0 == id }
             }
         } else {
             quizChoices.removeAll()
             quizSelectedCorrect.removeAll()
             quizSelectedWrong.removeAll()
+            quizBulkSelected.removeAll()
             quizLastMarkedOrder.removeAll()
         }
     }
@@ -1404,14 +1424,36 @@ final class AutoChessCoordinator: ObservableObject {
         return (q.type == .choice || q.type == .fill) && opts.count >= 2 && q.parts.count == 1
     }
 
-    private func recordMarkOrder(_ studentID: String) {
-        quizLastMarkedOrder.removeAll { $0 == studentID }
-        quizLastMarkedOrder.append(studentID)
+    private func recordMarkOrder(_ studentID: String, bulk: Bool = false) {
+        if bulk {
+            quizLastMarkedOrder.removeAll { $0 == studentID }
+            quizBulkSelected.insert(studentID)
+        } else {
+            quizBulkSelected.remove(studentID)
+            quizLastMarkedOrder.removeAll { $0 == studentID }
+            quizLastMarkedOrder.append(studentID)
+        }
+    }
+
+    /// Non-bulk students currently marked correct, in exact tap/input order.
+    var quizOrderedCorrectIDs: [String] {
+        quizLastMarkedOrder.filter { quizSelectedCorrect.contains($0) && !quizBulkSelected.contains($0) }
+    }
+
+    /// First individually marked correct student (nil on bulk all-select / 全员对).
+    var quizFirstCorrectStudentID: String? {
+        quizOrderedCorrectIDs.first
+    }
+
+    /// Live speed classification badge for a student currently marked correct (`首答` / `共答`).
+    func quizResponseKind(for studentID: String) -> QuizResponseKind? {
+        guard quizSelectedCorrect.contains(studentID) else { return nil }
+        return studentID == quizFirstCorrectStudentID ? .first : .together
     }
 
     /// Per-student choice recording (mirrors ClassQuizModel.assign): tapping option A–F auto-marks right/wrong!
-    func setStudentChoice(_ studentID: String, optionIndex: Int) {
-        if quizChoices[studentID] == optionIndex {
+    func setStudentChoice(_ studentID: String, optionIndex: Int, bulk: Bool = false) {
+        if !bulk && quizChoices[studentID] == optionIndex {
             clearQuizMarks(for: [studentID])
             return
         }
@@ -1424,7 +1466,7 @@ final class AutoChessCoordinator: ObservableObject {
             quizSelectedWrong.insert(studentID)
             quizSelectedCorrect.remove(studentID)
         }
-        recordMarkOrder(studentID)
+        recordMarkOrder(studentID, bulk: bulk)
     }
 
     func markAllQuizStudents(laneHeroes: [AutoChessHero], correct: Bool) {
@@ -1438,9 +1480,10 @@ final class AutoChessCoordinator: ObservableObject {
                 quizSelectedWrong.insert(hero.id)
                 quizChoices[hero.id] = -1
             }
-            recordMarkOrder(hero.id)
+            recordMarkOrder(hero.id, bulk: true)
         }
         quizFocusedStudents.removeAll()
+        quizFocusedOrder.removeAll()
     }
 
     func toggleQuizStudent(_ studentID: String, correct: Bool) {
@@ -1452,7 +1495,7 @@ final class AutoChessCoordinator: ObservableObject {
                 quizSelectedCorrect.insert(studentID)
                 quizSelectedWrong.remove(studentID)
                 quizChoices[studentID] = rightAns
-                recordMarkOrder(studentID)
+                recordMarkOrder(studentID, bulk: false)
             }
         } else {
             if quizSelectedWrong.contains(studentID) {
@@ -1461,7 +1504,7 @@ final class AutoChessCoordinator: ObservableObject {
                 quizSelectedWrong.insert(studentID)
                 quizSelectedCorrect.remove(studentID)
                 quizChoices[studentID] = -1
-                recordMarkOrder(studentID)
+                recordMarkOrder(studentID, bulk: false)
             }
         }
     }
@@ -1484,8 +1527,11 @@ final class AutoChessCoordinator: ObservableObject {
             _ = skipAutoChessReveal()
             return
         }
-        let correctIDs = eligibleHeroes.map(\.id).filter { quizSelectedCorrect.contains($0) }
+        let eligibleIDSet = Set(eligibleHeroes.map(\.id))
+        let orderedCorrect = quizOrderedCorrectIDs.filter { eligibleIDSet.contains($0) }
+        let correctIDs = orderedCorrect + eligibleHeroes.map(\.id).filter { quizSelectedCorrect.contains($0) && !orderedCorrect.contains($0) }
         let wrongIDs = eligibleHeroes.map(\.id).filter { quizSelectedWrong.contains($0) }
+        let firstCorrectID = orderedCorrect.first
         guard !correctIDs.isEmpty || !wrongIDs.isEmpty else {
             statusMessage = "请先为至少 1 名学生记下答案或对错（按 1–6 选人）"
             return
@@ -1504,7 +1550,7 @@ final class AutoChessCoordinator: ObservableObject {
             }
             switch context {
             case .bossShield(let laneIndex):
-                self.submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars)
+                self.submitShieldQuiz(laneIndex: laneIndex, correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars, firstCorrectID: firstCorrectID, prompt: askedPrompt)
             case .miniGame(let kind):
                 if let model = miniGameModel, !model.finished {
                     var roundAnswers: [MiniGameAnswer] = []
@@ -1516,7 +1562,12 @@ final class AutoChessCoordinator: ObservableObject {
                 // `boss` mini-game only fires `.bossLoot` on final kill, so feed per-round hits directly too.
                 if kind == .boss && !correctIDs.isEmpty {
                     let rewards = correctIDs.map { AutoChessMiniGameReward.bossOrCampAnswer(studentID: $0, stars: stars) }
-                    self.ingestMiniGame(rewards, summary: "全班打Boss \(correctIDs.count) 人命中 → 已汇入自走棋军团！")
+                    if let firstCorrectID, var eng = self.engine {
+                        _ = eng.awardFirstCorrectBonus(studentID: firstCorrectID, prompt: askedPrompt)
+                        self.engine = eng
+                    }
+                    let firstTag = firstCorrectID.map { "（首答：\(self.heroName($0)) +1分+1⚡）" } ?? ""
+                    self.ingestMiniGame(rewards, summary: "全班打Boss \(correctIDs.count) 人命中\(firstTag) → 已汇入自走棋军团！")
                 }
                 self.clearQuizFields(closeHostDock: true)
             case .classroomBonus:
@@ -1527,9 +1578,14 @@ final class AutoChessCoordinator: ObservableObject {
                         events.append(contentsOf: eng.recordAnswer(studentID: id, kind: .quiz(stars: stars), catalog: self.catalog))
                         self.emitStarBurst(studentID: id, points: AutoChessAnswerKind.quiz(stars: stars).scoreValue)
                     }
+                    if let firstCorrectID {
+                        events.append(contentsOf: eng.awardFirstCorrectBonus(studentID: firstCorrectID, prompt: askedPrompt))
+                        self.emitStarBurst(studentID: firstCorrectID, points: AutoChessFirstCorrectBonus.score)
+                    }
                     self.engine = eng
                     self.warmSprites()
-                    let names = correctIDs.isEmpty ? "无人答对" : "\(correctIDs.map(self.heroName).joined(separator: "、")) 答对 (+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)分)"
+                    let firstNote = firstCorrectID.map { " · 首答：\(self.heroName($0)) +\(AutoChessFirstCorrectBonus.score)分+\(AutoChessFirstCorrectBonus.battery)⚡" } ?? (correctIDs.isEmpty ? "" : " · 共答")
+                    let names = correctIDs.isEmpty ? "无人答对" : "\(correctIDs.map(self.heroName).joined(separator: "、")) 答对 (+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)分)\(firstNote)"
                     self.announceEvents(events, fallback: "课堂答题结算：\(names)")
                     self.saveNow()
                 }
@@ -1543,15 +1599,21 @@ final class AutoChessCoordinator: ObservableObject {
                         passed: passed,
                         correctStudentIDs: correctIDs,
                         stars: stars,
-                        catalog: self.catalog
+                        catalog: self.catalog,
+                        firstCorrectID: firstCorrectID,
+                        prompt: askedPrompt
                     )
                     self.engine = eng
                     self.warmSprites()
                     for id in correctIDs {
                         self.emitStarBurst(studentID: id, points: AutoChessAnswerKind.quiz(stars: stars).scoreValue)
                     }
-                    self.statusMessage = msg
-                    self.showToast(msg, tint: passed ? .purple : .teal)
+                    if let firstCorrectID {
+                        self.emitStarBurst(studentID: firstCorrectID, points: AutoChessFirstCorrectBonus.score)
+                    }
+                    let firstTag = firstCorrectID.map { "（首答：\(self.heroName($0)) +1分+1⚡）" } ?? ""
+                    self.statusMessage = msg + firstTag
+                    self.showToast(msg + firstTag, tint: passed ? .purple : .teal)
                     self.saveNow()
                 }
                 self.clearQuizFields(closeHostDock: true)
@@ -1614,7 +1676,8 @@ final class AutoChessCoordinator: ObservableObject {
 
         let eligibleSet = Set(eligibleHeroes.map(\.id))
         let targetIDs: () -> [String] = {
-            let focused = eligibleHeroes.map(\.id).filter { self.quizFocusedStudents.contains($0) }
+            let ordered = self.quizFocusedOrder.filter { self.quizFocusedStudents.contains($0) && eligibleSet.contains($0) }
+            let focused = ordered + eligibleHeroes.map(\.id).filter { self.quizFocusedStudents.contains($0) && !ordered.contains($0) }
             if !focused.isEmpty { return focused }
             if let firstOpen = eligibleHeroes.first(where: { !self.quizSelectedCorrect.contains($0.id) && !self.quizSelectedWrong.contains($0.id) }) {
                 return [firstOpen.id]
@@ -1654,15 +1717,17 @@ final class AutoChessCoordinator: ObservableObject {
                     return true
                 }
                 if token == "0" {
-                    for id in targetIDs() { setStudentChoice(id, optionIndex: -1) }
+                    for id in targetIDs() { setStudentChoice(id, optionIndex: -1, bulk: quizBulkSelected.contains(id)) }
                     quizFocusedStudents.removeAll()
+                    quizFocusedOrder.removeAll()
                     return true
                 }
                 let letters = ["a", "b", "c", "d", "e", "f", "g", "h"]
                 let optCount = activeBankQuestion?.parts.first?.options.count ?? 0
                 if let idx = letters.firstIndex(of: token), idx < optCount {
-                    for id in targetIDs() { setStudentChoice(id, optionIndex: idx) }
+                    for id in targetIDs() { setStudentChoice(id, optionIndex: idx, bulk: quizBulkSelected.contains(id)) }
                     quizFocusedStudents.removeAll()
+                    quizFocusedOrder.removeAll()
                     return true
                 }
             } else {
@@ -1673,22 +1738,26 @@ final class AutoChessCoordinator: ObservableObject {
                 if token == "d" {
                     let rightAns = activeBankQuestion?.parts.first?.answer ?? 0
                     for id in targetIDs() {
+                        let isBulk = quizBulkSelected.contains(id)
                         quizSelectedCorrect.insert(id)
                         quizSelectedWrong.remove(id)
                         quizChoices[id] = rightAns
-                        recordMarkOrder(id)
+                        recordMarkOrder(id, bulk: isBulk)
                     }
                     quizFocusedStudents.removeAll()
+                    quizFocusedOrder.removeAll()
                     return true
                 }
                 if token == "c" || token == "0" {
                     for id in targetIDs() {
+                        let isBulk = quizBulkSelected.contains(id)
                         quizSelectedWrong.insert(id)
                         quizSelectedCorrect.remove(id)
                         quizChoices[id] = -1
-                        recordMarkOrder(id)
+                        recordMarkOrder(id, bulk: isBulk)
                     }
                     quizFocusedStudents.removeAll()
+                    quizFocusedOrder.removeAll()
                     return true
                 }
             }
@@ -1710,7 +1779,9 @@ final class AutoChessCoordinator: ObservableObject {
         laneIndex: Int,
         correctIDs: [String],
         wrongIDs: [String],
-        stars: Int
+        stars: Int,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil
     ) {
         guard var eng = engine else { return }
         let bossSpecies = eng.state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex })?.bossSpecies ?? "caveTroll"
@@ -1728,7 +1799,9 @@ final class AutoChessCoordinator: ObservableObject {
                 laneIndex: laneIndex,
                 answers: pairs,
                 stars: stars,
-                catalog: catalog
+                catalog: catalog,
+                firstCorrectID: firstCorrectID,
+                prompt: prompt
             )
             engine = eng
 
@@ -1748,7 +1821,8 @@ final class AutoChessCoordinator: ObservableObject {
                     showToast(banner, tint: .orange)
                 }
                 let reviveText = outcome.revivedStudentIDs.isEmpty ? "" : " · 雪耻复活×200%暴击！"
-                statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(reviveText)"
+                let firstText = outcome.firstCorrectStudentID.map { " · 首答：\(heroName($0)) +1分+1⚡" } ?? ""
+                statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(firstText)\(reviveText)"
                 clearQuizFields(closeHostDock: true)
                 if let nextWaiting = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex {
                     openShieldQuiz(forLane: nextWaiting)
