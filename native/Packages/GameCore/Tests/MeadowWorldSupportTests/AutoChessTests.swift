@@ -1147,4 +1147,58 @@ final class AutoChessTests: XCTestCase {
         let decoded = try JSONDecoder().decode(AutoChessBattleState.self, from: legacyData)
         XCTAssertTrue(decoded.heroStats.isEmpty)
     }
+
+    func testFirstCorrectBonusAwardsOnlyToRankedFirstAndDecodesLegacyHero() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 99)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 2, teamCount: 1),
+            catalog: catalog
+        )
+        engine.gmSetHeroResources(studentID: "s1", batteries: 0)
+        engine.gmSetHeroResources(studentID: "s2", batteries: 0)
+        _ = engine.beginBattle(stage: 1, catalog: catalog)
+
+        // Trigger Boss shield
+        var triggered = false
+        for _ in 0..<180 {
+            let step = engine.stepBattle(dt: 0.4, catalog: catalog)
+            if !step.waitingForQuizLanes.isEmpty { triggered = true; break }
+        }
+        XCTAssertTrue(triggered)
+
+        // Bulk all-right (firstCorrectID == nil) must NOT give Seat #1 any first-correct bonus.
+        let bulkOutcome = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", true), ("s2", true)],
+            stars: 1,
+            catalog: catalog,
+            firstCorrectID: nil,
+            prompt: "apple"
+        )
+        XCTAssertNil(bulkOutcome.firstCorrectStudentID)
+        XCTAssertEqual(engine.state.heroes[0].personalScore, engine.state.heroes[1].personalScore)
+        XCTAssertNil(engine.state.heroes[0].firstCorrectCount)
+
+        // Re-trigger shield or call awardFirstCorrectBonus directly for s2 (second seat, first to answer).
+        let beforeS1 = engine.state.heroes[0]
+        let beforeS2 = engine.state.heroes[1]
+        _ = engine.awardFirstCorrectBonus(studentID: "s2", prompt: "banana")
+        _ = engine.awardFirstCorrectBonus(studentID: "s2", prompt: "banana")
+        XCTAssertEqual(engine.state.heroes[0].personalScore, beforeS1.personalScore)
+        XCTAssertEqual(engine.state.heroes[1].personalScore, beforeS2.personalScore + 2 * AutoChessFirstCorrectBonus.score)
+        XCTAssertEqual(engine.state.heroes[1].batteries, min(3, beforeS2.batteries + 2 * AutoChessFirstCorrectBonus.battery))
+        XCTAssertEqual(engine.state.heroes[1].firstCorrectCount, 2)
+        XCTAssertEqual(engine.state.heroes[1].firstCorrectPrompts?["banana"], 2)
+
+        // Legacy hero JSON without firstCorrectCount/firstCorrectPrompts must decode cleanly.
+        let heroData = try JSONEncoder().encode(engine.state.heroes[1])
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: heroData) as? [String: Any])
+        obj.removeValue(forKey: "firstCorrectCount")
+        obj.removeValue(forKey: "firstCorrectPrompts")
+        let decodedHero = try JSONDecoder().decode(AutoChessHero.self, from: try JSONSerialization.data(withJSONObject: obj))
+        XCTAssertNil(decodedHero.firstCorrectCount)
+        XCTAssertNil(decodedHero.firstCorrectPrompts)
+    }
 }

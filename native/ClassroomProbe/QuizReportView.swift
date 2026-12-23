@@ -263,7 +263,7 @@ struct QuizReportPageView: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Ink.line, lineWidth: 0.8))
     }
     private func dateRange() -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "yyyy年M月d日 HH:mm"
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "M月d日 HH:mm"
         guard let a = report.first, let b = report.last else { return "" }
         let day = DateFormatter(); day.locale = f.locale; day.dateFormat = "HH:mm"
         return Calendar.current.isDate(a, inSameDayAs: b) ? f.string(from: a) + "–" + day.string(from: b) : f.string(from: a) + " 至 " + f.string(from: b)
@@ -292,10 +292,20 @@ struct QuizReportPageView: View {
             }
         }
         card {
-            section("每位同学", icon: "person.3.fill")
+            HStack {
+                section("每位同学", icon: "person.3.fill")
+                Spacer()
+                Text("首答：最先答对（额外积分与金币） · 共答：其余答对及全选齐答")
+                    .font(.system(size: 7.5, weight: .semibold, design: .rounded)).foregroundStyle(Ink.muted)
+            }
             HStack {
                 Text("同学").frame(maxWidth: .infinity, alignment: .leading)
-                Text("题数").frame(width: 34); Text("正确率").frame(width: 150, alignment: .leading); Text("平均用时").frame(width: 56); Text("积分").frame(width: 40)
+                Text("题数").frame(width: 28)
+                Text("首答").frame(width: 28)
+                Text("共答").frame(width: 28)
+                Text("正确率").frame(width: 118, alignment: .leading)
+                Text("平均用时").frame(width: 48)
+                Text("积分").frame(width: 34)
             }.font(.system(size: 8.5, weight: .bold, design: .rounded)).foregroundStyle(Ink.muted)
             ForEach(Array(report.students.enumerated()), id: \.offset) { i, s in
                 HStack {
@@ -304,13 +314,15 @@ struct QuizReportPageView: View {
                             .frame(width: 18, height: 18).background(Circle().fill(Ink.avatars[i % Ink.avatars.count]))
                         Text(s.name).font(.system(size: 10.5, weight: .bold, design: .rounded)).lineLimit(1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(s.lines.count)").frame(width: 34)
+                    Text("\(s.lines.count)").frame(width: 28)
+                    Text("\(s.firstCorrectCount)").foregroundStyle(s.firstCorrectCount > 0 ? Ink.gold : Ink.muted).frame(width: 28)
+                    Text("\(s.togetherCorrectCount)").foregroundStyle(s.togetherCorrectCount > 0 ? Ink.teal : Ink.muted).frame(width: 28)
                     HStack(spacing: 6) {
                         GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(Ink.line); if s.right > 0 { Capsule().fill(Ink.rate(s.rate)).frame(width: max(5, g.size.width * s.rate)) } } }.frame(height: 7)
                         Text(percent(s.rate)).font(.system(size: 9.5, weight: .heavy, design: .rounded)).foregroundStyle(Ink.rate(s.rate)).frame(width: 32, alignment: .trailing)
-                    }.frame(width: 150)
-                    Text(seconds(s.averageSeconds)).frame(width: 56)
-                    Text("\(s.score)").foregroundStyle(Ink.teal).frame(width: 40)
+                    }.frame(width: 118)
+                    Text(seconds(s.averageSeconds)).frame(width: 48)
+                    Text("\(s.score)").foregroundStyle(Ink.teal).frame(width: 34)
                 }.font(.system(size: 10, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Ink.ink)
                 if i < report.students.count - 1 { Divider().overlay(Ink.line) }
             }
@@ -353,8 +365,11 @@ struct QuizReportPageView: View {
         // Page 1 is measured so it never overflows: what is left after the figures goes to the 错题记录, in full.
         let fixed = s.correctedWords.map(\.word) + s.corrected.filter { $0.question.type != .flashcard }.map(\.summary)
         let fixedFit = ChipFit.fit(fixed.map(ChipFit.plainChip), line: ChipFit.line, spacing: 4, rows: 3)
+        let firstChips = s.firstCorrectQuestions.map { (label: $0.label, count: "×\($0.count)") }
+        let firstFit = ChipFit.fit(firstChips.map { ChipFit.text($0.label, 9, .heavy) + ChipFit.text($0.count, 7.5, .heavy) + 18 }, line: ChipFit.line, spacing: 4, rows: 4)
         let bars = [s.byKind.count, s.byDifficulty.count, s.byTag.count].map { min(4, $0) }.max() ?? 0
-        let used: CGFloat = 94 + 78 + (40 + CGFloat(bars) * 16 + 14) + (fixed.isEmpty ? 0 : 40 + CGFloat(fixedFit.rows) * 17 + (fixedFit.count < fixed.count ? 12 : 0) + 14) + 40 + 16
+        let firstHeight: CGFloat = firstChips.isEmpty ? 0 : 40 + CGFloat(firstFit.rows) * 19 + (firstFit.count < firstChips.count ? 12 : 0) + 14
+        let used: CGFloat = 94 + 78 + (40 + CGFloat(bars) * 16 + 14) + firstHeight + (fixed.isEmpty ? 0 : 40 + CGFloat(fixedFit.rows) * 17 + (fixedFit.count < fixed.count ? 12 : 0) + 14) + 40 + 16
         let tries = s.wrongTries, mistakes = s.mistakes
         let shown: Int = {
             var left = 786 - 20 - used, n = 0
@@ -366,12 +381,29 @@ struct QuizReportPageView: View {
         HStack(spacing: 10) {
             ring(s.rate, size: 64).padding(.horizontal, 4)
             tile("\(s.right)/\(s.total)", "答对小题", icon: "checkmark.circle", tint: Ink.rate(s.rate))
-            tile(seconds(s.averageSeconds), s.overtime > 0 ? "平均用时 · 超时\(s.overtime)次" : "平均用时", icon: "timer", tint: Ink.teal)
+            tile("\(s.firstCorrectCount)", "首答", icon: "bolt.fill", tint: Ink.gold)
+            tile("\(s.togetherCorrectCount)", "共答", icon: "person.2.fill", tint: Ink.teal)
+            tile(seconds(s.averageSeconds), s.overtime > 0 ? "平均用时 · 超时\(s.overtime)次" : "平均用时", icon: "timer", tint: Ink.ink)
         }
         HStack(alignment: .top, spacing: 8) {
             card { section("按题型", icon: "square.grid.2x2"); ForEach(s.byKind.prefix(4), id: \.name) { miniBar($0) } }
             card { section("按难度", icon: "star.leadinghalf.filled"); ForEach(s.byDifficulty.prefix(4), id: \.name) { miniBar($0) } }
             if !s.byTag.isEmpty { card { section("按知识点", icon: "tag"); ForEach(s.byTag.prefix(4), id: \.name) { miniBar($0) } } }
+        }
+        if !firstChips.isEmpty {
+            card {
+                HStack {
+                    section("首答题目（\(s.firstCorrectCount) 次）", icon: "bolt.fill")
+                    Spacer()
+                    Text("独立最先答对 · 后附次数").font(.system(size: 7.5, weight: .semibold, design: .rounded)).foregroundStyle(Ink.muted)
+                }
+                WrapFlow(spacing: 4) {
+                    ForEach(Array(firstChips.prefix(firstFit.count).enumerated()), id: \.offset) { _, item in
+                        miniChip(item.label, note: nil, extra: item.count, tint: Ink.gold)
+                    }
+                }
+                if firstChips.count > firstFit.count { moreLine("另有 \(firstChips.count - firstFit.count) 题") }
+            }
         }
         if !fixed.isEmpty {
             card {
@@ -551,9 +583,9 @@ struct QuizReportPageView: View {
     }
     private func historyTag(_ a: QuizAttempt) -> String {
         if a.skipped == true { return "未作答" }
-        if a.practice == true { return a.shared == true ? "全班闪卡" : "闪卡练习" }
-        if a.shared == true { return "全班题" }
-        return a.limit >= 600 ? "个人挑战" : "个人题"
+        let base = a.practice == true ? (a.shared == true ? "全班闪卡" : "闪卡练习") : (a.shared == true ? "全班题" : (a.limit >= 600 ? "个人挑战" : "个人题"))
+        if let kind = QuizReport.responseKind(of: a) { return "\(base)·\(kind.title)" }
+        return base
     }
     private func timeText(_ at: Double) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: Date(timeIntervalSince1970: at))
@@ -598,12 +630,11 @@ struct QuizReportPageView: View {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
-    static func stamp() -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date()) }
-    /// One vector PDF, a page per view.
-    /// "答题报告-<课程>-2026-11-19": the lesson in the file name, made safe for a file name.
-    static func baseName(_ course: String?, kind: String = "答题报告") -> String {
-        let safe = course.map { String($0.map { "/\\:*?\"<>|".contains($0) ? "-" : $0 }.prefix(60)) }
-        return kind + "-" + (safe.map { $0 + "-" } ?? "") + stamp()
+    static func stamp(date: Date = Date()) -> String { let f = DateFormatter(); f.dateFormat = "M月d日"; return f.string(from: date) }
+    /// "<故事名称>-答题报告-<M月d日>" (no year), made safe for a file name.
+    static func baseName(_ course: String?, kind: String = "答题报告", date: Date = Date()) -> String {
+        let safe = course.map { String($0.map { "/\\:*?\"<>|".contains($0) ? "-" : $0 }.prefix(60)).trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        return (safe.map { $0 + "-" } ?? "") + kind + "-" + stamp(date: date)
     }
     static func pdf(_ views: [AnyView], course: String? = nil, kind: String = "答题报告") throws -> URL {
         let url = try folder().appendingPathComponent(baseName(course, kind: kind) + ".pdf")
@@ -665,7 +696,7 @@ struct QuizReportScreen: View {
         let fresh = refresh()
         report = fresh; images = QuizReportExport.images(pages(fresh))
     }
-    private var kind: String { studentVersion ? "学习报告" : "答题报告" }
+    private var kind: String { "答题报告" }
     /// Each student's wrong words as plain text (for a word list or a message to parents).
     private func copyWords() {
         let lines = report.students.filter { !$0.wrongWords.isEmpty }.map { s in
@@ -760,6 +791,9 @@ struct StudentSheet {
     let rate: Double
     let right: Int
     let total: Int
+    let firstCorrectCount: Int
+    let togetherCorrectCount: Int
+    let firstAnswers: [QuizReport.FirstAnswerStat]
     let levels: [(name: String, label: String, tally: QuizReport.Tally?)]
     let todo: [QuizReport.VocabItem]
     let improved: [QuizReport.VocabItem]
@@ -772,6 +806,7 @@ struct StudentSheet {
 
     init(_ s: QuizReport.Student, index: Int) {
         name = s.name; self.index = index; rate = s.rate; right = s.right; total = s.total
+        firstCorrectCount = s.firstCorrectCount; togetherCorrectCount = s.togetherCorrectCount; firstAnswers = s.firstCorrectQuestions
         dates = Self.dates(s.lines.map(\.attempt.at))
         levels = [("★", "基础"), ("★★", "提高"), ("★★★", "挑战")].map { n, l in (n, l, s.byDifficulty.first { $0.name == n }) }
         // The lesson's words once each (a word on two cards: the one that needs the most attention).
@@ -833,15 +868,24 @@ struct StudentSheet {
 /// A piece of a student's report: a word group (or the part of it that fits a page), the "no words to practise"
 /// line, or a run of the challenge sentences.
 enum StudentBlock {
+    case firstAnswers(items: [QuizReport.FirstAnswerStat], continued: Bool)
     case group(kind: Int, items: [QuizReport.VocabItem], continued: Bool)
     case noTodo
     case sentences(start: Int, items: [StudentSheet.Sentence], continued: Bool, passed: Bool)
-    var isWords: Bool { if case .sentences = self { return false }; return true }
+    var isWords: Bool {
+        switch self {
+        case .group, .noTodo: return true
+        case .firstAnswers, .sentences: return false
+        }
+    }
 }
 
 /// Every word and sentence is listed: what does not fit the first page goes on a continuation page.
 enum StudentLayout {
     static let width: CGFloat = 595 - 56 - 28 - 20
+    static func firstChipWidth(_ v: QuizReport.FirstAnswerStat) -> CGFloat {
+        ChipFit.text(v.label, 9.5, .heavy) + ChipFit.text("×\(v.count)", 8.5, .heavy) + 22
+    }
     static func chipWidth(_ v: QuizReport.VocabItem) -> CGFloat {
         ChipFit.text(v.word, 10, .heavy) + ChipFit.text(v.meaning ?? "", 9.5, .medium) + (v.difficulty > 0 ? CGFloat(v.difficulty) * 6 + 4 : 0) + 22
     }
@@ -854,6 +898,24 @@ enum StudentLayout {
         var pages: [[StudentBlock]] = [[]], left = firstRoom, wordsOpen = false, sentencesOpen = false
         func newPage() { pages.append([]); left = nextRoom; wordsOpen = false; sentencesOpen = false }
         func place(_ block: StudentBlock, _ height: CGFloat) { pages[pages.count - 1].append(block); left -= height }
+        // First-correct speed highlights box (listed with count right after each question).
+        if !sheet.firstAnswers.isEmpty {
+            var rest = sheet.firstAnswers, continued = false
+            while !rest.isEmpty {
+                let rows = Int((left - 48) / 25)
+                let fit = rows > 0 ? ChipFit.fit(rest.map(firstChipWidth), line: width, spacing: 5, rows: rows) : (count: 0, rows: 0)
+                if fit.count == 0 {
+                    if pages[pages.count - 1].isEmpty {
+                        place(.firstAnswers(items: [rest[0]], continued: continued), 73)
+                        rest.removeFirst(); continued = true; continue
+                    }
+                    newPage(); continue
+                }
+                place(.firstAnswers(items: Array(rest.prefix(fit.count)), continued: continued), 48 + CGFloat(fit.rows) * 25 + 10)
+                rest.removeFirst(fit.count); continued = true
+                if !rest.isEmpty { newPage() }
+            }
+        }
         // Words box header the first time words go on a page.
         func openWords() { if !wordsOpen { left -= 46; wordsOpen = true } }
         let groups: [(Int, [QuizReport.VocabItem])] = [(0, sheet.todo), (1, sheet.improved), (2, sheet.mastered), (3, sheet.unrecorded)].filter { !$0.1.isEmpty }
@@ -905,7 +967,12 @@ struct StudentReportPage: View {
     ]
     private static let groupTint: [Color] = [Ink.bad, Ink.teal, Ink.good, Ink.muted]
     var body: some View {
-        let words = blocks.filter(\.isWords), sentenceBlocks = blocks.filter { !$0.isWords }
+        let words = blocks.filter(\.isWords)
+        let firstBlocks = blocks.compactMap { b -> ([QuizReport.FirstAnswerStat], Bool)? in
+            if case .firstAnswers(let items, let continued) = b { return (items, continued) }
+            return nil
+        }
+        let sentenceBlocks = blocks.filter { if case .sentences = $0 { return true }; return false }
         VStack(alignment: .leading, spacing: 10) {
             if first {
                 header
@@ -921,6 +988,24 @@ struct StudentReportPage: View {
                         .padding(.horizontal, 10).padding(.vertical, 4)
                         .background(Capsule().fill(.white)).overlay(Capsule().stroke(Ink.line, lineWidth: 0.8))
                     }
+                    if sheet.firstCorrectCount > 0 || sheet.togetherCorrectCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.fill").font(.system(size: 8.5, weight: .heavy)).foregroundStyle(Ink.gold)
+                            Text("首答").fontWeight(.semibold)
+                            Text("\(sheet.firstCorrectCount)").fontWeight(.heavy).foregroundStyle(Ink.gold)
+                        }
+                        .font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(Ink.ink)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Capsule().fill(Ink.gold.opacity(0.10))).overlay(Capsule().stroke(Ink.gold.opacity(0.35), lineWidth: 0.8))
+                        HStack(spacing: 3) {
+                            Image(systemName: "person.2.fill").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Ink.teal)
+                            Text("共答").fontWeight(.semibold)
+                            Text("\(sheet.togetherCorrectCount)").fontWeight(.heavy).foregroundStyle(Ink.teal)
+                        }
+                        .font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(Ink.ink)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(Capsule().fill(Ink.teal.opacity(0.08))).overlay(Capsule().stroke(Ink.teal.opacity(0.28), lineWidth: 0.8))
+                    }
                 }
             } else {
                 HStack(spacing: 10) {
@@ -929,6 +1014,29 @@ struct StudentReportPage: View {
                     Text("\(sheet.name) 的学习报告（续）").font(.system(size: 16, weight: .heavy, design: .rounded)).foregroundStyle(Ink.ink)
                     Spacer()
                     Text(course).font(.system(size: 10, weight: .semibold, design: .rounded)).foregroundStyle(Ink.muted)
+                }
+            }
+            ForEach(Array(firstBlocks.enumerated()), id: \.offset) { _, pair in
+                let (items, continued) = pair
+                box {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "bolt.fill").foregroundStyle(Ink.gold)
+                        Text(continued ? "第一个答出的题目（续）" : "第一个答出的题目").font(.system(size: 13, weight: .heavy, design: .rounded))
+                        if !continued { count(sheet.firstCorrectCount, Ink.gold) }
+                        Spacer()
+                        if !continued { Text("首答：最先独立答对 · 共答：其余答对及全选齐答").font(.system(size: 8, weight: .medium, design: .rounded)).foregroundStyle(Ink.muted) }
+                    }
+                    WrapFlow(spacing: 5) {
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                            HStack(spacing: 4) {
+                                Text(item.label).font(.system(size: 9.5, weight: .heavy, design: .rounded)).foregroundStyle(Ink.ink)
+                                Text("×\(item.count)").font(.system(size: 8.5, weight: .heavy, design: .rounded)).foregroundStyle(Ink.gold)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Ink.gold.opacity(0.11)))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Ink.gold.opacity(0.32), lineWidth: 0.7))
+                        }
+                    }
                 }
             }
             if !words.isEmpty {
@@ -1025,6 +1133,9 @@ struct StudentReportPage: View {
         func plain(_ s: String) -> AttributedString { AttributedString(s) }
         func bold(_ s: String) -> AttributedString { var a = AttributedString(s); a.font = .system(size: 11.5, weight: .heavy, design: .rounded); a.foregroundColor = Ink.teal; return a }
         var t = plain("本课答对 ") + bold("\(sheet.right)/\(sheet.total)") + plain(" 题（\(Int((sheet.rate * 100).rounded()))%）。")
+        if sheet.firstCorrectCount > 0 || sheet.togetherCorrectCount > 0 {
+            t += plain("课堂齐答中首答 ") + bold("\(sheet.firstCorrectCount)") + plain(" 次、共答 ") + bold("\(sheet.togetherCorrectCount)") + plain(" 次。")
+        }
         t += plain("本节课 ") + bold("\(sheet.words)") + plain(" 个高频词中，已掌握 ") + bold("\(sheet.mastered.count + sheet.improved.count)") + plain(" 个")
         if !sheet.improved.isEmpty { t += plain("（其中 \(sheet.improved.count) 个是先错后对）") }
         if sheet.todo.isEmpty { t += plain("，没有需要再练的词。") }

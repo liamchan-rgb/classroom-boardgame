@@ -3287,12 +3287,13 @@ struct AutoChessQuizDockView: View {
 
                 Spacer(minLength: 4)
 
+                let firstLabel = autoChess.quizFirstCorrectStudentID.map { " · 首答：\(autoChess.heroName($0))" } ?? (rightCount > 0 ? " · 共答" : "")
                 Text(
                     answeredCount == 0
                         ? (useChoiceGrid ? "先记每人的答案" : "先记每人的对错")
                         : (isShield
-                            ? "\(rightCount)/\(answeredCount) 对 · \(willBreak ? "将碎盾爆发" : "将护盾反震")"
-                            : "\(answeredCount) 人作答 · \(rightCount) 人答对")
+                            ? "\(rightCount)/\(answeredCount) 对\(firstLabel) · \(willBreak ? "将碎盾爆发" : "将护盾反震")"
+                            : "\(answeredCount) 人作答 · \(rightCount) 人答对\(firstLabel)")
                 )
                 .font(.caption.bold())
                 .foregroundStyle(rightCount > 0 ? Color(red: 0.11, green: 0.56, blue: 0.27) : GameTheme.muted)
@@ -3344,6 +3345,13 @@ struct AutoChessQuizDockView: View {
                     Text(hero.name)
                         .font(.callout.weight(.semibold))
                         .lineLimit(1)
+                    if let speed = autoChess.quizResponseKind(for: hero.id) {
+                        Text(speed.title)
+                            .font(.system(size: 10, weight: .heavy))
+                            .foregroundStyle(speed == .first ? .white : (focused ? .white : Color(red: 0.08, green: 0.42, blue: 0.52)))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(speed == .first ? Color.orange : (focused ? Color.white.opacity(0.24) : Color(red: 0.08, green: 0.42, blue: 0.52).opacity(0.14))))
+                    }
                     if let tag = arenaTag {
                         Text(tag.0)
                             .font(.system(size: 10, weight: .heavy))

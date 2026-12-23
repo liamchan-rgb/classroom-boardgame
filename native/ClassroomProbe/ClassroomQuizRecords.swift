@@ -36,7 +36,8 @@ extension MeadowCampaignSession {
                 if let t = a.texts.indices.contains(p) ? a.texts[p] : nil { return t }
                 return a.skipped == true ? "未作答" : (q.type == .flashcard ? "答错" : "不会")
             }.joined(separator: " / ")
-            let kind = a.practice == true ? (a.shared == true ? "全班闪卡" : "闪卡练习") : a.shared == true ? "全班题" : a.limit >= 600 ? "个人挑战" : "个人题"
+            let baseKind = a.practice == true ? (a.shared == true ? "全班闪卡" : "闪卡练习") : a.shared == true ? "全班题" : a.limit >= 600 ? "个人挑战" : "个人题"
+            let kind = QuizReport.responseKind(of: a).map { "\(baseKind)·\($0.title)" } ?? baseKind
             return QuizRecordRow(id: i, student: a.playerName, time: Date(timeIntervalSince1970: a.at), kind: kind, summary: QuizReport.summary(q),
                                  said: said, expected: parts.map { $0.options[$0.answer] }.joined(separator: " / "),
                                  right: !a.correct.isEmpty && a.correct.allSatisfy { $0 })

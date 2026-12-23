@@ -861,6 +861,7 @@ struct QuizPlayerChips: View {
     @ObservedObject var game: MeadowTeacherCoordinator
     let selected: Set<String>
     var marks: [String: String] = [:]
+    var badges: [String: QuizResponseKind] = [:]
     var tap: (String) -> Void
     var body: some View {
         // In seat-number order (the numbers the teacher set by long-pressing), so 1, 2, 3… read left to right.
@@ -871,6 +872,13 @@ struct QuizPlayerChips: View {
                     HStack(spacing: 6) {
                         Text("\(game.seatNumber(u.id))").font(.caption.bold()).foregroundStyle(.white).frame(width: 22, height: 22).background(Circle().fill(on ? Color.white.opacity(0.3) : GameTheme.primary))
                         Text(u.shortName).font(.body.weight(.semibold))
+                        if let badge = badges[u.id] {
+                            Text(badge.title)
+                                .font(.system(size: 10, weight: .heavy))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .foregroundStyle(badge == .first ? Color.white : (on ? Color.white : GameTheme.primary))
+                                .background(Capsule().fill(badge == .first ? Color.orange : (on ? Color.white.opacity(0.25) : GameTheme.primary.opacity(0.14))))
+                        }
                         if let m = marks[u.id] { Text(m).font(.caption.bold()) }
                     }.padding(.horizontal, 12).padding(.vertical, 7)
                     .foregroundStyle(on ? Color.white : GameTheme.ink)
@@ -888,18 +896,129 @@ struct QuizPlayerChips: View {
 /// answer at the same moment. Esc reveals without sending.
 @MainActor final class ClassQuizModel: ObservableObject {
     @Published var players = Set<String>()
+    /// Tap/input order of individually picked students in `players`.
+    @Published var playerOrder: [String] = []
+    /// Students picked via 全选 (treated as bulk 共答, never 首答).
+    @Published var bulkPlayerIDs = Set<String>()
     @Published var sent: [(name: String, right: Bool, coins: Int)] = []
     @Published var note: String?
     /// Questions with one set of options (choice, one-blank fill): each student's own answer (option index as
     /// shown; -1 = 不会), so everyone is marked on what they said.
     @Published var choices: [String: Int] = [:]
-    /// The students picked (1–7) take this answer; the pick clears so the next ones can be chosen.
+    /// Tap/input order of individually marked students in `choices`.
+    @Published var choiceOrder: [String] = []
+    /// Students whose current choice came from 全选 / 全班对 / 都对 (always 共答, never 首答).
+    @Published var bulkChoiceStudents = Set<String>()
+
+    func togglePlayer(_ id: String) {
+        if players.contains(id) {
+            players.remove(id)
+            playerOrder.removeAll { $0 == id }
+            bulkPlayerIDs.remove(id)
+        } else {
+            players.insert(id)
+            playerOrder.removeAll { $0 == id }
+            playerOrder.append(id)
+            bulkPlayerIDs.remove(id)
+        }
+        note = nil
+    }
+
+    func selectAll(_ everyone: Set<String>) {
+        if players == everyone {
+            players = []
+            playerOrder = []
+            bulkPlayerIDs = []
+        } else {
+            players = everyone
+            playerOrder = []
+            bulkPlayerIDs = everyone
+        }
+        note = nil
+    }
+
+    func clearSelection() {
+        players = []
+        playerOrder = []
+        bulkPlayerIDs = []
+    }
+
+    func setChoice(_ id: String, option: Int?, bulk: Bool = false) {
+        guard let option else {
+            choices.removeValue(forKey: id)
+            choiceOrder.removeAll { $0 == id }
+            bulkChoiceStudents.remove(id)
+            note = nil
+            return
+        }
+        choices[id] = option
+        if bulk {
+            choiceOrder.removeAll { $0 == id }
+            bulkChoiceStudents.insert(id)
+        } else {
+            bulkChoiceStudents.remove(id)
+            choiceOrder.removeAll { $0 == id }
+            choiceOrder.append(id)
+        }
+        note = nil
+    }
+
+    func setBulkChoices(_ ids: [String], option: Int) {
+        for id in ids { setChoice(id, option: option, bulk: true) }
+        clearSelection()
+    }
+
+    func clearAllChoices() {
+        choices = [:]
+        choiceOrder = []
+        bulkChoiceStudents = []
+        clearSelection()
+    }
+
+    /// The students picked (1–7) take this answer in their exact input order; bulk-selected students stay 共答.
     func assign(_ option: Int) {
         guard !players.isEmpty else { note = "先按 1–7 选同学，再按他们的答案。"; return }
-        for id in players { choices[id] = option }
-        players = []; note = nil
+        let ordered = playerOrder.filter { players.contains($0) && !bulkPlayerIDs.contains($0) }
+        for id in ordered { setChoice(id, option: option, bulk: false) }
+        for id in players where bulkPlayerIDs.contains(id) { setChoice(id, option: option, bulk: true) }
+        clearSelection()
     }
-    func clearPicked() { for id in players { choices[id] = nil }; players = [] }
+
+    func clearPicked() {
+        for id in players { setChoice(id, option: nil) }
+        clearSelection()
+    }
+
+    /// Non-bulk students who answered correctly, in exact tap/input order.
+    func orderedCorrectIDs(for q: QuizQuestion) -> [String] {
+        choiceOrder.filter { id in
+            guard let choice = choices[id], !bulkChoiceStudents.contains(id) else { return false }
+            return Self.isRightChoice(choice, for: q)
+        }
+    }
+
+    func firstCorrectID(for q: QuizQuestion) -> String? {
+        guard !sent.contains(where: \.right) else { return nil }
+        return orderedCorrectIDs(for: q).first
+    }
+
+    func responseBadge(for id: String, question q: QuizQuestion) -> QuizResponseKind? {
+        guard let choice = choices[id], Self.isRightChoice(choice, for: q) else { return nil }
+        return id == firstCorrectID(for: q) ? .first : .together
+    }
+
+    /// Individually picked students in `players`, in exact tap/input order (empty when all were bulk-selected).
+    var orderedSelectedPlayers: [String] {
+        playerOrder.filter { players.contains($0) && !bulkPlayerIDs.contains($0) }
+    }
+
+    func selectedBadges(allRight: Bool) -> [String: QuizResponseKind] {
+        guard allRight else { return [:] }
+        let firstID = sent.contains(where: \.right) ? nil : orderedSelectedPlayers.first
+        var out: [String: QuizResponseKind] = [:]
+        for id in players { out[id] = (id == firstID ? .first : .together) }
+        return out
+    }
     /// Whether this question takes a per-student multiple-choice/fill option (A–H / 不会).
     static func isChoicePerStudent(_ q: QuizQuestion) -> Bool { q.type != .flashcard && q.parts.count == 1 && q.parts[0].options.count >= 2 }
     /// Whether this question is a flashcard that can be marked right/wrong independently per student.
@@ -962,12 +1081,16 @@ struct ClassChoiceGrid: View {
             ForEach(miniGameOrderedStudents(for: game), id: \.id) { u in
                 let picked = model.players.contains(u.id), choice = model.choices[u.id]
                 let badge = miniGameRoleBadge(for: u.id, game: game)
+                let speed = model.responseBadge(for: u.id, question: question)
                 HStack(spacing: 6) {
-                    Button { if picked { model.players.remove(u.id) } else { model.players.insert(u.id) } } label: {
+                    Button { model.togglePlayer(u.id) } label: {
                         HStack(spacing: 5) {
                             Text("\(game.seatNumber(u.id))").font(.caption.bold()).foregroundStyle(.white).frame(width: 20, height: 20)
                                 .background(Circle().fill(picked ? Color.white.opacity(0.3) : GameTheme.primary))
                             Text(u.shortName).font(.callout.weight(.semibold)).lineLimit(1)
+                            if let speed {
+                                responseBadgeView(speed)
+                            }
                             if let badge {
                                 Text(badge.text).font(.system(size: 10, weight: .heavy)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(badge.tint))
@@ -976,12 +1099,19 @@ struct ClassChoiceGrid: View {
                         .foregroundStyle(picked ? Color.white : GameTheme.ink)
                         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(picked ? GameTheme.primary : Color.white.opacity(0.5)))
                     }.buttonStyle(.plain)
-                    ForEach(part.options.indices, id: \.self) { k in option(Self.letters[min(k, 7)], on: choice == k, right: k == part.answer) { model.choices[u.id] = choice == k ? nil : k } }
-                    option("不会", on: choice == -1, right: false) { model.choices[u.id] = choice == -1 ? nil : -1 }
+                    ForEach(part.options.indices, id: \.self) { k in option(Self.letters[min(k, 7)], on: choice == k, right: k == part.answer) { model.setChoice(u.id, option: choice == k ? nil : k) } }
+                    option("不会", on: choice == -1, right: false) { model.setChoice(u.id, option: choice == -1 ? nil : -1) }
                     Spacer(minLength: 0)
                 }
             }
         }
+    }
+    private func responseBadgeView(_ kind: QuizResponseKind) -> some View {
+        Text(kind.title)
+            .font(.system(size: 10, weight: .heavy))
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .foregroundStyle(kind == .first ? Color.white : Color(red: 0.08, green: 0.42, blue: 0.52))
+            .background(Capsule().fill(kind == .first ? Color.orange : Color(red: 0.08, green: 0.42, blue: 0.52).opacity(0.14)))
     }
     private func option(_ title: String, on: Bool, right: Bool, tap: @escaping () -> Void) -> some View {
         Button { KeyHostingController<EmptyView>.endEditing(); tap() } label: {
@@ -1023,12 +1153,10 @@ struct ClassFlashcardGrid: View {
                         Label("擂台双人独立记分", systemImage: "crown.fill").font(.subheadline.bold()).foregroundStyle(.orange)
                         Spacer()
                         quickButton("都对", tint: .green) {
-                            for u in duelists { model.choices[u.id] = rightCode }
-                            model.players = []; model.note = nil
+                            model.setBulkChoices(duelists.map(\.id), option: rightCode)
                         }
                         quickButton("都错", tint: .red) {
-                            for u in duelists { model.choices[u.id] = -1 }
-                            model.players = []; model.note = nil
+                            model.setBulkChoices(duelists.map(\.id), option: -1)
                         }
                     }
                     ForEach(duelists, id: \.id) { u in studentRow(u) }
@@ -1066,15 +1194,13 @@ struct ClassFlashcardGrid: View {
                     Text("每人的对错（点按钮，或 1–7 再按 D/C）").font(.caption.bold()).foregroundStyle(GameTheme.muted).lineLimit(1)
                     Spacer(minLength: 4)
                     quickButton("全班对", tint: .green) {
-                        for u in students { model.choices[u.id] = rightCode }
-                        model.players = []; model.note = nil
+                        model.setBulkChoices(students.map(\.id), option: rightCode)
                     }
                     quickButton("全班错", tint: .red) {
-                        for u in students { model.choices[u.id] = -1 }
-                        model.players = []; model.note = nil
+                        model.setBulkChoices(students.map(\.id), option: -1)
                     }
                     if !model.choices.isEmpty {
-                        quickButton("清空", tint: GameTheme.muted) { model.choices = [:]; model.players = [] }
+                        quickButton("清空", tint: GameTheme.muted) { model.clearAllChoices() }
                     }
                 }
                 ForEach(students, id: \.id) { u in studentRow(u) }
@@ -1088,12 +1214,20 @@ struct ClassFlashcardGrid: View {
         let isRight = choice != nil && choice! >= 0
         let isWrong = choice == -1
         let badge = miniGameRoleBadge(for: u.id, game: game)
+        let speed = model.responseBadge(for: u.id, question: question)
         return HStack(spacing: 8) {
-            Button { if picked { model.players.remove(u.id) } else { model.players.insert(u.id) } } label: {
+            Button { model.togglePlayer(u.id) } label: {
                 HStack(spacing: 5) {
                     Text("\(game.seatNumber(u.id))").font(.caption.bold()).foregroundStyle(.white).frame(width: 20, height: 20)
                         .background(Circle().fill(picked ? Color.white.opacity(0.3) : GameTheme.primary))
                     Text(u.shortName).font(.callout.weight(.semibold)).lineLimit(1)
+                    if let speed {
+                        Text(speed.title)
+                            .font(.system(size: 10, weight: .heavy))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .foregroundStyle(speed == .first ? Color.white : Color(red: 0.08, green: 0.42, blue: 0.52))
+                            .background(Capsule().fill(speed == .first ? Color.orange : Color(red: 0.08, green: 0.42, blue: 0.52).opacity(0.14)))
+                    }
                     if let badge {
                         Text(badge.text).font(.system(size: 10, weight: .heavy)).foregroundStyle(.white)
                             .padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(badge.tint))
@@ -1105,8 +1239,7 @@ struct ClassFlashcardGrid: View {
 
             Button {
                 KeyHostingController<EmptyView>.endEditing()
-                model.choices[u.id] = isRight ? nil : rightCode
-                model.note = nil
+                model.setChoice(u.id, option: isRight ? nil : rightCode)
             } label: {
                 Label("对", systemImage: "checkmark.circle.fill")
                     .font(.callout.bold()).padding(.horizontal, 14).padding(.vertical, 6)
@@ -1116,8 +1249,7 @@ struct ClassFlashcardGrid: View {
 
             Button {
                 KeyHostingController<EmptyView>.endEditing()
-                model.choices[u.id] = isWrong ? nil : -1
-                model.note = nil
+                model.setChoice(u.id, option: isWrong ? nil : -1)
             } label: {
                 Label("错", systemImage: "xmark.circle.fill")
                     .font(.callout.bold()).padding(.horizontal, 14).padding(.vertical, 6)
@@ -1176,8 +1308,8 @@ struct ClassQuizPanel: View {
                         ClassFlashcardGrid(game: game, model: model, question: draft.question)
                     } else {
                         Text("谁回答了（1–7，可多选）").font(.headline)
-                        QuizPlayerChips(game: game, selected: model.players, marks: marks) { id in
-                            if model.players.contains(id) { model.players.remove(id) } else { model.players.insert(id) }
+                        QuizPlayerChips(game: game, selected: model.players, marks: marks, badges: model.selectedBadges(allRight: draft.allRight)) { id in
+                            model.togglePlayer(id)
                         }
                         QuizAnswerRows(draft: draft)
                     }
@@ -1202,14 +1334,18 @@ struct ClassQuizPanel: View {
                 Spacer()
                 if usePerStudent {
                     let right = model.choices.values.filter { ClassQuizModel.isRightChoice($0, for: draft.question) }.count
-                    Text(model.choices.isEmpty ? (useChoiceGrid ? "先记每人的答案" : "先记每人的对错") : "\(model.choices.count) 人作答 · \(right) 人答对（各得 \(reward.question.rewardLine)）")
-                        .font(.callout.bold()).foregroundStyle(right > 0 ? Color.green : GameTheme.muted)
+                    let firstName = model.firstCorrectID(for: draft.question).flatMap { game.campaign?.engine.state.units[$0]?.shortName }
+                    let firstText = firstName.map { " · 首答：\($0) (+\(QuizRewards.firstCorrectBonusCoins)币+\(QuizRewards.firstCorrectBonusPoints)分)" } ?? (right > 0 ? " · 共答" : "")
+                    Text(model.choices.isEmpty ? (useChoiceGrid ? "先记每人的答案" : "先记每人的对错") : "\(model.choices.count) 人作答 · \(right) 人答对\(firstText)")
+                        .font(.callout.bold()).foregroundStyle(right > 0 ? Color.green : GameTheme.muted).lineLimit(1)
                     Button { onSend() } label: { Label("揭晓并发奖 (⏎)", systemImage: "paperplane.fill") }.buttonStyle(GlassIconButtonStyle(prominent: true))
                         .disabled(model.choices.isEmpty)
                 } else {
                     let right = draft.allRight
-                    Text(model.players.isEmpty ? "先选人" : "\(model.players.count) 人 · \(right ? "答对 " + reward.question.rewardLine : "答错 · 参与奖 +\(reward.participationCoins)")")
-                        .font(.callout.bold()).foregroundStyle(right ? Color.green : GameTheme.muted)
+                    let firstName = right && !model.sent.contains(where: \.right) ? model.orderedSelectedPlayers.first.flatMap { game.campaign?.engine.state.units[$0]?.shortName } : nil
+                    let firstText = firstName.map { " · 首答：\($0) (+\(QuizRewards.firstCorrectBonusCoins)币+\(QuizRewards.firstCorrectBonusPoints)分)" } ?? (right ? " · 共答" : "")
+                    Text(model.players.isEmpty ? "先选人" : "\(model.players.count) 人 · \(right ? "答对 " + reward.question.rewardLine + firstText : "答错 · 参与奖 +\(reward.participationCoins)")")
+                        .font(.callout.bold()).foregroundStyle(right ? Color.green : GameTheme.muted).lineLimit(1)
                     Button { onSend() } label: { Label("揭晓并发奖 (⏎)", systemImage: "paperplane.fill") }.buttonStyle(GlassIconButtonStyle(prominent: true))
                         .disabled(model.players.isEmpty || draft.answered == 0)
                 }
@@ -1397,7 +1533,32 @@ struct FlashCardEditor: View {
     /// The whole class answers the same card; the teacher picks who answered, then D / C.
     @Published var classwide = false
     @Published var players = Set<String>()
+    /// Tap/input order of individually picked students in `players`.
+    @Published var playerOrder: [String] = []
+    /// Students picked via 全选 (always 共答, never 首答).
+    @Published var bulkPlayerIDs = Set<String>()
     @Published var note: String?
+    func togglePlayer(_ id: String) {
+        if players.contains(id) {
+            players.remove(id); playerOrder.removeAll { $0 == id }; bulkPlayerIDs.remove(id)
+        } else {
+            players.insert(id); playerOrder.removeAll { $0 == id }; playerOrder.append(id); bulkPlayerIDs.remove(id)
+        }
+        note = nil
+    }
+    func selectAll(_ everyone: Set<String>) {
+        if players == everyone { players = []; playerOrder = []; bulkPlayerIDs = [] }
+        else { players = everyone; playerOrder = []; bulkPlayerIDs = everyone }
+        note = nil
+    }
+    func clearSelection() { players = []; playerOrder = []; bulkPlayerIDs = [] }
+    var orderedSelectedPlayers: [String] { playerOrder.filter { players.contains($0) && !bulkPlayerIDs.contains($0) } }
+    var selectedBadges: [String: QuizResponseKind] {
+        let firstID = orderedSelectedPlayers.first
+        var out: [String: QuizResponseKind] = [:]
+        for id in players { out[id] = (id == firstID ? .first : .together) }
+        return out
+    }
     enum Order: String { case sequential, shuffled }
     /// In bank order or shuffled; remembered on this device.
     @Published var order: Order = Order(rawValue: UserDefaults.standard.string(forKey: "classroom.flashOrder") ?? "") ?? .sequential {
@@ -1467,7 +1628,7 @@ struct PracticePanel: View {
                             Spacer()
                             Button { game.selectAllPracticePlayers() } label: { Label("全选 (A)", systemImage: "person.3.sequence.fill") }.buttonStyle(GlassIconButtonStyle())
                         }
-                        QuizPlayerChips(game: game, selected: model.players) { id in game.togglePracticePlayer(id) }
+                        QuizPlayerChips(game: game, selected: model.players, badges: model.selectedBadges) { id in game.togglePracticePlayer(id) }
                     } else {
                         QuizPlayerChips(game: game, selected: [model.player]) { id in game.switchPractice(to: id) }
                     }
