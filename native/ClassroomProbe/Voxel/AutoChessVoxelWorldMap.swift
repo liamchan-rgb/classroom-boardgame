@@ -19,6 +19,13 @@ struct VoxelMapHeroActor: Equatable {
     var animPhase: Float = 0
 }
 
+struct VoxelMapBeacon: Equatable {
+    let position: SIMD3<Float>
+    let color: SIMD4<Float>
+    let scale: Float
+    let showSparkles: Bool
+}
+
 // MARK: - Uniform & Vertex Structs (Exact Match with VoxelShaders.metal)
 
 private struct VoxelMapFrameUniforms {
@@ -717,6 +724,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     private var waterfallAnchors: [SIMD3<Float>] = []
     private var heroActors: [VoxelMapHeroActor] = []
     private var selectedHeroIDs: Set<String> = []
+    private var mapBeacons: [VoxelMapBeacon] = []
     private var camera = AutoChessVoxelCamera()
     private var currentTheme: MeadowMapTheme = .meadow
     private var builtSignature: String = ""
@@ -908,6 +916,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     func updateSelectedHeroes(_ ids: Set<String>) {
         stateLock.lock()
         self.selectedHeroIDs = ids
+        stateLock.unlock()
+    }
+
+    func updateBeacons(_ beacons: [VoxelMapBeacon]) {
+        stateLock.lock()
+        self.mapBeacons = beacons
         stateLock.unlock()
     }
 
@@ -1885,6 +1899,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let curWFAnchors = waterfallAnchors
         let curHeroes = heroActors
         let curSelected = selectedHeroIDs
+        let curBeacons = mapBeacons
         let cam = cameraOverride ?? camera
         let theme = currentTheme
         let curSig = builtSignature
@@ -2261,6 +2276,37 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
                 enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
                 enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
                 drawMesh(enc, vertexCount: haloGPU.opaqueCount, indexed: haloGPU.opaqueIndexed, indexBuffer: idxBuf)
+            }
+        }
+
+        // Ground-hugging 3D map beacons (soft warm storybook rings + gently orbiting 3D sparkle stars!)
+        if !curBeacons.isEmpty, let haloGPU = meshLibrary["selectionHalo"], let buf = haloGPU.opaqueBuffer, haloGPU.opaqueCount > 0 {
+            enc.setVertexBuffer(buf, offset: 0, index: 0)
+            for (bIdx, beacon) in curBeacons.enumerated() where beacon.scale > 0.01 {
+                let p = 1.0 + 0.05 * sin(time * 4.2 + Float(bIdx) * 1.1)
+                let hm = Self.translation(SIMD3(beacon.position.x, beacon.position.y, beacon.position.z + 0.10)) * Self.scale(beacon.scale * p)
+                var u = VoxelMapDrawUniforms(model: hm, normalMatrix: hm, tint: beacon.color, params: SIMD4(0.32, 0, 0, 0))
+                enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                drawMesh(enc, vertexCount: haloGPU.opaqueCount, indexed: haloGPU.opaqueIndexed, indexBuffer: idxBuf)
+            }
+            if let starGPU = meshLibrary["fxStarCross"], let sBuf = starGPU.opaqueBuffer, starGPU.opaqueCount > 0 {
+                enc.setVertexBuffer(sBuf, offset: 0, index: 0)
+                for (bIdx, beacon) in curBeacons.enumerated() where beacon.showSparkles {
+                    for k in 0..<3 {
+                        let ang = time * 2.1 + Float(k) * 2.094 + Float(bIdx) * 0.7
+                        let r: Float = 2.9 + 0.35 * sin(time * 2.8 + Float(k))
+                        let lift: Float = 1.2 + Float((time * 1.5 + Float(k) * 0.37).truncatingRemainder(dividingBy: 1.0)) * 3.0
+                        let sx = beacon.position.x + cos(ang) * r
+                        let sy = beacon.position.y + sin(ang) * r
+                        let sz = beacon.position.z + lift
+                        let sm = Self.translation(SIMD3(sx, sy, sz)) * Self.rotationZ(ang) * Self.scale(0.15)
+                        var u = VoxelMapDrawUniforms(model: sm, normalMatrix: sm, tint: beacon.color, params: SIMD4(0.95, 0, 0, 0))
+                        enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                        enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                        drawMesh(enc, vertexCount: starGPU.opaqueCount, indexed: starGPU.opaqueIndexed, indexBuffer: idxBuf)
+                    }
+                }
             }
         }
 

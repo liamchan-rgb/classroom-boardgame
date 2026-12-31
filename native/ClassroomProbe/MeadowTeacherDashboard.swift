@@ -290,16 +290,27 @@ private struct TeacherGamePreview:View {
             return
         }
 
-        // 2. Fork choice node/badge click -> immediately pick that branch!
-        if let board = state.mapBoard,
-           let forkTeam = board.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 }) {
-            for cid in forkTeam.pendingBranchChoices {
+        // 2. Fork choice node/badge click -> immediately pick that branch! (Only when fork is visually active)
+        let activeForkPair: (teamIndex: Int, choices: [Int])? = {
+            if let seq = ac.mapTurnSequence {
+                if case .awaitingFork = seq.phase, !seq.awaitingForkNodeIDs.isEmpty {
+                    return (seq.teamIndex, seq.awaitingForkNodeIDs)
+                }
+                return nil
+            }
+            if let ft = state.mapBoard?.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 }) {
+                return (ft.teamIndex, ft.pendingBranchChoices)
+            }
+            return nil
+        }()
+        if let fork = activeForkPair {
+            for cid in fork.choices {
                 if let wp = elevMap.nodeWorldPoint(nodeID: cid) {
                     let nodePt = cam.worldToScreen(wp)
                     let badgePt = cam.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
-                    if hypot(pt.x - nodePt.x, pt.y - nodePt.y) <= 44 || hypot(pt.x - badgePt.x, pt.y - badgePt.y) <= 36 {
+                    if hypot(pt.x - nodePt.x, pt.y - nodePt.y) <= 54 || hypot(pt.x - badgePt.x, pt.y - badgePt.y) <= 54 {
                         ac.activeMapPopover = nil
-                        ac.chooseExpeditionBranch(teamIndex: forkTeam.teamIndex, targetNodeID: cid)
+                        ac.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: cid)
                         return
                     }
                 }
@@ -442,7 +453,7 @@ private struct AutoChessMapTeacherOverlay: View {
                         Button {
                             autoChess.rollExpeditionDice(forTeam: teamIndex)
                         } label: {
-                            Text("🎲").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
+                            Text("🎲 ×\(ap)").font(.caption2.bold()).padding(.horizontal, 7).padding(.vertical, 4)
                                 .background(tColor, in: Capsule()).foregroundStyle(.white)
                         }.buttonStyle(.plain)
                     }
@@ -479,7 +490,7 @@ private struct AutoChessMapTeacherOverlay: View {
                     Button {
                         autoChess.rollExpeditionDice(forTeam: teamIndex)
                     } label: {
-                        Text("🎲 掷骰(\(ap))").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                        Text("🎲 ×\(ap)").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
                             .background(ap > 0 ? tColor : Color.gray, in: Capsule()).foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
@@ -506,11 +517,28 @@ private struct AutoChessMapTeacherOverlay: View {
                 let sp = cam.worldToScreen(wp + SIMD3<Float>(0, 2.0, 5.2))
                 let px = max(rect.minX + 100, min(rect.maxX - 100, rect.minX + sp.x * scale))
                 let py = max(rect.minY + 95, min(rect.maxY - 120, rect.minY + (sp.y - 30) * scale))
+                let activeTeam: Int = {
+                    if let st = autoChess.selectedMapTeamIndex, state.mapBoard?.teamProgress[st] != nil { return st }
+                    return state.mapBoard?.activeTurnTeamIndex ?? 0
+                }()
+                let activeProg = state.mapBoard?.teamProgress[activeTeam]
+                let curNode = activeProg.flatMap { p in state.mapBoard?.nodes.first(where: { $0.id == p.currentNodeID }) }
+                let isAdjacent = curNode?.nextIDs.contains(node.id) == true
+                let canWalkToward = isAdjacent && (activeProg?.actionPoints ?? 0) > 0 && !autoChess.isMapWalking && (state.mapBoard?.readyForBattle != true)
+                let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: activeTeam) : Color.teal
 
                 HStack(spacing: 6) {
-                    Text("\(node.kind.icon) \(node.title)")
+                    Text("\(node.kind.icon) \(node.kind.microTitle)")
                         .font(.caption.bold()).foregroundStyle(.white).lineLimit(1)
-                    if node.kind.isBattleGate {
+                    if canWalkToward {
+                        Button {
+                            autoChess.activeMapPopover = nil
+                            autoChess.rollExpeditionDice(forTeam: activeTeam, preferredFirstNodeID: node.id)
+                        } label: {
+                            Text("🎲 走这边").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(tColor, in: Capsule()).foregroundStyle(.white)
+                        }.buttonStyle(.plain)
+                    } else if node.kind.isBattleGate {
                         Button {
                             autoChess.activeMapPopover = nil
                             autoChess.enterBattle(stage: state.currentStage)
@@ -522,7 +550,7 @@ private struct AutoChessMapTeacherOverlay: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
                 .background(Color.black.opacity(0.84), in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1.2))
+                .overlay(Capsule().stroke(canWalkToward ? MiniGamePalette.goldBright : Color.white.opacity(0.45), lineWidth: 1.4))
                 .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
                 .position(x: px, y: py)
             }

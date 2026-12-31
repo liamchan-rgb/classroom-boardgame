@@ -93,6 +93,7 @@ struct AutoChessLootFlyItem: Identifiable, Equatable {
     let kind: Kind
     let createdAt: Date
     let delay: TimeInterval
+    let originPoint: CGPoint?
 
     var anchorKey: AutoChessSlotAnchorKey {
         switch kind {
@@ -118,7 +119,8 @@ struct AutoChessLootFlyItem: Identifiable, Equatable {
         teamIndex: Int,
         kind: Kind,
         createdAt: Date = Date(),
-        delay: TimeInterval = 0
+        delay: TimeInterval = 0,
+        originPoint: CGPoint? = nil
     ) {
         self.id = id
         self.studentID = studentID
@@ -127,6 +129,74 @@ struct AutoChessLootFlyItem: Identifiable, Equatable {
         self.kind = kind
         self.createdAt = createdAt
         self.delay = delay
+        self.originPoint = originPoint
+    }
+}
+
+/// 4-beat visual map turn choreography: tumbling die -> discrete parabolic tile hops -> optional fork choice -> landing reveal.
+struct AutoChessMapTurnSequence: Equatable {
+    enum Phase: Equatable {
+        case rollingDice(startedAt: Date)
+        case hopping(startedAt: Date)
+        case awaitingFork(startedAt: Date)
+        case landingReveal(startedAt: Date)
+    }
+
+    static let diceTumbleDuration: TimeInterval = 0.72
+    static let hopDuration: TimeInterval = 0.56
+    static let landingRevealDuration: TimeInterval = 2.05
+
+    let id: UUID
+    let teamIndex: Int
+    let face: AutoChessDiceFace
+    let totalSteps: Int
+    let pathNodeIDs: [Int]
+    let landedNodeID: Int
+    let landedNodeKind: AutoChessMapNodeKind
+    let landedNodeTitle: String
+    let precisionDoubled: Bool
+    let rewardBadges: [AutoChessMapRewardBadge]
+    let milestoneClaimed: Bool
+    let awaitingForkNodeIDs: [Int]
+    let remainingStepsAtFork: Int
+    let triggeredSkill: AutoChessPendingMapSkill?
+    let battleTriggered: Bool
+    let rollsInCycle: Int
+    let rollsToTriggerBattle: Int
+    var phase: Phase
+
+    var totalHops: Int { max(0, pathNodeIDs.count - 1) }
+
+    func hopProgress(at now: Date) -> (hopIndex: Int, hopLocalT: Double, remainingSteps: Int) {
+        let hops = totalHops
+        guard hops > 0, case .hopping(let start) = phase else {
+            return (0, 0, remainingStepsAtFork > 0 ? remainingStepsAtFork : 0)
+        }
+        let elapsed = max(0, now.timeIntervalSince(start))
+        let totalDur = Double(hops) * Self.hopDuration
+        if elapsed >= totalDur {
+            return (hops - 1, 1.0, remainingStepsAtFork)
+        }
+        let exact = elapsed / Self.hopDuration
+        let idx = min(hops - 1, max(0, Int(floor(exact))))
+        let localT = min(1.0, max(0.0, exact - Double(idx)))
+        let rem = max(0, totalSteps - idx)
+        return (idx, localT, rem)
+    }
+
+    func visibleNodeID(at now: Date) -> Int {
+        switch phase {
+        case .rollingDice:
+            return pathNodeIDs.first ?? landedNodeID
+        case .hopping:
+            let prog = hopProgress(at: now)
+            let clamped = min(max(0, pathNodeIDs.count - 1), prog.hopIndex + (prog.hopLocalT >= 0.78 ? 1 : 0))
+            return pathNodeIDs.indices.contains(clamped) ? pathNodeIDs[clamped] : landedNodeID
+        case .awaitingFork:
+            return pathNodeIDs.last ?? landedNodeID
+        case .landingReveal:
+            return landedNodeID
+        }
     }
 }
 
@@ -240,6 +310,8 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var mapWalkTeamIndex: Int?
     @Published var mapWalkNodePath: [Int] = []
     @Published var mapWalkStartedAt = Date()
+    @Published var mapTurnSequence: AutoChessMapTurnSequence? = nil
+    private var mapSeqWork: [DispatchWorkItem] = []
     /// Transient 3D camera state (pan offset in world XY, continuous zoom distance & overview toggle; never persisted).
     @Published var mapCameraPanOffset: SIMD2<Float> = .zero
     @Published var mapCameraDistance: Float = AutoChessVoxelCamera.defaultCloseDistance
@@ -568,6 +640,7 @@ final class AutoChessCoordinator: ObservableObject {
     func undoLastAction() {
         guard let previous = undoStack.popLast() else { return }
         canUndo = !undoStack.isEmpty
+        cancelMapSequence()
         let restored = AutoChessEngine(state: previous)
         engine = restored
         if previous.activeBattle?.finished != true {
@@ -716,10 +789,31 @@ final class AutoChessCoordinator: ObservableObject {
     // MARK: - Random Expedition Map Dice, Team Action Points, Fork Choice & Combined Roll Auto-Battle
 
     var isMapWalking: Bool {
+        if let seq = mapTurnSequence {
+            switch seq.phase {
+            case .rollingDice, .hopping: return true
+            case .awaitingFork, .landingReveal: return false
+            }
+        }
         let hops = max(0, mapWalkNodePath.count - 1)
         guard hops > 0 else { return false }
-        let duration = Double(hops) * 0.78
+        let duration = Double(hops) * AutoChessMapTurnSequence.hopDuration
         return Date().timeIntervalSince(mapWalkStartedAt) < duration
+    }
+
+    func cancelMapSequence() {
+        mapSeqWork.forEach { $0.cancel() }
+        mapSeqWork.removeAll()
+        mapTurnSequence = nil
+    }
+
+    private func scheduleMapSeq(_ delay: TimeInterval, _ action: @escaping () -> Void) {
+        let work = DispatchWorkItem { [weak self] in
+            guard self != nil else { return }
+            action()
+        }
+        mapSeqWork.append(work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, delay), execute: work)
     }
 
     func grantTeamActionPoints(teamIndex: Int, amount: Int = 1) {
@@ -737,6 +831,7 @@ final class AutoChessCoordinator: ObservableObject {
     func rerollExpeditionMap() {
         guard !isMapWalking, !marchActive, var eng = engine else { return }
         pushUndoSnapshot()
+        cancelMapSequence()
         eng.rerollRandomMap()
         engine = eng
         mapWalkNodePath = []
@@ -746,43 +841,40 @@ final class AutoChessCoordinator: ObservableObject {
         mapCameraDistance = AutoChessVoxelCamera.defaultCloseDistance
         mapCameraOverview = false
         activeMapPopover = nil
-        let msg = "🗺️ 已重新生成一张全新随机大地图（各队行动点与本轮掷骰计数已保留）！"
-        statusMessage = msg
-        showToast(msg, tint: .teal)
+        statusMessage = "已换新图"
         saveNow()
     }
 
-    func rollExpeditionDice(forTeam teamIndex: Int? = nil) {
+    func rollExpeditionDice(forTeam teamIndex: Int? = nil, preferredFirstNodeID: Int? = nil) {
         guard !isMapWalking, !marchActive, var eng = engine else { return }
         let targetTeam = teamIndex ?? (eng.state.mapBoard?.activeTurnTeamIndex ?? 0)
         if (eng.state.mapBoard?.teamProgress[targetTeam]?.actionPoints ?? 0) <= 0 {
             let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: targetTeam) : "全班"
-            let msg = "🦶 \(tName)行动点不足（0点），请先发积分或点「+1点」再掷骰！"
-            statusMessage = msg
-            showToast(msg, tint: .orange)
+            statusMessage = "\(tName) 🎲 0"
             return
         }
         pushUndoSnapshot()
+        cancelMapSequence()
         let beforePrepCount = eng.state.pendingPrepQueue.count
-        let result = eng.rollMapDice(forTeam: teamIndex, catalog: catalog)
+        let result = eng.rollMapDice(forTeam: teamIndex, preferredFirstNodeID: preferredFirstNodeID, catalog: catalog)
         engine = eng
         warmSprites()
         let newPrep = eng.state.pendingPrepQueue.count > beforePrepCount ? Array(eng.state.pendingPrepQueue.suffix(eng.state.pendingPrepQueue.count - beforePrepCount)) : []
-        if !newPrep.isEmpty { emitLootFeedback(from: newPrep) }
-        applyMapRollPresentation(result: result, in: eng)
+        // Defer loot fly emission until beat 4 (landingReveal) so rewards burst directly out of the landed tile!
+        startMapTurnSequence(result: result, in: eng, newPrep: newPrep, skipDiceTumble: false)
         saveNow()
     }
 
     func chooseExpeditionBranch(teamIndex: Int, targetNodeID: Int) {
         guard var eng = engine else { return }
         pushUndoSnapshot()
+        cancelMapSequence()
         let beforePrepCount = eng.state.pendingPrepQueue.count
         let result = eng.chooseMapBranch(teamIndex: teamIndex, targetNodeID: targetNodeID, catalog: catalog)
         engine = eng
         warmSprites()
         let newPrep = eng.state.pendingPrepQueue.count > beforePrepCount ? Array(eng.state.pendingPrepQueue.suffix(eng.state.pendingPrepQueue.count - beforePrepCount)) : []
-        if !newPrep.isEmpty { emitLootFeedback(from: newPrep) }
-        applyMapRollPresentation(result: result, in: eng)
+        startMapTurnSequence(result: result, in: eng, newPrep: newPrep, skipDiceTumble: true)
         saveNow()
     }
 
@@ -791,49 +883,127 @@ final class AutoChessCoordinator: ObservableObject {
         pushUndoSnapshot()
         eng.dismissPendingMapSkill()
         engine = eng
-        statusMessage = "已跳过本次地图特技，可继续掷骰或开战。"
+        statusMessage = "已跳过特技"
         saveNow()
         checkAutoBattleTriggerAfterMapAction()
     }
 
-    private func applyMapRollPresentation(result: AutoChessDiceRollResult, in eng: AutoChessEngine) {
+    private func startMapTurnSequence(
+        result: AutoChessDiceRollResult,
+        in eng: AutoChessEngine,
+        newPrep: [AutoChessPrepEvent],
+        skipDiceTumble: Bool
+    ) {
         if result.insufficientActionPoints {
-            let msg = result.wonderHighlights.first ?? "🦶 行动点不足，请先补充行动点！"
-            statusMessage = msg
-            showToast(msg, tint: .orange)
+            let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
+            statusMessage = "\(tName) 🎲 0"
             return
         }
-        mapDiceDisplayFace = result.face
-        mapDiceTeamIndex = result.teamIndex
-        mapDiceRollAt = Date()
-        if result.pathNodeIDs.count >= 2 {
-            mapWalkTeamIndex = result.teamIndex
-            mapWalkNodePath = result.pathNodeIDs
-            mapWalkStartedAt = Date()
-        }
+        let now = Date()
+        let seqID = UUID()
+        let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
+        activeMapPopover = nil
         mapCameraPanOffset = .zero
         mapCameraOverview = false
-        let bannerText: String
-        if !result.awaitingBranchChoices.isEmpty {
-            let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
-            bannerText = "🔀 \(tName)掷出 \(result.face.badge)，请在地图或下方选择前进路线！"
-        } else if let first = result.wonderHighlights.first {
-            bannerText = first
+        mapDiceDisplayFace = result.face
+        mapDiceTeamIndex = result.teamIndex
+        mapDiceRollAt = now
+
+        let seq = AutoChessMapTurnSequence(
+            id: seqID,
+            teamIndex: result.teamIndex,
+            face: result.face,
+            totalSteps: max(1, result.effectiveSteps),
+            pathNodeIDs: result.pathNodeIDs,
+            landedNodeID: result.landedNode.id,
+            landedNodeKind: result.landedNode.kind,
+            landedNodeTitle: result.landedNode.title,
+            precisionDoubled: result.precisionDoubled,
+            rewardBadges: result.rewardBadges,
+            milestoneClaimed: result.milestoneClaimed,
+            awaitingForkNodeIDs: result.awaitingBranchChoices.map(\.id),
+            remainingStepsAtFork: eng.state.mapBoard?.teamProgress[result.teamIndex]?.remainingStepsAfterFork ?? 0,
+            triggeredSkill: result.triggeredSkill,
+            battleTriggered: result.battleTriggered,
+            rollsInCycle: result.rollsInCycle,
+            rollsToTriggerBattle: result.rollsToTriggerBattle,
+            phase: skipDiceTumble ? .hopping(startedAt: now) : .rollingDice(startedAt: now)
+        )
+        mapTurnSequence = seq
+        let hasFork = !result.awaitingBranchChoices.isEmpty
+        let hops = max(0, result.pathNodeIDs.count - 1)
+        let hopDur = Double(hops) * AutoChessMapTurnSequence.hopDuration
+
+        func startHoppingOrFinish() {
+            guard self.mapTurnSequence?.id == seqID else { return }
+            if hops > 0 {
+                let hopStart = Date()
+                self.mapTurnSequence?.phase = .hopping(startedAt: hopStart)
+                self.mapWalkTeamIndex = result.teamIndex
+                self.mapWalkNodePath = result.pathNodeIDs
+                self.mapWalkStartedAt = hopStart
+                self.statusMessage = "\(tName) \(result.face.badge)"
+                self.scheduleMapSeq(hopDur) { [weak self] in
+                    guard let self, self.mapTurnSequence?.id == seqID else { return }
+                    if hasFork {
+                        self.mapTurnSequence?.phase = .awaitingFork(startedAt: Date())
+                        self.statusMessage = "\(tName) · 剩 \(self.mapTurnSequence?.remainingStepsAtFork ?? 1) 步"
+                    } else {
+                        self.beginLandingReveal(seqID: seqID, result: result, newPrep: newPrep)
+                    }
+                }
+            } else if hasFork {
+                self.mapTurnSequence?.phase = .awaitingFork(startedAt: Date())
+                self.statusMessage = "\(tName) · 剩 \(self.mapTurnSequence?.remainingStepsAtFork ?? 1) 步"
+            } else {
+                self.beginLandingReveal(seqID: seqID, result: result, newPrep: newPrep)
+            }
+        }
+
+        if skipDiceTumble {
+            startHoppingOrFinish()
         } else {
-            bannerText = eng.state.mapBoard?.lastRollSummary ?? "\(result.face.badge) → \(result.landedNode.title)"
+            statusMessage = "\(tName) \(result.face.badge)"
+            scheduleMapSeq(AutoChessMapTurnSequence.diceTumbleDuration) { [weak self] in
+                guard self?.mapTurnSequence?.id == seqID else { return }
+                startHoppingOrFinish()
+            }
         }
-        statusMessage = bannerText
+    }
 
-        // If a special dice face / Waystone / Sanctum triggered a quiz-gated skill, pop the teacher picker right away!
+    private func beginLandingReveal(seqID: UUID, result: AutoChessDiceRollResult, newPrep: [AutoChessPrepEvent]) {
+        guard mapTurnSequence?.id == seqID, let eng = engine else { return }
+        mapTurnSequence?.phase = .landingReveal(startedAt: Date())
+        let tName = eng.state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: result.teamIndex) : "全班"
+        statusMessage = "\(tName) → \(result.landedNode.kind.shortTitle)"
+
+        // Project the landed 3D tile so loot visibly bursts directly out of the building!
+        var originScreen: CGPoint? = nil
+        if let board = eng.state.mapBoard {
+            let topo = AutoChessWorldTopology.build(config: eng.state.config, board: board)
+            let elevMap = AutoChessVoxelElevationMap.cached(for: topo)
+            if let wp = elevMap.nodeWorldPoint(nodeID: result.landedNode.id) {
+                originScreen = lastRenderedMapCamera.worldToScreen(wp + SIMD3<Float>(0, 0, 2.2))
+            }
+        }
+        if !newPrep.isEmpty {
+            emitLootFeedback(from: newPrep, originPoint: originScreen)
+        }
+
+        // Wait briefly so students admire the landing burst & rewards before quiz/battle cuts in!
         if let pending = result.triggeredSkill {
-            onOpenMapSkillQuizDock?(pending.teamIndex, pending.skill)
-            return
+            scheduleMapSeq(0.70) { [weak self] in
+                guard let self, self.mapTurnSequence?.id == seqID else { return }
+                self.onOpenMapSkillQuizDock?(pending.teamIndex, pending.skill)
+            }
+        } else if result.battleTriggered {
+            scheduleAutoEnterBattle(after: 1.75, rolls: result.rollsInCycle, target: result.rollsToTriggerBattle)
         }
 
-        if result.battleTriggered {
-            let walkHops = max(0, result.pathNodeIDs.count - 1)
-            let delay = Double(walkHops) * 0.78 + 0.95
-            scheduleAutoEnterBattle(after: delay, rolls: result.rollsInCycle, target: result.rollsToTriggerBattle)
+        scheduleMapSeq(AutoChessMapTurnSequence.landingRevealDuration) { [weak self] in
+            guard let self, self.mapTurnSequence?.id == seqID,
+                  case .landingReveal = self.mapTurnSequence?.phase else { return }
+            self.mapTurnSequence = nil
         }
     }
 
@@ -849,10 +1019,7 @@ final class AutoChessCoordinator: ObservableObject {
 
     private func scheduleAutoEnterBattle(after delay: TimeInterval, rolls: Int, target: Int) {
         autoBattleWork?.cancel()
-        let stage = engine?.state.currentStage ?? 1
-        let msg = "⚔️ 双方掷骰合计达标（\(rolls)/\(target)）！全体即将进入第 \(stage) 关战斗！"
-        statusMessage = msg
-        showToast(msg, tint: .red)
+        statusMessage = "⚔️ 集结开战！"
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.active, !self.marchActive, self.engine?.state.activeBattle == nil else { return }
             self.autoBattleWork = nil
@@ -2291,7 +2458,8 @@ final class AutoChessCoordinator: ObservableObject {
     /// Emits crisp animated loot showcase + slot-flight items instead of verbose explanatory text banners.
     func emitLootFeedback(
         from events: [AutoChessPrepEvent],
-        compactBadges: [(studentID: String, symbol: String, label: String, tintHex: UInt32)] = []
+        compactBadges: [(studentID: String, symbol: String, label: String, tintHex: UInt32)] = [],
+        originPoint: CGPoint? = nil
     ) {
         guard let eng = engine else { return }
         let heroesByID = Dictionary(uniqueKeysWithValues: eng.state.heroes.map { ($0.id, $0) })
@@ -2316,7 +2484,8 @@ final class AutoChessCoordinator: ObservableObject {
                     teamIndex: tIdx,
                     kind: .equipment(itemID: itemID, slot: slot, name: itemName, forgeLevel: ev.amount ?? 0, rarityRank: rank),
                     createdAt: now,
-                    delay: delay
+                    delay: delay,
+                    originPoint: originPoint
                 ))
             case .minionDropped, .minionMerged, .minionEnhanced:
                 guard let species = ev.species else { continue }
@@ -2331,7 +2500,8 @@ final class AutoChessCoordinator: ObservableObject {
                     teamIndex: tIdx,
                     kind: .minion(species: species, star: star, slotIndex: slotIdx, name: mName, isMerge: ev.kind == .minionMerged),
                     createdAt: now,
-                    delay: delay
+                    delay: delay,
+                    originPoint: originPoint
                 ))
             case .heroStarUp:
                 queued.append(AutoChessLootFlyItem(
@@ -2432,6 +2602,7 @@ final class AutoChessCoordinator: ObservableObject {
         marchWork = nil
         autoBattleWork?.cancel()
         autoBattleWork = nil
+        cancelMapSequence()
         marchActive = false
         cancelPrepItems()
         prepWaterfallActive = false

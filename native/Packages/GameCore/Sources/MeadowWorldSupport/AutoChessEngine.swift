@@ -3751,6 +3751,7 @@ public struct AutoChessEngine: Codable, Equatable {
     public mutating func rollMapDice(
         forTeam requestedTeam: Int? = nil,
         forcedFace: AutoChessDiceFace? = nil,
+        preferredFirstNodeID: Int? = nil,
         catalog: GameCatalog,
         now: Date = Date()
     ) -> AutoChessDiceRollResult {
@@ -3834,15 +3835,21 @@ public struct AutoChessEngine: Codable, Equatable {
         board.lastRollTeamIndex = teamID
         state.mapBoard = board
 
+        let validPreferred: Int? = preferredFirstNodeID.flatMap { target in
+            landedCurrent.nextIDs.contains(target) ? target : nil
+        }
         var result = advanceTeamOnMap(
             teamID: teamID,
             steps: effectiveSteps,
             face: rawFace,
+            firstForcedHop: validPreferred,
+            allowForkPause: validPreferred == nil,
             catalog: catalog,
             now: now
         )
         if slowTriggered {
             result.wonderHighlights.insert("🧊 受霜冻路障影响，本次骰点 -1（实际前进 \(effectiveSteps) 格）", at: 0)
+            result.rewardBadges.insert(AutoChessMapRewardBadge(symbol: "snowflake", label: "-1步", tintHex: 0x67E8F9), at: 0)
         }
         return result
     }
@@ -3868,11 +3875,13 @@ public struct AutoChessEngine: Codable, Equatable {
         board.teamProgress[teamIndex] = prog
         state.mapBoard = board
 
+        // Max 1 fork pause per dice roll so remaining hops glide smoothly to destination!
         return advanceTeamOnMap(
             teamID: teamIndex,
             steps: stepsLeft,
             face: face,
             firstForcedHop: validTarget,
+            allowForkPause: false,
             catalog: catalog,
             now: now
         )
@@ -3883,6 +3892,7 @@ public struct AutoChessEngine: Codable, Equatable {
         steps: Int,
         face: AutoChessDiceFace,
         firstForcedHop: Int? = nil,
+        allowForkPause: Bool = true,
         catalog: GameCatalog,
         now: Date
     ) -> AutoChessDiceRollResult {
@@ -3914,7 +3924,7 @@ public struct AutoChessEngine: Codable, Equatable {
                     return ly == ry ? lhs < rhs : ly < ry
                 }
                 let choicesIDs = Array(ordered.prefix(3))
-                if choicesIDs.count >= 2 {
+                if allowForkPause && choicesIDs.count >= 2 {
                     // Pause right at the junction so the team picks a road in 2 seconds!
                     let sortedForDisplay = choicesIDs.sorted { (nodeByID[$0]?.y ?? 0) < (nodeByID[$1]?.y ?? 0) }
                     prog.pendingBranchChoices = sortedForDisplay
@@ -3950,7 +3960,7 @@ public struct AutoChessEngine: Codable, Equatable {
             actualStepsMoved += 1
         }
 
-        // Credit distance steps using the die's milestone weight (so 3/4 rolls push milestones fast while keeping hops readable!).
+        // Credit distance steps using WYSIWYG actual steps (or die value when stuck at dead end).
         let distanceCredit = max(actualStepsMoved, face.milestoneSteps)
         prog.totalSteps += distanceCredit
 
@@ -3964,6 +3974,8 @@ public struct AutoChessEngine: Codable, Equatable {
         prog.pendingSkillOnArrival = nil
 
         var highlights: [String] = []
+        var rewardBadges: [AutoChessMapRewardBadge] = []
+        var wasDoubled = false
         let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
         let teamHeroes = state.heroes.filter { !state.config.mode.isTeamMode || $0.teamIndex == teamID }
 
@@ -3971,11 +3983,16 @@ public struct AutoChessEngine: Codable, Equatable {
         if isFreshVisit && landed.kind != .camp {
             let loops = (precisionDouble && landed.kind.isWonder) ? 2 : 1
             if loops == 2 {
+                wasDoubled = true
                 highlights.append("🔍 精搜双倍！\(tName)在「\(landed.title)」收获 2 份奇遇！")
+                rewardBadges.append(AutoChessMapRewardBadge(symbol: "sparkles", label: "×2", tintHex: 0xFFD95A))
             }
-            for _ in 0..<loops {
-                if let msg = applyWonderReward(kind: landed.kind, teamID: teamID, teamHeroes: teamHeroes, progress: &prog, catalog: catalog, now: now) {
-                    highlights.append(msg)
+            for loopIdx in 0..<loops {
+                if let reward = applyWonderReward(kind: landed.kind, teamID: teamID, teamHeroes: teamHeroes, progress: &prog, catalog: catalog, now: now) {
+                    highlights.append(reward.summary)
+                    if loopIdx == 0 {
+                        rewardBadges.append(contentsOf: reward.badges)
+                    }
                 }
             }
         }
@@ -3996,6 +4013,18 @@ public struct AutoChessEngine: Codable, Equatable {
             } else {
                 highlights.append("🏅 远征里程碑 #\(prog.milestonesClaimed)！\(tName)全员 +3⭐积分！")
             }
+            rewardBadges.append(AutoChessMapRewardBadge(symbol: "rosette", label: "里程碑+3", tintHex: 0xFFD95A))
+        }
+
+        func shortSkillLabel(_ skill: AutoChessDiceSkillKind) -> String {
+            switch skill {
+            case .rushHorn: return "冲锋"
+            case .doubleHarvest: return "双倍"
+            case .aegisBlessing: return "圣盾"
+            case .frostSnare: return "霜冻"
+            case .ambushDrop: return "伏击"
+            case .synergySiphon: return "窃取"
+            }
         }
 
         // 3. Queue Quiz-Gated Map Skill from Special Dice Face, Waystone, OR Sanctum Boss Landmark!
@@ -4009,6 +4038,7 @@ public struct AutoChessEngine: Codable, Equatable {
             )
             board.pendingSkill = triggeredSkill
             highlights.append("⚡ 触发特技【\(skill.title)】：答对 1 题立即发动（\(skill.effectSummary)）！")
+            rewardBadges.append(AutoChessMapRewardBadge(symbol: "bolt.circle.fill", label: shortSkillLabel(skill), tintHex: 0xC99BFF))
         } else if isFreshVisit && (landed.kind == .waystone || landed.kind == .showdownGate || landed.kind == .finalBoss) {
             let pool = state.config.mode.isTeamMode
                 ? (AutoChessDiceSkillKind.selfBuffs + AutoChessDiceSkillKind.disruptions)
@@ -4022,6 +4052,7 @@ public struct AutoChessEngine: Codable, Equatable {
             )
             board.pendingSkill = triggeredSkill
             highlights.append("🗿 地标共鸣【\(picked.title)】：答对 1 题立即发动！")
+            rewardBadges.append(AutoChessMapRewardBadge(symbol: "bolt.circle.fill", label: shortSkillLabel(picked), tintHex: 0xC99BFF))
         }
 
         board.teamProgress[teamID] = prog
@@ -4054,6 +4085,8 @@ public struct AutoChessEngine: Codable, Equatable {
             landedNode: landed,
             awaitingBranchChoices: [],
             wonderHighlights: highlights,
+            rewardBadges: rewardBadges,
+            precisionDoubled: wasDoubled,
             milestoneClaimed: milestoneClaimed,
             pioneerBonusAwarded: false,
             triggeredSkill: triggeredSkill,
@@ -4072,7 +4105,7 @@ public struct AutoChessEngine: Codable, Equatable {
         progress: inout AutoChessTeamMapProgress,
         catalog: GameCatalog,
         now: Date
-    ) -> String? {
+    ) -> (summary: String, badges: [AutoChessMapRewardBadge])? {
         guard !teamHeroes.isEmpty else { return nil }
         let tName = state.config.mode.isTeamMode ? Self.teamLabel(teamID) : "全班"
         switch kind {
@@ -4087,9 +4120,18 @@ public struct AutoChessEngine: Codable, Equatable {
                 let picked = gearPool[nextInt(gearPool.count)]
                 let gName = (try? catalog.item(picked).name) ?? picked
                 _ = try? equipOrForge(studentID: lucky.id, itemID: picked, catalog: catalog)
-                return "🎁 秘宝藏箱：\(tName)全员 +2⭐积分，\(lucky.name) 获「\(gName)」！"
+                return (
+                    "🎁 秘宝藏箱：\(tName)全员 +2⭐积分，\(lucky.name) 获「\(gName)」！",
+                    [
+                        AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A),
+                        AutoChessMapRewardBadge(symbol: "shield.lefthalf.filled", label: gName, tintHex: 0x74C0FF)
+                    ]
+                )
             }
-            return "🎁 秘宝藏箱：\(tName)全员 +2⭐积分！"
+            return (
+                "🎁 秘宝藏箱：\(tName)全员 +2⭐积分！",
+                [AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A)]
+            )
 
         case .forge:
             for h in teamHeroes {
@@ -4098,14 +4140,20 @@ public struct AutoChessEngine: Codable, Equatable {
                 }
             }
             progress.pendingFreeGadget = true
-            return "⚒️ 奇巧工坊：\(tName)全员武器锻造 +1，下战奇趣盲盒提前空降！"
+            return (
+                "⚒️ 奇巧工坊：\(tName)全员武器锻造 +1，下战奇趣盲盒提前空降！",
+                [AutoChessMapRewardBadge(symbol: "hammer.fill", label: "+1", tintHex: 0xFFA94D)]
+            )
 
         case .caravan:
             for h in teamHeroes {
                 let sp = draftMinionSpecies(for: h.id)
                 _ = grantMinion(to: h.id, species: sp, star: 1)
             }
-            return "🚐 神秘商队：\(tName)全员按智能引力空降 1 只新跟班！"
+            return (
+                "🚐 神秘商队：\(tName)全员按智能引力空降 1 只新跟班！",
+                [AutoChessMapRewardBadge(symbol: "pawprint.fill", label: "+1", tintHex: 0x5CE1A6)]
+            )
 
         case .shrine:
             for h in teamHeroes {
@@ -4116,18 +4164,41 @@ public struct AutoChessEngine: Codable, Equatable {
             let effectiveTeam = state.config.mode.isTeamMode ? teamID : 0
             state.teamSynergyCharges[effectiveTeam, default: 0] += 3
             _ = checkAndRecordSynergyUpgrades(teamIndex: effectiveTeam)
-            return "⛩️ 祈愿神龛：\(tName)全员 +1⚡破盾充能，虚拟羁绊 +1 单位！"
+            return (
+                "⛩️ 祈愿神龛：\(tName)全员 +1⚡破盾充能，虚拟羁绊 +1 单位！",
+                [
+                    AutoChessMapRewardBadge(symbol: "bolt.fill", label: "+1", tintHex: 0x5EE6FF),
+                    AutoChessMapRewardBadge(symbol: "sparkles", label: "羁绊+1", tintHex: 0xC99BFF)
+                ]
+            )
 
         case .pavilion:
             let effectiveTeam = state.config.mode.isTeamMode ? teamID : 0
             let pool: [AutoChessTeamBlessing] = [.silverAttackSpeed, .silverShield, .goldLightningChain, .goldAnswerSlime, .goldCritSplash]
             let unused = pool.filter { !state.teamBlessings[effectiveTeam, default: []].contains($0) }
             if let picked = unused.isEmpty ? nil : unused[nextInt(unused.count)] {
+                let shortName: String = {
+                    switch picked {
+                    case .silverAttackSpeed: return "攻速"
+                    case .silverShield: return "圣盾"
+                    case .goldLightningChain: return "闪电"
+                    case .goldAnswerSlime: return "史莱姆"
+                    case .goldCritSplash: return "暴击"
+                    case .prismaticDoubleUlt: return "双发"
+                    case .prismaticAwakenNextBattle: return "觉醒"
+                    }
+                }()
                 state.teamBlessings[effectiveTeam, default: []].append(picked)
-                return "🔭 观星奇亭：\(tName)抽中【\(picked.title)】！"
+                return (
+                    "🔭 观星奇亭：\(tName)抽中【\(picked.title)】！",
+                    [AutoChessMapRewardBadge(symbol: "sparkles", label: shortName, tintHex: 0xFFD95A)]
+                )
             }
             for h in teamHeroes { _ = grantScore(to: h.id, amount: 3) }
-            return "🔭 观星奇亭：星辉普照，\(tName)全员 +3⭐积分！"
+            return (
+                "🔭 观星奇亭：星辉普照，\(tName)全员 +3⭐积分！",
+                [AutoChessMapRewardBadge(symbol: "star.fill", label: "+3", tintHex: 0xFFD95A)]
+            )
 
         case .battleGate:
             progress.pendingOpeningMorale = true
@@ -4137,7 +4208,14 @@ public struct AutoChessEngine: Codable, Equatable {
                     state.heroes[idx].batteries = min(3, state.heroes[idx].batteries + 1)
                 }
             }
-            return "⚔️ 战备前哨：\(tName)整军充能！全员 +1⭐、+1⚡，下战开局全军狂暴 5 秒！"
+            return (
+                "⚔️ 战备前哨：\(tName)整军充能！全员 +1⭐、+1⚡，下战开局全军狂暴 5 秒！",
+                [
+                    AutoChessMapRewardBadge(symbol: "star.fill", label: "+1", tintHex: 0xFFD95A),
+                    AutoChessMapRewardBadge(symbol: "bolt.fill", label: "+1", tintHex: 0x5EE6FF),
+                    AutoChessMapRewardBadge(symbol: "flame.fill", label: "狂暴", tintHex: 0xFF7B47)
+                ]
+            )
 
         case .showdownGate, .finalBoss:
             for h in teamHeroes {
@@ -4146,9 +4224,18 @@ public struct AutoChessEngine: Codable, Equatable {
             if let lucky = teamHeroes.isEmpty ? nil : teamHeroes[nextInt(teamHeroes.count)] {
                 let sp = draftMinionSpecies(for: lucky.id)
                 _ = grantMinion(to: lucky.id, species: sp, star: 2, replaceWeakerIfHigher: true)
-                return "👑 首领圣殿：\(tName)全员 +2⭐积分，\(lucky.name) 空降 2★ 精英跟班！"
+                return (
+                    "👑 首领圣殿：\(tName)全员 +2⭐积分，\(lucky.name) 空降 2★ 精英跟班！",
+                    [
+                        AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A),
+                        AutoChessMapRewardBadge(symbol: "pawprint.fill", label: "2★", tintHex: 0x5EE6FF)
+                    ]
+                )
             }
-            return "👑 首领圣殿：\(tName)全员 +2⭐积分！"
+            return (
+                "👑 首领圣殿：\(tName)全员 +2⭐积分！",
+                [AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A)]
+            )
 
         case .waystone:
             return nil // Handled via quiz-gated skill queue right after landing

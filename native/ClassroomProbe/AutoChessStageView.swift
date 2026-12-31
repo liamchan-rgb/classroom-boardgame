@@ -3691,26 +3691,37 @@ struct AutoChessTeacherBattleBar: View {
                             let rollsGoal = board?.rollsToTriggerBattle ?? eng.defaultRollsToTriggerBattle
                             let battleReady = board?.readyForBattle == true
 
-                            if let fork = forkProgress, let board {
+                            if let fork = forkProgress, let board,
+                               (autoChess.mapTurnSequence == nil || { if case .awaitingFork = autoChess.mapTurnSequence?.phase { return true }; return false }()) {
                                 let nodeMap = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
                                 let badges = ["①", "②", "③"]
                                 let tints: [Color] = [.teal, .indigo, .orange]
+                                let remSteps = autoChess.mapTurnSequence?.remainingStepsAtFork ?? fork.remainingStepsAfterFork
                                 HStack(spacing: 5) {
                                     Image(systemName: "arrow.triangle.branch")
                                         .foregroundStyle(.orange)
+                                    if state.config.mode.isTeamMode {
+                                        StorybookTeamCrest(teamIndex: fork.teamIndex, size: 15)
+                                    }
+                                    if remSteps > 0 {
+                                        Text("剩\(remSteps)步")
+                                            .font(.caption.bold())
+                                            .monospacedDigit()
+                                            .foregroundStyle(MiniGamePalette.goldBright)
+                                    }
                                     ForEach(Array(fork.pendingBranchChoices.prefix(3).enumerated()), id: \.offset) { idx, nodeID in
                                         if let target = nodeMap[nodeID] {
                                             Button {
                                                 autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: target.id)
                                             } label: {
-                                                Text("\(badges[idx]) \(target.kind.icon)")
-                                                    .font(.subheadline.bold())
+                                                Text("\(badges[idx]) \(target.kind.icon) \(target.kind.microTitle)")
+                                                    .font(.caption.bold())
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tints[idx % tints.count], prominent: true))
                                         }
                                     }
                                 }
-                            } else if let pending = pendingSkill {
+                            } else if let pending = pendingSkill, !autoChess.isMapWalking {
                                 HStack(spacing: 5) {
                                     Button {
                                         game.openAutoChessQuizDock(context: .mapSkill(teamIndex: pending.teamIndex, skill: pending.skill), autoDraw: false)
@@ -3742,7 +3753,7 @@ struct AutoChessTeacherBattleBar: View {
                                                         Circle().fill(.white.opacity(0.9)).frame(width: 7, height: 7)
                                                     }
                                                     Image(systemName: "die.face.5.fill")
-                                                    Text("🦶\(ap)")
+                                                    Text("×\(ap)")
                                                         .monospacedDigit()
                                                 }
                                                 .font(.caption.bold())
@@ -3764,7 +3775,7 @@ struct AutoChessTeacherBattleBar: View {
                                     Button {
                                         autoChess.enterBattle(stage: nextStage)
                                     } label: {
-                                        Label("\(rollsNow)/\(rollsGoal)", systemImage: "flame.fill")
+                                        Label("开战 \(rollsNow)/\(rollsGoal)", systemImage: "flame.fill")
                                             .monospacedDigit()
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: battleReady))
@@ -4813,8 +4824,22 @@ private struct AutoChessLootFlyOverlay: View {
 
         let ctrl = CGPoint(x: (startPos.x + dest.x) * 0.5, y: min(startPos.y, dest.y) - 110)
         let omt = 1.0 - easeFly
-        let curX = omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x
-        let curY = omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
+        let curPos: CGPoint = {
+            if age < popEnd, let origin = item.originPoint {
+                let popT = CGFloat(min(1.0, max(0.0, age / popEnd)))
+                let popEase = 1.0 - pow(1.0 - popT, 3)
+                return CGPoint(
+                    x: origin.x + (startPos.x - origin.x) * popEase,
+                    y: origin.y + (startPos.y - origin.y) * popEase
+                )
+            }
+            return CGPoint(
+                x: omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x,
+                y: omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
+            )
+        }()
+        let curX = curPos.x
+        let curY = curPos.y
 
         let tint: Color = {
             switch item.kind {

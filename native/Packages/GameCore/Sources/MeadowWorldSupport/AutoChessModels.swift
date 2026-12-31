@@ -1568,6 +1568,21 @@ public enum AutoChessMapNodeKind: String, Codable, CaseIterable, Equatable {
         }
     }
 
+    public var microTitle: String {
+        switch self {
+        case .camp: return "大营"
+        case .treasure: return "藏箱"
+        case .forge: return "工坊"
+        case .caravan: return "商队"
+        case .shrine: return "神龛"
+        case .pavilion: return "奇亭"
+        case .waystone: return "界石"
+        case .battleGate: return "前哨"
+        case .showdownGate: return "圣殿"
+        case .finalBoss: return "终殿"
+        }
+    }
+
     public var rewardHint: String {
         switch self {
         case .camp: return "整军待发"
@@ -1676,17 +1691,27 @@ public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
     public var baseSteps: Int {
         switch self {
         case .precision1, .buffSkill, .disruptSkill: return 1
-        case .steady2, .stride3, .tailwind4: return 2
+        case .steady2: return 2
+        case .stride3: return 3
+        case .tailwind4: return 4
         }
     }
 
-    /// Distance credit counted toward the 4-step Expedition Milestone bar (keeps map hops readable while rewarding big rolls!).
+    /// Distance credit counted toward the 4-step Expedition Milestone bar (100% WYSIWYG: roll N, walk N!).
     public var milestoneSteps: Int {
+        baseSteps
+    }
+
+    public var dieNumber: Int {
+        baseSteps
+    }
+
+    public var specialTag: String? {
         switch self {
-        case .precision1: return 1
-        case .steady2, .buffSkill, .disruptSkill: return 2
-        case .stride3: return 3
-        case .tailwind4: return 4
+        case .precision1: return "×2"
+        case .buffSkill: return "⚡"
+        case .disruptSkill: return "🧨"
+        case .steady2, .stride3, .tailwind4: return nil
         }
     }
 
@@ -1703,12 +1728,12 @@ public enum AutoChessDiceFace: String, Codable, CaseIterable, Equatable {
 
     public var subtitle: String {
         switch self {
-        case .precision1: return "走 1 格 · 落点奇遇双倍收获！"
-        case .steady2: return "走 2 格 · 稳步收集沿途奇遇"
-        case .stride3: return "走 2 格 · 里程碑进度 +3 步！"
-        case .tailwind4: return "走 2 格 · 顺风里程碑进度 +4 步！"
-        case .buffSkill: return "走 1 格 · 答对 1 题立即发动自强特技！"
-        case .disruptSkill: return "走 1 格 · 答对 1 题向领先对手发动扰敌技！"
+        case .precision1: return "走 1 格 · 落点奇遇双倍！"
+        case .steady2: return "走 2 格 · 稳步前进"
+        case .stride3: return "走 3 格 · 疾行冲里程碑"
+        case .tailwind4: return "走 4 格 · 顺风大步冲刺"
+        case .buffSkill: return "走 1 格 · 答题发动自强技"
+        case .disruptSkill: return "走 1 格 · 答题发动扰敌技"
         }
     }
 }
@@ -1952,6 +1977,18 @@ public struct AutoChessMapBoard: Codable, Equatable {
     }
 }
 
+public struct AutoChessMapRewardBadge: Equatable, Sendable {
+    public let symbol: String
+    public let label: String
+    public let tintHex: UInt32
+
+    public init(symbol: String, label: String, tintHex: UInt32) {
+        self.symbol = symbol
+        self.label = label
+        self.tintHex = tintHex
+    }
+}
+
 public struct AutoChessDiceRollResult: Equatable {
     public var teamIndex: Int
     public var face: AutoChessDiceFace
@@ -1960,6 +1997,8 @@ public struct AutoChessDiceRollResult: Equatable {
     public var landedNode: AutoChessMapNode
     public var awaitingBranchChoices: [AutoChessMapNode]
     public var wonderHighlights: [String]
+    public var rewardBadges: [AutoChessMapRewardBadge]
+    public var precisionDoubled: Bool
     public var milestoneClaimed: Bool
     public var pioneerBonusAwarded: Bool
     public var triggeredSkill: AutoChessPendingMapSkill?
@@ -1978,6 +2017,8 @@ public struct AutoChessDiceRollResult: Equatable {
         landedNode: AutoChessMapNode,
         awaitingBranchChoices: [AutoChessMapNode] = [],
         wonderHighlights: [String] = [],
+        rewardBadges: [AutoChessMapRewardBadge] = [],
+        precisionDoubled: Bool = false,
         milestoneClaimed: Bool = false,
         pioneerBonusAwarded: Bool = false,
         triggeredSkill: AutoChessPendingMapSkill? = nil,
@@ -1995,6 +2036,8 @@ public struct AutoChessDiceRollResult: Equatable {
         self.landedNode = landedNode
         self.awaitingBranchChoices = awaitingBranchChoices
         self.wonderHighlights = wonderHighlights
+        self.rewardBadges = rewardBadges
+        self.precisionDoubled = precisionDoubled
         self.milestoneClaimed = milestoneClaimed
         self.pioneerBonusAwarded = pioneerBonusAwarded
         self.triggeredSkill = triggeredSkill

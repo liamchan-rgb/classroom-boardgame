@@ -1365,4 +1365,49 @@ final class AutoChessTests: XCTestCase {
         XCTAssertNil(decodedEv.itemID)
         XCTAssertNil(decodedEv.species)
     }
+
+    // 27. WYSIWYG Dice Steps, Max-1-Fork-Per-Roll, Direct Preferred Neighbor & Reward Badges
+    func testExpeditionDiceWYSIWYGStepsSingleForkAndRewardBadges() throws {
+        let catalog = try GameCatalog.initial()
+        XCTAssertEqual(AutoChessDiceFace.precision1.baseSteps, 1)
+        XCTAssertEqual(AutoChessDiceFace.precision1.milestoneSteps, 1)
+        XCTAssertEqual(AutoChessDiceFace.precision1.dieNumber, 1)
+        XCTAssertEqual(AutoChessDiceFace.steady2.baseSteps, 2)
+        XCTAssertEqual(AutoChessDiceFace.steady2.milestoneSteps, 2)
+        XCTAssertEqual(AutoChessDiceFace.stride3.baseSteps, 3)
+        XCTAssertEqual(AutoChessDiceFace.stride3.milestoneSteps, 3)
+        XCTAssertEqual(AutoChessDiceFace.tailwind4.baseSteps, 4)
+        XCTAssertEqual(AutoChessDiceFace.tailwind4.milestoneSteps, 4)
+        XCTAssertEqual(AutoChessDiceFace.buffSkill.baseSteps, 1)
+        XCTAssertEqual(AutoChessDiceFace.disruptSkill.baseSteps, 1)
+
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 2, totalStages: 6, seed: 2026)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 4, teamCount: 2),
+            catalog: catalog
+        )
+        let firstRoll = engine.rollMapDice(forTeam: 0, forcedFace: .tailwind4, catalog: catalog)
+        if !firstRoll.awaitingBranchChoices.isEmpty {
+            let pick = firstRoll.awaitingBranchChoices[0].id
+            let resolved = engine.chooseMapBranch(teamIndex: 0, targetNodeID: pick, catalog: catalog)
+            XCTAssertTrue(resolved.awaitingBranchChoices.isEmpty, "A single dice roll must pause at a fork at most once.")
+            let totalHops = (firstRoll.pathNodeIDs.count - 1) + (resolved.pathNodeIDs.count - 1)
+            XCTAssertEqual(totalHops, 4, "Total steps walked across fork pause must equal rolled die value 4.")
+            XCTAssertFalse(resolved.rewardBadges.isEmpty, "Landing on a fresh wonder/gate must emit structured reward badges.")
+        } else {
+            XCTAssertEqual(firstRoll.pathNodeIDs.count, 5, "Rolling 4 walks 4 tiles (5 nodes total).")
+            XCTAssertFalse(firstRoll.rewardBadges.isEmpty)
+        }
+
+        // Direct neighbor click skips fork pause and enters preferredFirstNodeID on step 1.
+        let board = try XCTUnwrap(engine.state.mapBoard)
+        let bStartID = try XCTUnwrap(board.teamProgress[1]?.currentNodeID)
+        let bStart = try XCTUnwrap(board.nodes.first(where: { $0.id == bStartID }))
+        let targetNeighbor = try XCTUnwrap(bStart.nextIDs.first)
+        let direct = engine.rollMapDice(forTeam: 1, forcedFace: .steady2, preferredFirstNodeID: targetNeighbor, catalog: catalog)
+        XCTAssertTrue(direct.awaitingBranchChoices.isEmpty)
+        XCTAssertGreaterThanOrEqual(direct.pathNodeIDs.count, 2)
+        XCTAssertEqual(direct.pathNodeIDs[1], targetNeighbor)
+    }
 }
