@@ -320,6 +320,7 @@ final class VoxelSpriteBaker {
 
     enum VoxelUIIconKind: String {
         case chestClosed, chestOpen, crown, star, hammer, battery, blessing
+        case minionEgg, quizScroll, crossedSwords, arenaBanner
         case brawlPower, brawlShield, brawlHeal, brawlGiant, brawlHaste, brawlBomb
     }
 
@@ -424,6 +425,10 @@ final class VoxelSpriteBaker {
             case .hammer: return (VoxelSculptedLibrary.buildIconForgeHammer(), 0.42, 0.22, 0.0, 42.0)
             case .battery: return (VoxelSculptedLibrary.buildIconBattery(), 0.45, 0.26, 0.0, 38.0)
             case .blessing: return (VoxelSculptedLibrary.buildIconBlessingCrystal(), 0.38, 0.22, 0.0, 38.0)
+            case .minionEgg: return (VoxelSculptedLibrary.buildIconMinionEgg(), 0.38, 0.26, 0.0, 36.0)
+            case .quizScroll: return (VoxelSculptedLibrary.buildIconQuizScroll(), 0.32, 0.16, 0.0, 38.0)
+            case .crossedSwords: return (VoxelSculptedLibrary.buildIconCrossedSwords(), 0.24, 0.16, 0.0, 36.0)
+            case .arenaBanner: return (VoxelSculptedLibrary.buildIconArenaBanner(), 0.30, 0.18, 0.0, 38.0)
             case .brawlPower: return (VoxelSculptedLibrary.buildBrawlPowerItem(kind: "power"), 0.42, 0.22, 0.0, 44.0)
             case .brawlShield: return (VoxelSculptedLibrary.buildBrawlPowerItem(kind: "shield"), 0.35, 0.20, 0.0, 40.0)
             case .brawlHeal: return (VoxelSculptedLibrary.buildBrawlPowerItem(kind: "heal"), 0.38, 0.22, 0.0, 30.0)

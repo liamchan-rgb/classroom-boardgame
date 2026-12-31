@@ -5,6 +5,135 @@ import MeadowWorldSupport
 import MeadowBattleSupport
 import MeadowClassroomSupport
 
+/// Teacher-only floating hover-fade hint system (never appears on external TV / student screen).
+@MainActor final class TeacherHoverGuide: ObservableObject {
+    struct Tip: Equatable {
+        let title: String
+        let detail: String
+        let anchor: CGRect
+    }
+
+    static let shared = TeacherHoverGuide()
+    @Published var active: Tip?
+    private var pendingWork: DispatchWorkItem?
+    private var currentKey: String?
+
+    func enter(title: String, detail: String, anchor: CGRect) {
+        let key = "\(title)|\(detail)"
+        currentKey = key
+        pendingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentKey == key else { return }
+            withAnimation(.easeOut(duration: 0.16)) {
+                self.active = Tip(title: title, detail: detail, anchor: anchor)
+            }
+        }
+        pendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    func exit(title: String, detail: String) {
+        let key = "\(title)|\(detail)"
+        guard currentKey == key else { return }
+        currentKey = nil
+        pendingWork?.cancel()
+        pendingWork = nil
+        withAnimation(.easeOut(duration: 0.14)) {
+            active = nil
+        }
+    }
+}
+
+private struct TeacherHoverHintModifier: ViewModifier {
+    let title: String
+    let detail: String
+    @State private var frame: CGRect = .zero
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { frame = geo.frame(in: .named("teacherDashboard")) }
+                        .onChange(of: geo.frame(in: .named("teacherDashboard"))) { _, next in
+                            frame = next
+                        }
+                }
+            )
+            .onHover { inside in
+                if inside {
+                    TeacherHoverGuide.shared.enter(title: title, detail: detail, anchor: frame)
+                } else {
+                    TeacherHoverGuide.shared.exit(title: title, detail: detail)
+                }
+            }
+    }
+}
+
+extension View {
+    func teacherHoverHint(_ title: String, _ detail: String = "") -> some View {
+        modifier(TeacherHoverHintModifier(title: title, detail: detail))
+    }
+}
+
+private struct TeacherHoverTooltipOverlay: View {
+    @ObservedObject private var guide = TeacherHoverGuide.shared
+
+    var body: some View {
+        GeometryReader { geo in
+            if let tip = guide.active, tip.anchor.width > 0 || tip.anchor.height > 0 {
+                let placeBelow = tip.anchor.midY < geo.size.height * 0.45
+                let clampedX = min(max(132, tip.anchor.midX), max(132, geo.size.width - 132))
+                let rawY = placeBelow ? (tip.anchor.maxY + 26) : (tip.anchor.minY - 26)
+                let clampedY = min(max(30, rawY), max(30, geo.size.height - 30))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tip.title)
+                        .font(.system(size: 12, weight: .black, design: .rounded))
+                        .foregroundStyle(MiniGamePalette.goldBright)
+                    if !tip.detail.isEmpty {
+                        Text(tip.detail)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                }
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .frame(maxWidth: 264, alignment: .leading)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.16, green: 0.13, blue: 0.11).opacity(0.94), Color(red: 0.10, green: 0.08, blue: 0.07).opacity(0.96)],
+                        startPoint: .top, endPoint: .bottom
+                    ),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.85), lineWidth: 1.1))
+                .shadow(color: .black.opacity(0.42), radius: 10, y: 4)
+                .position(x: clampedX, y: clampedY)
+                .transition(.opacity.combined(with: .offset(y: placeBelow ? -4 : 4)))
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct TeacherStatusMessageText: View {
+    @ObservedObject private var guide = TeacherHoverGuide.shared
+    let fallback: String
+
+    var body: some View {
+        let text: String = {
+            if let tip = guide.active {
+                return tip.detail.isEmpty ? tip.title : "\(tip.title) · \(tip.detail)"
+            }
+            return fallback
+        }()
+        Text(text)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .animation(.easeOut(duration: 0.14), value: guide.active?.title)
+    }
+}
+
 /// All game controls belong to this teacher-only window, not the public renderer.
 struct MeadowTeacherDashboard:View {
     @ObservedObject var game:MeadowTeacherCoordinator
@@ -32,6 +161,7 @@ struct MeadowTeacherDashboard:View {
             HStack(spacing:8){
                 Image(systemName:"leaf.fill").font(.system(size:18,weight:.bold)).foregroundStyle(GameTheme.primary).accessibilityLabel("林间旅程 v0.31.1")
                 GlassChip(icon:game.externalConnected ? "tv.fill":"ipad.landscape",text:game.externalConnected ? "TV":"本机",tint:game.externalConnected ? .green:GameTheme.muted)
+                    .teacherHoverHint(game.externalConnected ? "外接 TV 已连接" : "当前仅本机显示", game.externalConnected ? "学生端正在大屏同步展示画面" : "点击右侧公开窗口或外接投屏即可分屏展示")
                 #if targetEnvironment(macCatalyst)
                 MacPublicWindowButton(connected:game.externalConnected)
                 MacMirrorWarning()
@@ -49,6 +179,7 @@ struct MeadowTeacherDashboard:View {
                 ClassroomToolbarTools(game:game)
                 ToolbarGap()
                 Button{fullPreview = !fullScreen}label:{Label(fullScreen ? "退出":"全屏",systemImage:fullScreen ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")}
+                    .teacherHoverHint(fullScreen ? "退出全屏预览" : "全屏预览舞台", "放大查看当前地图或战斗舞台")
                 // Everything not used every few minutes in class lives here, grouped; no duplicates of the bar buttons.
                 Menu {
                     Section("行程") {
@@ -87,6 +218,7 @@ struct MeadowTeacherDashboard:View {
                         Button{game.openArtReviewBench()}label:{Label("美术审核台",systemImage:"square.grid.2x2.fill")}.disabled(game.busy)
                     }label:{Label("设置",systemImage:"gearshape")}
                 }label:{Label("更多",systemImage:"ellipsis.circle")}
+                    .teacherHoverHint("更多功能", "新开行程、存档管理、GM 修改、3D 实验室与设置")
             }.buttonStyle(ToolbarIconStyle()).menuStyle(.button).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
             if game.campaign != nil {
                 HStack(spacing:8){
@@ -186,7 +318,7 @@ struct MeadowTeacherDashboard:View {
             }
             HStack(spacing:8){
                 Image(systemName:selectingNode && !inBattle ? "mappin.and.ellipse":(inBattle ? "hand.point.up.left.fill":"info.circle")).foregroundStyle(GameTheme.primary)
-                Text(selectingNode && !inBattle ? "点建筑选取地点":(game.autoChess.active && !miniGameActive ? game.autoChess.statusMessage:"\(game.message)")).lineLimit(1).truncationMode(.tail)
+                TeacherStatusMessageText(fallback: selectingNode && !inBattle ? "点建筑选取地点":(game.autoChess.active && !miniGameActive ? game.autoChess.statusMessage:"\(game.message)"))
                 Spacer(minLength:0)
                 if let c=game.campaign,c.completionGoalMet,!c.isCompleted,!inBattle,!miniGameActive {
                     Button{game.startMiniGame(.tower)}label:{Label("开启 10 分钟无尽试炼塔！",systemImage:"flame.circle.fill")}
@@ -194,6 +326,8 @@ struct MeadowTeacherDashboard:View {
                 }
             }.font(.caption).foregroundStyle(GameTheme.muted).padding(.horizontal,14).frame(height:34).glassPanel(radius:15,padding:0)
         }.foregroundStyle(GameTheme.ink).background(GlassBackdrop())
+            .coordinateSpace(name:"teacherDashboard")
+            .overlay(TeacherHoverTooltipOverlay())
     }
     /// Members grouped by team: picking someone of another team switches the walking party (the other team's road is parked).
     private var memberPicker:some View {
@@ -385,6 +519,7 @@ private struct AutoChessMapTeacherOverlay: View {
                                 .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                        .teacherHoverHint("回正视角", "重置缩放并聚焦回当前行动队伍")
                     }
                     Button {
                         autoChess.toggleMapOverview()
@@ -397,6 +532,7 @@ private struct AutoChessMapTeacherOverlay: View {
                             .overlay(Circle().stroke(autoChess.mapCameraOverview ? Color.yellow.opacity(0.88) : Color.white.opacity(0.35), lineWidth: 1.2))
                     }
                     .buttonStyle(.plain)
+                    .teacherHoverHint(autoChess.mapCameraOverview ? "返回近景" : "全景俯瞰", "拉远查看整张探险地图与岔路分布")
                 }
                 .padding(.top, 14)
                 .padding(.trailing, 14)
@@ -528,7 +664,8 @@ private struct AutoChessMapTeacherOverlay: View {
                 let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: activeTeam) : Color.teal
 
                 HStack(spacing: 6) {
-                    Text("\(node.kind.icon) \(node.kind.microTitle)")
+                    StorybookMapNodeIcon(kind: node.kind, size: 18)
+                    Text(node.kind.microTitle)
                         .font(.caption.bold()).foregroundStyle(.white).lineLimit(1)
                     if canWalkToward {
                         Button {
@@ -538,6 +675,7 @@ private struct AutoChessMapTeacherOverlay: View {
                             Text("🎲 走这边").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(tColor, in: Capsule()).foregroundStyle(.white)
                         }.buttonStyle(.plain)
+                        .teacherHoverHint("朝该地标掷骰", "优先迈向该节点并自动按骰点前进")
                     } else if node.kind.isBattleGate {
                         Button {
                             autoChess.activeMapPopover = nil
@@ -546,6 +684,7 @@ private struct AutoChessMapTeacherOverlay: View {
                             Text("⚔️ 开战").font(.caption2.bold()).padding(.horizontal, 8).padding(.vertical, 4)
                                 .background(Color.red, in: Capsule()).foregroundStyle(.white)
                         }.buttonStyle(.plain)
+                        .teacherHoverHint("直接开战", "跳过剩余步数，立即进入本关演武战场")
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)

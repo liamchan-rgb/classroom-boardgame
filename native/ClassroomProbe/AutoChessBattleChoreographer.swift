@@ -835,14 +835,19 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 }
 
                 let engPos = lane.unitPositions[u.id]
+                let prevMotion = u.motion
                 let syncedMotion = engPos?.motion ?? (u.isMelee ? .advancing : .holding)
                 u.motion = syncedMotion
+                if u.isMelee && syncedMotion == .engaged && prevMotion != .engaged {
+                    u.nextActAt = min(u.nextActAt, now.addingTimeInterval(0.10))
+                }
                 let engX = Self.projectDepth(
                     engPos?.depthX ?? u.row.deployDepth,
                     laneIndex: lane.laneIndex,
                     laneCount: battle.lanes.count,
                     kind: battle.kind
                 )
+                let visualEngX = engX + u.rowStaggerX
 
                 let destX: CGFloat
                 let destY: CGFloat
@@ -861,8 +866,8 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         if syncedMotion == .engaged {
                             destX = mobContactX
                         } else {
-                            // Advance smoothly following engine depth without teleporting ahead of the mob sprite.
-                            destX = baseFacing > 0 ? min(engX, mobContactX) : max(engX, mobContactX)
+                            // Keep stagger offset while advancing so melee units never step backward on frame 1!
+                            destX = baseFacing > 0 ? min(visualEngX, mobContactX) : max(visualEngX, mobContactX)
                         }
                         let blendY: CGFloat = syncedMotion == .engaged ? 1.0 : 0.72
                         destY = u.homeY + (mobContactY - u.homeY) * blendY
@@ -877,7 +882,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         if syncedMotion == .engaged {
                             destX = bossContactX
                         } else {
-                            destX = baseFacing > 0 ? min(engX, bossContactX) : max(engX, bossContactX)
+                            destX = baseFacing > 0 ? min(visualEngX, bossContactX) : max(visualEngX, bossContactX)
                         }
                         let blendY: CGFloat = syncedMotion == .engaged ? 1.0 : 0.65
                         destY = u.homeY + (bossContactY - u.homeY) * blendY
@@ -885,7 +890,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                         meleeTarget = (nil, CGPoint(x: bPos.x - u.facing * (bossRadius * 0.42), y: bossContactY - 38))
                     }
                 } else {
-                    destX = engX + u.rowStaggerX
+                    destX = visualEngX
                     destY = u.homeY
                     if lane.mobHP > 0, let locked = resolveLockedMob(for: &u, in: lane.laneIndex) {
                         u.facing = (locked.x - u.x) >= 0 ? 1 : -1
@@ -907,7 +912,7 @@ final class AutoChessBattleChoreographer: ObservableObject {
                 let dx = destX - u.x
                 let dy = destY - u.y
                 let distToDest = hypot(dx, dy)
-                let basePxSpeed = max(145.0, Double(spanLen) * u.moveSpeedNorm * (lane.moraleBoostRemaining > 0 ? 2.1 : 1.75))
+                let basePxSpeed = max(185.0, Double(spanLen) * u.moveSpeedNorm * (lane.moraleBoostRemaining > 0 ? 2.25 : 1.95))
                 let moveStep = CGFloat(basePxSpeed * dt)
                 if distToDest > 2.0 {
                     let ratio = min(1.0, moveStep / distToDest)

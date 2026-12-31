@@ -849,6 +849,74 @@ private final class AutoChessMapMirrorTarget: NSObject {
 
 // MARK: - Live Campaign Sandbox & Auto-March Overlays
 
+/// Frame-rate-independent smooth 3D camera follower (avoids quantized SwiftUI `.task` stepping).
+private final class AutoChessSmoothCameraTracker {
+    var target: SIMD2<Float>?
+    var distance: Float?
+    var lastTime: TimeInterval?
+
+    func step(desired: AutoChessVoxelCamera, now: Date) -> AutoChessVoxelCamera {
+        let tNow = now.timeIntervalSinceReferenceDate
+        let dt: Double
+        if let prev = lastTime {
+            dt = min(0.08, max(0.008, tNow - prev))
+        } else {
+            dt = 1.0 / 30.0
+        }
+        lastTime = tNow
+        guard let curT = target, let curD = distance else {
+            target = desired.target
+            distance = desired.distance
+            return desired
+        }
+        let alpha = Float(1.0 - exp(-dt * 4.5))
+        let nextT = curT + (desired.target - curT) * alpha
+        let nextD = curD + (desired.distance - curD) * alpha
+        target = nextT
+        distance = nextD
+        return AutoChessVoxelCamera(target: nextT, distance: nextD)
+    }
+}
+
+/// Reusable 3D voxel node emblem matching the storybook dungeon/meadow aesthetic (replaces mismatched emoji!).
+struct StorybookMapNodeIcon: View {
+    let kind: AutoChessMapNodeKind
+    var size: CGFloat = 22
+
+    static func glyph(for kind: AutoChessMapNodeKind) -> VoxelSpriteBaker.VoxelUIIconKind {
+        switch kind {
+        case .treasure: return .chestClosed
+        case .forge: return .hammer
+        case .caravan: return .minionEgg
+        case .shrine: return .battery
+        case .pavilion: return .blessing
+        case .waystone: return .quizScroll
+        case .battleGate: return .crossedSwords
+        case .showdownGate: return .arenaBanner
+        case .finalBoss: return .crown
+        case .camp: return .star
+        }
+    }
+
+    var body: some View {
+        StorybookVoxelGlyph(kind: Self.glyph(for: kind), size: size)
+    }
+}
+
+func autoChessNodeMicroRewardTag(_ kind: AutoChessMapNodeKind) -> (symbol: String, text: String, tint: Color)? {
+    switch kind {
+    case .treasure: return ("star.fill", "+2", MiniGamePalette.goldBright)
+    case .forge: return ("hammer.fill", "+1", Color(red: 1.0, green: 0.66, blue: 0.30))
+    case .caravan: return ("pawprint.fill", "+1", Color(red: 0.36, green: 0.88, blue: 0.65))
+    case .shrine: return ("bolt.fill", "+1", StorybookUI.auroraCyan)
+    case .pavilion: return ("sparkles", "祝福", Color(red: 0.82, green: 0.68, blue: 1.0))
+    case .waystone: return ("questionmark.circle.fill", "特技", Color(red: 0.42, green: 0.90, blue: 0.94))
+    case .battleGate: return ("flame.fill", "狂暴", Color(red: 1.0, green: 0.48, blue: 0.30))
+    case .showdownGate, .finalBoss: return ("crown.fill", "2★", MiniGamePalette.goldBright)
+    case .camp: return nil
+    }
+}
+
 struct AutoChessWorldMapView: View {
     @ObservedObject var autoChess: AutoChessCoordinator
     var teacherPreview: Bool = false
@@ -856,8 +924,7 @@ struct AutoChessWorldMapView: View {
     /// Optional pre-rendered Metal world image used by silent offscreen visual audit snapshots.
     var staticBackdropOverride: UIImage? = nil
 
-    @State private var smoothCamTarget: SIMD2<Float>? = nil
-    @State private var smoothCamDistance: Float? = nil
+    @State private var camTracker = AutoChessSmoothCameraTracker()
 
     static func computeBeacons(
         autoChess: AutoChessCoordinator,
@@ -942,7 +1009,7 @@ struct AutoChessWorldMapView: View {
 
         if autoChess.marchActive {
             let elapsed = max(0, now.timeIntervalSince(autoChess.marchStartedAt))
-            let p = min(1.0, elapsed / 1.25)
+            let p = min(1.0, elapsed / 1.65)
             let eased = p * p * (3.0 - 2.0 * p)
             let focusXY: SIMD2<Float> = {
                 if let sanctum = topology.nodes.first(where: { $0.role == .showdown || $0.role == .finalBoss }),
@@ -969,7 +1036,7 @@ struct AutoChessWorldMapView: View {
                     let aID = seq.pathNodeIDs[prog.hopIndex]
                     let bID = seq.pathNodeIDs[min(seq.pathNodeIDs.count - 1, prog.hopIndex + 1)]
                     let segPts = elevationMap.roadPolylineWorldPoints(nodeIDs: [aID, bID], topology: topology)
-                    let u = min(1.0, prog.hopLocalT / 0.78)
+                    let u = min(1.0, prog.hopLocalT / 0.84)
                     let eased = u * u * (3.0 - 2.0 * u)
                     if segPts.count >= 2 {
                         let exact = eased * Double(segPts.count - 1)
@@ -1051,17 +1118,10 @@ struct AutoChessWorldMapView: View {
                     state: state,
                     now: now
                 )
-                // Instant exact match for static audit frames; silky damping for live auto-follow!
-                let liveCam: AutoChessVoxelCamera = {
-                    if staticBackdropOverride != nil {
-                        return desiredCam
-                    }
-                    let curT = smoothCamTarget ?? desiredCam.target
-                    let curD = smoothCamDistance ?? desiredCam.distance
-                    let nextT = curT + (desiredCam.target - curT) * 0.24
-                    let nextD = curD + (desiredCam.distance - curD) * 0.24
-                    return AutoChessVoxelCamera(target: nextT, distance: nextD)
-                }()
+                // Instant exact match for static audit frames; silky exponential damping for live auto-follow!
+                let liveCam: AutoChessVoxelCamera = staticBackdropOverride != nil
+                    ? desiredCam
+                    : camTracker.step(desired: desiredCam, now: now)
                 let _ = { autoChess.lastRenderedMapCamera = liveCam }()
 
                 let selectedSet: Set<String> = {
@@ -1169,21 +1229,21 @@ struct AutoChessWorldMapView: View {
                             .position(x: 640, y: 182)
                         case .hopping(let start):
                             let hopAge = max(0, now.timeIntervalSince(start))
-                            if hopAge < 0.18 {
+                            if hopAge < 0.36 {
                                 AutoChessDiceRollMedallion(
                                     teamIndex: seq.teamIndex,
                                     isTeamMode: state.config.mode.isTeamMode,
                                     face: seq.face,
-                                    age: 0.72,
-                                    fadeOut: max(0, 1.0 - hopAge / 0.18)
+                                    age: 1.25,
+                                    fadeOut: max(0, 1.0 - hopAge / 0.36)
                                 )
-                                .position(x: 640, y: 152 - CGFloat(hopAge * 90))
+                                .position(x: 640, y: 156 - CGFloat(hopAge * 52))
                             }
                         case .landingReveal(let start):
                             if let wp = elevationMap.nodeWorldPoint(nodeID: seq.landedNodeID) {
                                 let sp = liveCam.worldToScreen(wp + SIMD3<Float>(0, 1.8, 5.2))
                                 let cx = max(180, min(1100, sp.x))
-                                let cy = max(132, min(510, sp.y - 38))
+                                let cy = max(124, min(500, sp.y - 54))
                                 AutoChessLandingCallout(
                                     teamIndex: seq.teamIndex,
                                     isTeamMode: state.config.mode.isTeamMode,
@@ -1200,20 +1260,6 @@ struct AutoChessWorldMapView: View {
                 }
                 .frame(width: 1280, height: 720)
                 .clipped()
-                .onChange(of: desiredCam.target) { _ in
-                    if smoothCamTarget == nil { smoothCamTarget = desiredCam.target }
-                }
-                .onAppear {
-                    smoothCamTarget = desiredCam.target
-                    smoothCamDistance = desiredCam.distance
-                }
-                .task(id: "\(Int(desiredCam.target.x * 2)):\(Int(desiredCam.target.y * 2)):\(Int(desiredCam.distance)):\(autoChess.marchActive)") {
-                    guard staticBackdropOverride == nil else { return }
-                    let curT = smoothCamTarget ?? desiredCam.target
-                    let curD = smoothCamDistance ?? desiredCam.distance
-                    smoothCamTarget = curT + (desiredCam.target - curT) * 0.35
-                    smoothCamDistance = curD + (desiredCam.distance - curD) * 0.35
-                }
                 .overlay(alignment: .top) {
                     VStack(spacing: 8) {
                         if let board = state.mapBoard, !autoChess.marchActive {
@@ -1281,7 +1327,7 @@ private struct AutoChessExpeditionNodeBadges: View {
 
     var body: some View {
         let time = now.timeIntervalSinceReferenceDate
-        let pulse = 0.5 + 0.5 * sin(time * 5.2)
+        let pulse = 0.5 + 0.5 * sin(time * 2.8)
         let seqHidingFuture: Bool = {
             guard let seq = sequence else { return false }
             switch seq.phase {
@@ -1297,7 +1343,7 @@ private struct AutoChessExpeditionNodeBadges: View {
                     for nid in seq.pathNodeIDs.dropFirst() {
                         if case .hopping = seq.phase {
                             let p = seq.hopProgress(at: now)
-                            if let idx = seq.pathNodeIDs.firstIndex(of: nid), idx > p.hopIndex + (p.hopLocalT >= 0.78 ? 1 : 0) {
+                            if let idx = seq.pathNodeIDs.firstIndex(of: nid), idx > p.hopIndex + (p.hopLocalT >= 0.84 ? 1 : 0) {
                                 set.remove(nid)
                             }
                         } else {
@@ -1351,28 +1397,44 @@ private struct AutoChessExpeditionNodeBadges: View {
                             let tint = choiceTints[forkIdx % choiceTints.count]
                             let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
                             let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
-                            ZStack {
-                                Circle()
-                                    .stroke(MiniGamePalette.goldBright.opacity(0.65 + 0.35 * pulse), lineWidth: 3)
-                                    .frame(width: 50 + CGFloat(pulse * 8), height: 50 + CGFloat(pulse * 8))
-                                Circle()
-                                    .fill(tint.opacity(0.96))
-                                    .frame(width: 44, height: 44)
-                                    .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.2))
-                                    .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                                Text(node.kind.icon)
-                                    .font(.system(size: 19))
-                                Text(num)
-                                    .font(.system(size: 12, weight: .black, design: .rounded))
-                                    .foregroundStyle(StorybookUI.ink)
-                                    .frame(width: 19, height: 19)
-                                    .background(MiniGamePalette.goldBright, in: Circle())
-                                    .overlay(Circle().stroke(.white, lineWidth: 1))
-                                    .offset(x: -16, y: -15)
+                            let cue = autoChessNodeMicroRewardTag(node.kind)
+                            VStack(spacing: 3) {
+                                ZStack {
+                                    Circle()
+                                        .stroke(MiniGamePalette.goldBright.opacity(0.65 + 0.35 * pulse), lineWidth: 3)
+                                        .frame(width: 54 + CGFloat(pulse * 8), height: 54 + CGFloat(pulse * 8))
+                                    Circle()
+                                        .fill(LinearGradient(colors: [tint.opacity(0.96), StorybookUI.woodBottom.opacity(0.95)], startPoint: .top, endPoint: .bottom))
+                                        .frame(width: 48, height: 48)
+                                        .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.3))
+                                        .shadow(color: .black.opacity(0.48), radius: 6, y: 2)
+                                    StorybookMapNodeIcon(kind: node.kind, size: 30)
+                                    Text(num)
+                                        .font(.system(size: 12, weight: .black, design: .rounded))
+                                        .foregroundStyle(StorybookUI.ink)
+                                        .frame(width: 19, height: 19)
+                                        .background(MiniGamePalette.goldBright, in: Circle())
+                                        .overlay(Circle().stroke(.white, lineWidth: 1))
+                                        .offset(x: -18, y: -17)
+                                }
+                                if let cue {
+                                    HStack(spacing: 2.5) {
+                                        Image(systemName: cue.symbol)
+                                            .font(.system(size: 9.5, weight: .black))
+                                            .foregroundStyle(cue.tint)
+                                        Text(cue.text)
+                                            .font(.system(size: 10.5, weight: .black, design: .rounded))
+                                            .foregroundStyle(.white)
+                                    }
+                                    .padding(.horizontal, 6.5).padding(.vertical, 2)
+                                    .background(StorybookUI.woodSurface, in: Capsule())
+                                    .overlay(Capsule().stroke(cue.tint.opacity(0.85), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.42), radius: 3, y: 1)
+                                }
                             }
-                            .position(x: badgePt.x, y: max(92, min(580, badgePt.y)))
+                            .position(x: badgePt.x, y: max(100, min(574, badgePt.y)))
                         } else if let stepNum = hopStepNum, let hs = hopState {
-                            let passed = stepNum <= hs.hopIdx + (hs.localT >= 0.78 ? 1 : 0)
+                            let passed = stepNum <= hs.hopIdx + (hs.localT >= 0.84 ? 1 : 0)
                             let isCurrentTarget = stepNum == hs.hopIdx + 1 && !passed
                             let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.2, 4.0))
                             ZStack {
@@ -1411,31 +1473,29 @@ private struct AutoChessExpeditionNodeBadges: View {
                                     if isReachable {
                                         Circle()
                                             .stroke(MiniGamePalette.goldBright.opacity(0.42 + 0.45 * pulse), lineWidth: 2.2)
-                                            .frame(width: 30 + CGFloat(pulse * 7), height: 30 + CGFloat(pulse * 7))
+                                            .frame(width: 36 + CGFloat(pulse * 7), height: 36 + CGFloat(pulse * 7))
                                     }
                                     Group {
                                         if visited {
                                             Image(systemName: "checkmark")
-                                                .font(.system(size: 11, weight: .black))
+                                                .font(.system(size: 11.5, weight: .black))
                                                 .foregroundStyle(StorybookUI.parchmentTop.opacity(0.76))
                                         } else {
-                                            Text(node.kind.icon)
-                                                .font(.system(size: 12.5, weight: .black))
-                                                .foregroundStyle(.white)
+                                            StorybookMapNodeIcon(kind: node.kind, size: 22)
                                         }
                                     }
-                                    .frame(width: 27, height: 27)
+                                    .frame(width: 32, height: 32)
                                     .background(
-                                        visited ? StorybookUI.woodBottom.opacity(0.56) : nodeAccent(node.kind).opacity(0.94),
+                                        visited ? StorybookUI.woodBottom.opacity(0.56) : nodeAccent(node.kind).opacity(0.92),
                                         in: Circle()
                                     )
                                     .overlay(
                                         Circle().stroke(
                                             visited ? Color.white.opacity(0.28) : (isReachable ? MiniGamePalette.goldBright : StorybookUI.bronzeRim),
-                                            lineWidth: isReachable ? 1.9 : 1.5
+                                            lineWidth: isReachable ? 2.0 : 1.6
                                         )
                                     )
-                                    .shadow(color: .black.opacity(0.36), radius: 3.5, y: 1.5)
+                                    .shadow(color: .black.opacity(0.40), radius: 4, y: 1.5)
                                 }
                                 .opacity(Double(edgeOpacity))
                                 .position(x: badgePt.x, y: badgePt.y)
@@ -1513,10 +1573,14 @@ private struct AutoChessExpeditionMilestoneStrip: View {
         HStack(spacing: 8) {
             // Shared Combined Roll Counter -> Triggers All-Team Battle!
             HStack(spacing: 6) {
-                Image(systemName: battleReady ? "flame.fill" : "shield.lefthalf.filled")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(battleReady ? StorybookUI.ink : MiniGamePalette.goldBright)
-                Text(battleReady ? "!" : "\(rollsNow)/\(rollsGoal)")
+                if battleReady {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(StorybookUI.ink)
+                } else {
+                    StorybookVoxelGlyph(kind: .crossedSwords, size: 17)
+                }
+                Text(battleReady ? "GO!" : "\(rollsNow)/\(rollsGoal)")
                     .font(.system(size: 12, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(battleReady ? StorybookUI.ink : StorybookUI.parchmentTop)
@@ -1545,9 +1609,16 @@ private struct AutoChessExpeditionMilestoneStrip: View {
             ForEach(engine.activeTeamIndices, id: \.self) { tIdx in
                 if let prog = board.teamProgress[tIdx] {
                     let isTeam = engine.state.config.mode.isTeamMode
+                    let isActiveTurn = isTeam && board.activeTurnTeamIndex == tIdx && !battleReady
                     let tint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : StorybookUI.bronzeRim
                     let stepsIntoMilestone = prog.totalSteps % 4
                     HStack(spacing: 7) {
+                        if isActiveTurn {
+                            Circle()
+                                .fill(MiniGamePalette.goldBright)
+                                .frame(width: 6.5, height: 6.5)
+                                .shadow(color: MiniGamePalette.goldBright, radius: 4)
+                        }
                         if isTeam {
                             StorybookTeamCrest(teamIndex: tIdx, size: 13)
                         } else {
@@ -1584,8 +1655,8 @@ private struct AutoChessExpeditionMilestoneStrip: View {
                     }
                     .padding(.horizontal, 11).padding(.vertical, 5)
                     .background(StorybookUI.woodSurface, in: Capsule())
-                    .overlay(Capsule().stroke(prog.actionPoints > 0 ? tint.opacity(0.95) : StorybookUI.bronzeSoft, lineWidth: 1.3))
-                    .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
+                    .overlay(Capsule().stroke(isActiveTurn ? MiniGamePalette.goldBright : (prog.actionPoints > 0 ? tint.opacity(0.95) : StorybookUI.bronzeSoft), lineWidth: isActiveTurn ? 2.1 : 1.3))
+                    .shadow(color: isActiveTurn ? MiniGamePalette.goldBright.opacity(0.35) : .black.opacity(0.32), radius: isActiveTurn ? 7 : 5, y: 2)
                 }
             }
         }
@@ -1601,11 +1672,11 @@ private struct AutoChessDiceRollMedallion: View {
     let fadeOut: Double
 
     var body: some View {
-        let locked = age >= 0.46
-        let displayNum: Int = locked ? face.dieNumber : (Int(age * 16.0) % 4) + 1
+        let locked = age >= 0.68
+        let displayNum: Int = locked ? face.dieNumber : (Int(age * 9.0) % 4) + 1
         let tColor = isTeamMode ? AutoChessTeamTheme.color(for: teamIndex) : GameTheme.primary
-        let spinDeg: Double = locked ? 0 : sin(age * 28.0) * 18.0
-        let lockPop: CGFloat = locked ? (1.0 + CGFloat(max(0, 1.0 - (age - 0.46) / 0.22)) * 0.24) : 1.0
+        let spinDeg: Double = locked ? 0 : sin(age * 16.0) * 14.0
+        let lockPop: CGFloat = locked ? (1.0 + CGFloat(max(0, 1.0 - (age - 0.68) / 0.30)) * 0.24) : 1.0
 
         ZStack {
             if locked {
@@ -1629,7 +1700,7 @@ private struct AutoChessDiceRollMedallion: View {
                         .foregroundStyle(locked ? StorybookUI.ink : tColor)
                 }
                 .rotationEffect(.degrees(spinDeg))
-                .rotation3DEffect(.degrees(locked ? 0 : age * 640), axis: (x: 0.35, y: 1.0, z: 0.1), perspective: 0.5)
+                .rotation3DEffect(.degrees(locked ? 0 : age * 380), axis: (x: 0.35, y: 1.0, z: 0.1), perspective: 0.5)
 
                 if locked, let tag = face.specialTag {
                     Text(tag)
@@ -1660,11 +1731,11 @@ private struct AutoChessLandingCallout: View {
     let age: TimeInterval
 
     var body: some View {
-        let pop: CGFloat = age < 0.22 ? (0.76 + CGFloat(age / 0.22) * 0.28) : 1.0
-        let alpha: Double = age > 1.70 ? max(0, 1.0 - (age - 1.70) / 0.35) : 1.0
+        let pop: CGFloat = age < 0.34 ? (0.80 + CGFloat(age / 0.34) * 0.22) : 1.0
+        let alpha: Double = age > 2.85 ? max(0, 1.0 - (age - 2.85) / 0.55) : 1.0
         HStack(spacing: 6) {
             if isTeamMode { StorybookTeamCrest(teamIndex: teamIndex, size: 16) }
-            Text(nodeKind.icon).font(.system(size: 18))
+            StorybookMapNodeIcon(kind: nodeKind, size: 26)
             ForEach(Array(rewardBadges.prefix(4).enumerated()), id: \.offset) { _, b in
                 let c = Color(red: Double((b.tintHex >> 16) & 0xFF) / 255, green: Double((b.tintHex >> 8) & 0xFF) / 255, blue: Double(b.tintHex & 0xFF) / 255)
                 HStack(spacing: 3) {
@@ -1801,18 +1872,18 @@ struct AutoChessWorldSquadOverlay: View {
             return (SIMD3(wx, wy, wz), Float(sin(time * 0.7 + Double(globalIndex)) * 0.14), bounce, isMoving)
         }
 
-        // Strict 4-beat movement choreography — ZERO premature teleporting!
+        // Strict 4-beat movement choreography — gentle storybook walking pace, zero teleporting!
         if !autoChess.marchActive, let seq = autoChess.mapTurnSequence, seq.teamIndex == lane {
             switch seq.phase {
             case .rollingDice:
                 let startID = seq.pathNodeIDs.first ?? seq.landedNodeID
-                let bob = Float(abs(sin(time * 13.0 + Double(globalIndex))) * 0.36)
-                return partyFormation(nodeID: startID, bounce: bob, isMoving: true)
+                let bob = Float(max(0, sin(time * 3.0 + Double(globalIndex))) * 0.10)
+                return partyFormation(nodeID: startID, bounce: bob, isMoving: false)
 
             case .hopping(let start):
                 if seq.pathNodeIDs.count >= 2 {
                     let hops = seq.pathNodeIDs.count - 1
-                    let stagger = Double(localIndex) * 0.045
+                    let stagger = Double(localIndex) * 0.08
                     let elapsed = max(0, now.timeIntervalSince(start) - stagger)
                     let hopDur = AutoChessMapTurnSequence.hopDuration
                     let clamped = min(Double(hops) * hopDur - 0.0001, max(0, elapsed))
@@ -1822,7 +1893,8 @@ struct AutoChessWorldSquadOverlay: View {
                     let bID = seq.pathNodeIDs[h + 1]
                     let segPts = elevationMap.roadPolylineWorldPoints(nodeIDs: [aID, bID], topology: topology)
                     if segPts.count >= 2 {
-                        let airT = min(1.0, u / 0.78)
+                        let moveFrac = 0.84
+                        let airT = min(1.0, u / moveFrac)
                         let eased = airT * airT * (3.0 - 2.0 * airT)
                         func sampleSeg(_ t: Double) -> SIMD3<Float> {
                             let exact = t * Double(segPts.count - 1)
@@ -1831,37 +1903,37 @@ struct AutoChessWorldSquadOverlay: View {
                             return segPts[i0] + (segPts[i0 + 1] - segPts[i0]) * f
                         }
                         let roadPt = sampleSeg(eased)
-                        let aheadPt = sampleSeg(min(1.0, eased + 0.04))
+                        let aheadPt = sampleSeg(min(1.0, eased + 0.08))
                         let dx = aheadPt.x - roadPt.x
                         let dy = aheadPt.y - roadPt.y
                         let len = max(0.01, hypot(dx, dy))
                         let sideX = -dy / len, sideY = dx / len
                         let lateral: Float = (localIndex % 2 == 0 ? -1 : 1) * (laneCount > 1 ? 0.95 : 0)
-                        let bob: Float = u < 0.78
-                            ? Float(sin(airT * .pi) * 2.15)
-                            : Float(sin(((u - 0.78) / 0.22) * .pi) * 0.28)
+                        let bob: Float = u < moveFrac
+                            ? Float(abs(sin(airT * .pi * 3.0)) * 0.28 + sin(airT * .pi) * 0.34)
+                            : Float(sin(((u - moveFrac) / (1.0 - moveFrac)) * .pi) * 0.12)
                         let facing: Float = len > 0.01 ? (atan2(dy, dx) + Float.pi * 0.5) : 0
-                        return (SIMD3(roadPt.x + sideX * lateral, roadPt.y + sideY * lateral, roadPt.z), facing, bob, true)
+                        return (SIMD3(roadPt.x + sideX * lateral, roadPt.y + sideY * lateral, roadPt.z), facing, bob, u < moveFrac)
                     }
                 }
 
             case .awaitingFork:
                 let forkID = seq.pathNodeIDs.last ?? seq.landedNodeID
-                let bob = Float(abs(sin(time * 4.5 + Double(globalIndex))) * 0.16)
+                let bob = Float(abs(sin(time * 2.8 + Double(globalIndex))) * 0.10)
                 return partyFormation(nodeID: forkID, bounce: bob, isMoving: false)
 
             case .landingReveal(let start):
                 let age = max(0, now.timeIntervalSince(start))
-                let celeb: Float = age < 0.48 ? Float(abs(sin((age / 0.24) * .pi)) * 0.85) : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
-                return partyFormation(nodeID: seq.landedNodeID, bounce: celeb, isMoving: age < 0.48)
+                let celeb: Float = age < 0.76 ? Float(abs(sin((age / 0.38) * .pi)) * 0.46) : Float(max(0, sin(time * 2.0 + Double(globalIndex))) * 0.08)
+                return partyFormation(nodeID: seq.landedNodeID, bounce: celeb, isMoving: false)
             }
         }
 
         // Cozy party formation in world units right inside the node plateau terrace!
         let curID = state.mapBoard?.teamProgress[lane]?.currentNodeID ?? 0
         let rallyHop: Float = autoChess.marchActive
-            ? Float(abs(sin(time * 14 + Double(globalIndex))) * 0.42)
-            : Float(max(0, sin(time * 2.4 + Double(globalIndex))) * 0.08)
+            ? Float(abs(sin(time * 5.0 + Double(globalIndex))) * 0.18)
+            : Float(max(0, sin(time * 2.0 + Double(globalIndex))) * 0.08)
         return partyFormation(nodeID: curID, bounce: rallyHop, isMoving: autoChess.marchActive)
     }
 }
@@ -1920,7 +1992,7 @@ private struct AutoChessMapRouteOverlay: View {
                     p.move(to: pts[0])
                     for q in pts.dropFirst() { p.addLine(to: q) }
                     let c = choiceColors[idx % choiceColors.count]
-                    let dashOff = -CGFloat((time * 42.0).truncatingRemainder(dividingBy: 26))
+                    let dashOff = -CGFloat((time * 14.0).truncatingRemainder(dividingBy: 26))
                     ctx.stroke(p, with: .color(c.opacity(0.32)), style: StrokeStyle(lineWidth: 14, lineCap: .round, lineJoin: .round))
                     ctx.stroke(p, with: .color(Color.black.opacity(0.55)), style: StrokeStyle(lineWidth: 7.5, lineCap: .round, lineJoin: .round, dash: [11, 8], dashPhase: dashOff))
                     ctx.stroke(p, with: .color(Color(red: 1.0, green: 0.94, blue: 0.56).opacity(0.96)), style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round, dash: [11, 8], dashPhase: dashOff))
@@ -1943,7 +2015,7 @@ private struct AutoChessMapRouteOverlay: View {
                let destWP = elevationMap.nodeWorldPoint(nodeID: seq.landedNodeID) {
                 let dc = camera.worldToScreen(destWP)
                 let age = max(0, now.timeIntervalSince(start))
-                let pulseR = CGFloat(6.0 * sin(age * 6.0))
+                let pulseR = CGFloat(6.0 * sin(age * 3.2))
                 let rx: CGFloat = 52 + pulseR, ry: CGFloat = 27 + pulseR * 0.52
                 let rect = CGRect(x: dc.x - rx, y: dc.y - ry, width: rx * 2, height: ry * 2)
                 ctx.fill(Path(ellipseIn: rect), with: .color(MiniGamePalette.goldBright.opacity(0.22)))
@@ -1967,9 +2039,9 @@ private struct AutoChessMapRouteOverlay: View {
                     } else if h == prog.hopIndex {
                         ctx.stroke(p, with: .color(Color.black.opacity(0.55)), style: StrokeStyle(lineWidth: 6.5, lineCap: .round, dash: [8, 6]))
                         ctx.stroke(p, with: .color(MiniGamePalette.goldBright.opacity(0.94)), style: StrokeStyle(lineWidth: 3.8, lineCap: .round, dash: [8, 6]))
-                        if prog.hopLocalT >= 0.72, let wp = elevationMap.nodeWorldPoint(nodeID: seq.pathNodeIDs[h + 1]) {
+                        if prog.hopLocalT >= 0.84, let wp = elevationMap.nodeWorldPoint(nodeID: seq.pathNodeIDs[h + 1]) {
                             let c = camera.worldToScreen(wp)
-                            let rt = CGFloat((prog.hopLocalT - 0.72) / 0.28)
+                            let rt = CGFloat((prog.hopLocalT - 0.84) / 0.16)
                             let r: CGFloat = 14 + rt * 32
                             let ring = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r * 0.56, width: r * 2, height: r * 1.12))
                             ctx.stroke(ring, with: .color(MiniGamePalette.goldBright.opacity(Double(1.0 - rt) * 0.92)), lineWidth: 3.0)
@@ -1988,7 +2060,7 @@ private struct AutoChessMapRouteOverlay: View {
                   let curNode = board.nodes.first(where: { $0.id == prog.currentNodeID }) else { return }
             let unvisited = curNode.nextIDs.filter { !prog.visitedNodeIDs.contains($0) }
             let targets = unvisited.isEmpty ? curNode.nextIDs : unvisited
-            let dashOff = -CGFloat((time * 18.0).truncatingRemainder(dividingBy: 18))
+            let dashOff = -CGFloat((time * 10.0).truncatingRemainder(dividingBy: 18))
             for nid in targets.prefix(3) {
                 let pts = elevationMap.roadPolylineWorldPoints(nodeIDs: [curNode.id, nid], topology: topology).map { camera.worldToScreen($0) }
                 guard pts.count >= 2 else { continue }
@@ -3168,16 +3240,16 @@ enum AutoChessVisualAudit {
         coord.mapDiceDisplayFace = nil
         coord.mapDiceRollAt = nil
         coord.activeLootFlies = [
-            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: lootNow.addingTimeInterval(-0.96), delay: 0),
-            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: lootNow.addingTimeInterval(-0.96), delay: 0)
+            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: lootNow.addingTimeInterval(-2.65), delay: 0),
+            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: lootNow.addingTimeInterval(-2.65), delay: 0)
         ]
         savePNG(renderStageImage(staticBackdrop: lootSnap), name: "21_loot_fly_showcase.png")
 
-        // 27. Metallic Foil Booster Pack Stage (left: SSR pack mid-rip at 0.39s, right: sealed SR foil pack at 0.14s!)
+        // 27. Metallic Foil Booster Pack Stage (left: SSR card pulling UP out of open pouch at 1.66s, right: SR pack mid-rip at 0.96s!)
         let packNow = Date()
         coord.activeLootFlies = [
-            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: packNow.addingTimeInterval(-0.39), delay: 0),
-            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: packNow.addingTimeInterval(-0.14), delay: 0)
+            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: packNow.addingTimeInterval(-1.66), delay: 0),
+            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: packNow.addingTimeInterval(-0.96), delay: 0)
         ]
         savePNG(renderStageImage(staticBackdrop: lootSnap), name: "27_loot_pack_rip_stage.png")
         coord.activeLootFlies.removeAll()
@@ -3264,7 +3336,7 @@ enum AutoChessVisualAudit {
                 milestoneClaimed: false, awaitingForkNodeIDs: [], remainingStepsAtFork: 0,
                 triggeredSkill: nil, battleTriggered: false,
                 rollsInCycle: hopRes.rollsInCycle, rollsToTriggerBattle: hopRes.rollsToTriggerBattle,
-                phase: .rollingDice(startedAt: Date().addingTimeInterval(-0.56))
+                phase: .rollingDice(startedAt: Date().addingTimeInterval(-0.82))
             )
             let topo24 = AutoChessWorldTopology.build(config: cfg18, board: eng.state.mapBoard)
             coord.mapTurnSequence = beatBase
@@ -3272,10 +3344,10 @@ enum AutoChessVisualAudit {
             savePNG(renderStageImage(staticBackdrop: snap24), name: "24_world_dice_tumble_beat1.png")
 
             var hoppingSeq = beatBase
-            hoppingSeq.phase = .hopping(startedAt: Date().addingTimeInterval(-0.22))
+            hoppingSeq.phase = .hopping(startedAt: Date().addingTimeInterval(-0.48))
             coord.mapTurnSequence = hoppingSeq
             let snap25 = waitMetalSnapshot(topology: topo24, cleared: 0, current: 1)
-            hoppingSeq.phase = .hopping(startedAt: Date().addingTimeInterval(-0.22))
+            hoppingSeq.phase = .hopping(startedAt: Date().addingTimeInterval(-0.48))
             coord.mapTurnSequence = hoppingSeq
             savePNG(renderStageImage(staticBackdrop: snap25), name: "25_world_hopping_step_countdown.png")
             coord.cancelMapSequence()

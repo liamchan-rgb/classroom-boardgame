@@ -123,6 +123,7 @@ struct TeacherBookGrantBar:View {
                 }icon:{Image(systemName:"person.2.fill")}
             }
             .accessibilityLabel("发放对象：已选 \(selected.count) 人")
+            .teacherHoverHint("选择发放对象", "点击打开名单多选或改座号，也可用数字键 1–7 勾选")
                 #if targetEnvironment(macCatalyst)
                 // A popover here shows up empty on the Mac (as the word card did): a sheet there instead.
                 .sheet(isPresented:$picking){
@@ -224,6 +225,7 @@ struct TeacherBookGrantBar:View {
                 }.padding(.horizontal,8).background(GlassFill.field,in:Capsule()).zIndex(1)
                 Button{prepare();game.grantAutoChessScoreFromDraft()}label:{Label("G",systemImage:"star.fill")}
                     .buttonStyle(GlassIconButtonStyle(tint:Color(red:0.84,green:0.56,blue:0.10),prominent:true)).disabled(selected.isEmpty)
+                    .teacherHoverHint("发放积分 (G)", "推动排名、英雄升星与孵化跟班蛋")
 
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"bolt.fill",tint:.orange,amount:$draft.acEnergy){id in dropGrant(id,.acEnergy)}
@@ -231,6 +233,7 @@ struct TeacherBookGrantBar:View {
                 }.padding(.horizontal,8).background(GlassFill.field,in:Capsule()).zIndex(1)
                 Button{prepare();game.grantAutoChessEnergyFromDraft()}label:{Label("M",systemImage:"bolt.fill")}
                     .buttonStyle(GlassIconButtonStyle(tint:.orange)).disabled(selected.isEmpty)
+                    .teacherHoverHint("发放破盾充能 (M)", "上限 3 格，每格提升 Boss 破盾爆发 +60%")
             } else {
                 HStack(spacing:4){
                     GrantDragHandle(systemImage:"figure.walk",tint:GameTheme.primary,amount:$draft.steps){id in dropGrant(id,.steps)}
@@ -258,6 +261,7 @@ struct TeacherBookGrantBar:View {
                 }
             }label:{Label("撤销",systemImage:"arrow.uturn.backward")}
                 .disabled(isAC ? !game.autoChess.canUndo : (!game.backend.canUndoTeacherAction || game.busy))
+                .teacherHoverHint("撤销上一步", "撤回最近一次加分、充能或掷骰操作")
             Spacer(minLength:0)
         }.buttonStyle(GlassIconButtonStyle()).padding(.horizontal,10).padding(.vertical,6).glassPanel(radius:20,padding:0)
             .disabled(players.isEmpty || (!isAC && game.campaign?.isCompleted==true))

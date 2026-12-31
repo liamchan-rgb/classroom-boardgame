@@ -109,7 +109,7 @@ struct AutoChessLootFlyItem: Identifiable, Equatable {
     }
 
     var duration: TimeInterval {
-        isShowcase ? 2.40 : 0.96
+        isShowcase ? 4.35 : 1.35
     }
 
     init(
@@ -142,9 +142,9 @@ struct AutoChessMapTurnSequence: Equatable {
         case landingReveal(startedAt: Date)
     }
 
-    static let diceTumbleDuration: TimeInterval = 0.72
-    static let hopDuration: TimeInterval = 0.56
-    static let landingRevealDuration: TimeInterval = 2.05
+    static let diceTumbleDuration: TimeInterval = 1.25
+    static let hopDuration: TimeInterval = 1.18
+    static let landingRevealDuration: TimeInterval = 3.40
 
     let id: UUID
     let teamIndex: Int
@@ -190,7 +190,7 @@ struct AutoChessMapTurnSequence: Equatable {
             return pathNodeIDs.first ?? landedNodeID
         case .hopping:
             let prog = hopProgress(at: now)
-            let clamped = min(max(0, pathNodeIDs.count - 1), prog.hopIndex + (prog.hopLocalT >= 0.78 ? 1 : 0))
+            let clamped = min(max(0, pathNodeIDs.count - 1), prog.hopIndex + (prog.hopLocalT >= 0.84 ? 1 : 0))
             return pathNodeIDs.indices.contains(clamped) ? pathNodeIDs[clamped] : landedNodeID
         case .awaitingFork:
             return pathNodeIDs.last ?? landedNodeID
@@ -990,14 +990,14 @@ final class AutoChessCoordinator: ObservableObject {
             emitLootFeedback(from: newPrep, originPoint: originScreen)
         }
 
-        // Wait briefly so students admire the landing burst & rewards before quiz/battle cuts in!
+        // Wait so students admire the landing burst & booster-pack card draw before quiz/battle cuts in!
         if let pending = result.triggeredSkill {
-            scheduleMapSeq(0.70) { [weak self] in
+            scheduleMapSeq(newPrep.isEmpty ? 1.15 : 2.10) { [weak self] in
                 guard let self, self.mapTurnSequence?.id == seqID else { return }
                 self.onOpenMapSkillQuizDock?(pending.teamIndex, pending.skill)
             }
         } else if result.battleTriggered {
-            scheduleAutoEnterBattle(after: 1.75, rolls: result.rollsInCycle, target: result.rollsToTriggerBattle)
+            scheduleAutoEnterBattle(after: newPrep.isEmpty ? 2.65 : 4.65, rolls: result.rollsInCycle, target: result.rollsToTriggerBattle)
         }
 
         scheduleMapSeq(AutoChessMapTurnSequence.landingRevealDuration) { [weak self] in
@@ -1044,17 +1044,14 @@ final class AutoChessCoordinator: ObservableObject {
 
         let alreadyInBattle = eng.state.activeBattle.map { !$0.finished } ?? false
         if alreadyInBattle {
-            if !queued.isEmpty {
-                playGroundPrep(events: queued) { [weak self] in
-                    self?.resumeExistingBattle()
-                }
-            } else {
-                resumeExistingBattle()
-            }
+            prepWaterfallActive = false
+            prepWaterfallEvents = []
+            activeLootFlies.removeAll()
+            resumeExistingBattle()
             return
         }
 
-        // Fresh stage: play crisp 1.25s battle-rally zoom on the random map (zero cross-river flying!), then enter 2.5D combat!
+        // Fresh stage: play calm 1.65s battle-rally zoom on the random map (zero cross-river flying!), then enter 3D combat!
         let targetStage = min(eng.state.config.totalStages, max(1, stage ?? eng.state.currentStage))
         pendingBattleStage = targetStage
         pendingBattleKind = kind
@@ -1068,7 +1065,7 @@ final class AutoChessCoordinator: ObservableObject {
             self?.finishMarchAndBeginBattle(queuedPrep: queued)
         }
         marchWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.65, execute: work)
     }
 
     func skipMarch() {
@@ -1100,18 +1097,13 @@ final class AutoChessCoordinator: ObservableObject {
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
         warmSprites()
+        prepWaterfallActive = false
+        prepWaterfallEvents = []
+        activeLootFlies.removeAll()
         choreographer.syncBattleSetup(engine: eng, catalog: catalog)
         saveNow()
-
-        if !queuedPrep.isEmpty {
-            playGroundPrep(events: queuedPrep) { [weak self] in
-                self?.startBattleLoops()
-                self?.statusMessage = "第 \(battle.stage) 关开战！"
-            }
-        } else {
-            startBattleLoops()
-            statusMessage = "第 \(battle.stage) 关开战！"
-        }
+        startBattleLoops()
+        statusMessage = "第 \(battle.stage) 关开战！"
     }
 
     func skipPrepWaterfall() {
@@ -1277,13 +1269,15 @@ final class AutoChessCoordinator: ObservableObject {
         startChoreographerLoop()
         battleTimer?.invalidate()
         lastStepTime = ProcessInfo.processInfo.systemUptime
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.10, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.stepBattleTick()
             }
         }
         RunLoop.main.add(t, forMode: .common)
         battleTimer = t
+        // Advance one small step on frame 0 so melee units engage with zero initial pause!
+        stepBattleTick(forcedDt: 0.06)
     }
 
     private func startChoreographerLoop() {
@@ -1298,13 +1292,13 @@ final class AutoChessCoordinator: ObservableObject {
         choreographerTimer = t
     }
 
-    private func stepBattleTick() {
+    private func stepBattleTick(forcedDt: Double? = nil) {
         guard active, !battlePausedForBook, !prepWaterfallActive, !wheelOpen, !marchActive, !quizRevealing,
               var eng = engine, let battle = eng.state.activeBattle, !battle.finished else {
             return
         }
         let nowUptime = ProcessInfo.processInfo.systemUptime
-        let dt = min(0.5, max(0.05, nowUptime - lastStepTime))
+        let dt = forcedDt ?? min(0.5, max(0.05, nowUptime - lastStepTime))
         lastStepTime = nowUptime
 
         let result = eng.stepBattle(dt: dt * battleSpeed, catalog: catalog)
@@ -2476,7 +2470,7 @@ final class AutoChessCoordinator: ObservableObject {
                 guard let slot = ev.slot, let itemID = ev.itemID ?? h?.equipped[slot] else { continue }
                 let itemName = (try? catalog.item(itemID).name) ?? ev.summary
                 let rank = VoxelGearClassifier.rarityRank(for: itemID)
-                let delay = Double(showcaseCount) * 0.28
+                let delay = Double(showcaseCount) * 0.55
                 showcaseCount += 1
                 queued.append(AutoChessLootFlyItem(
                     studentID: ev.studentID,
@@ -2492,7 +2486,7 @@ final class AutoChessCoordinator: ObservableObject {
                 let slotIdx = min(2, max(0, ev.minionIndex ?? max(0, (h?.minions.count ?? 1) - 1)))
                 let star = max(1, min(3, ev.star ?? 1))
                 let mName = catalog.monsters.first(where: { $0.id == species })?.name ?? species
-                let delay = Double(showcaseCount) * 0.28
+                let delay = Double(showcaseCount) * 0.55
                 showcaseCount += 1
                 queued.append(AutoChessLootFlyItem(
                     studentID: ev.studentID,
@@ -2554,7 +2548,7 @@ final class AutoChessCoordinator: ObservableObject {
             activeLootFlies.removeFirst(activeLootFlies.count - 12)
         }
         for item in queued {
-            let landTime = item.delay + item.duration - 0.08
+            let landTime = item.delay + item.duration - 0.10
             let removeTime = item.delay + item.duration + 0.55
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landTime)) { [weak self] in
                 self?.recentSlotLandings[item.anchorKey] = Date()

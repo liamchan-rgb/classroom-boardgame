@@ -565,31 +565,8 @@ struct AutoChessStageView: View {
             )
         }()
 
-        // 3D Prep Waterfall Actors (dropping & merging minions)
-        var voxelPrep: [VoxelCombatPrepActor] = []
-        if prepWaterfallActive, let prep = choreographer.groundPrep {
-            let age = max(0, now.timeIntervalSince(prep.startedAt))
-            for item in prep.items {
-                switch item.kind {
-                case .dropMinion(let species, let star, _, let target):
-                    if age >= 0 && age < 1.3 {
-                        let k = Float(min(1.0, age / 0.55))
-                        let wz = (1.0 - k * k) * 9.5
-                        voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: target, worldZ: wz, scale: 0.26 * (star >= 3 ? 1.15 : 1.0), isMergeFlash: false, mergeProgress: 0))
-                    }
-                case .mergeMinion(let species, let star, _, let pos):
-                    if age >= 1.1 && age < 2.5 {
-                        let local = age - 1.1
-                        if local < 0.35 {
-                            voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: pos, worldZ: 1.0, scale: 0.28, isMergeFlash: true, mergeProgress: Float(local / 0.35)))
-                        } else {
-                            voxelPrep.append(VoxelCombatPrepActor(id: item.id.uuidString, species: species, screenPos: pos, worldZ: 0.4, scale: 0.34 * (star >= 3 ? 1.2 : 1.05), isMergeFlash: false, mergeProgress: 1))
-                        }
-                    }
-                default: break
-                }
-            }
-        }
+        // Battle-start giant 3D prep actors removed so combat opens immediately and cleanly.
+        let voxelPrep: [VoxelCombatPrepActor] = []
 
         // 3D Parabolic Projectiles
         let voxelProjectiles: [VoxelCombatProjectileActor] = choreographer.projectiles.compactMap { pj in
@@ -992,12 +969,6 @@ private struct AutoChessStageObservedCanvas: View {
                 }
 
                 // 3D Voxel Metal engine renders arena atmosphere & tilt-shift directly (no 2D foreground leaves!)
-
-                // Ground 4-Second Prep Waterfall Show (NO dark modal box!)
-                if autoChess.prepWaterfallActive, let prep = choreographer.groundPrep {
-                    AutoChessGroundPrepOverlay(prep: prep, catalog: autoChess.catalog, camera: combatCamera, now: now)
-                        .zIndex(900)
-                }
 
                 // Final Boss Live Multi-Color Damage Share Tug-of-War Bar with Sparks
                 if let battle, battle.kind == .finalBoss, isTeam {
@@ -2543,91 +2514,6 @@ private struct AutoChessStageObservedCanvas: View {
 
 // MARK: - Real 3D Perspective Boss Pixel Shield Renderer (`back` + `front`)
 
-// MARK: - Ground 4-Second Prep Waterfall Show (Zero Black Modal Boxes)
-
-private struct AutoChessGroundPrepOverlay: View {
-    let prep: AutoChessGroundPrepState
-    let catalog: GameCatalog
-    let camera: VoxelCombatCamera
-    let now: Date
-
-    var body: some View {
-        let age = max(0, now.timeIntervalSince(prep.startedAt))
-
-        ZStack {
-
-            ForEach(prep.items) { item in
-                switch item.kind {
-                case .dropMinion(_, let star, let ownerName, let target):
-                    if age >= 0 && age < 1.3 {
-                        let k = Float(min(1.0, age / 0.55))
-                        let wp = AutoChessCombatProjection.screenToWorld(target, z: 0)
-                        let sPt = camera.worldToScreen(SIMD3(wp.x, wp.y, (1.0 - k * k) * 9.5 + 3.2))
-                        Text("\(ownerName) +\(star)★")
-                            .font(.system(size: 11, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.orange, in: Capsule())
-                            .position(x: sPt.x, y: sPt.y)
-                    }
-
-                case .mergeMinion(_, let star, let ownerName, let pos):
-                    if age >= 1.1 && age < 2.5 {
-                        let local = age - 1.1
-                        if local >= 0.35 {
-                            Text("✨ \(ownerName) \(star)★ 合体!")
-                                .font(.system(size: 14, weight: .black, design: .rounded))
-                                .foregroundStyle(.yellow)
-                                .padding(.horizontal, 10).padding(.vertical, 3)
-                                .background(.black.opacity(0.75), in: Capsule())
-                                .position(x: pos.x, y: pos.y - 54)
-                        }
-                    }
-
-                case .starUpHero(_, let summary, let pos):
-                    if age >= 2.2 && age < 3.4 {
-                        Text("🌟 \(summary)")
-                            .font(.system(size: 14, weight: .black, design: .rounded))
-                            .foregroundStyle(.yellow)
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(.black.opacity(0.78), in: Capsule())
-                            .position(x: pos.x, y: pos.y - 108)
-                    }
-
-                case .flyGear(let itemID, let summary, let from, let to):
-                    if age >= 2.2 && age < 3.4 {
-                        let k = CGFloat(min(1.0, (age - 2.2) / 0.45))
-                        let x = from.x + (to.x - from.x) * k
-                        let y = from.y + (to.y - from.y) * k - sin(k * .pi) * 60
-                        VStack(spacing: 2) {
-                            PixelItemIconView(itemID: itemID, item: try? catalog.item(itemID), size: 38)
-                            if k >= 0.95 {
-                                Text(summary)
-                                    .font(.system(size: 11, weight: .black))
-                                    .foregroundStyle(.cyan)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(.black.opacity(0.72), in: Capsule())
-                            }
-                        }
-                        .position(x: x, y: y)
-                    }
-
-                case .synergyFlash(let summary):
-                    if age >= 3.1 {
-                        Text("🔥 \(summary)")
-                            .font(.system(size: 16, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(Color.purple.opacity(0.88), in: Capsule())
-                            .position(x: 640, y: 150)
-                    }
-                }
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
 // MARK: - Bank Quiz Card Overlay on TV (Styled 1:1 with native `MeadowQuizCard`, supports Tab compact toggle!)
 
 struct AutoChessQuizTVCard: View {
@@ -3549,6 +3435,7 @@ struct AutoChessTeacherBattleBar: View {
                                     Label(isRevive ? "答题复活" : "答题加奖", systemImage: "shuffle")
                                 }
                                 .buttonStyle(GlassIconButtonStyle(tint: accent, prominent: true))
+                                .teacherHoverHint(isRevive ? "随机抽题复活" : "随机抽题加奖", "按每题倒计时累计积分，达标即刻触发")
 
                                 Button {
                                     game.openAutoChessQuizDock(context: .postBattle(mode: ch.mode), autoDraw: false)
@@ -3556,6 +3443,7 @@ struct AutoChessTeacherBattleBar: View {
                                     Label("手选", systemImage: "hand.tap.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle(tint: accent))
+                                .teacherHoverHint("手动选题", "不启动倒计时，由老师亲自挑选题目")
                             }
                         }
 
@@ -3609,6 +3497,7 @@ struct AutoChessTeacherBattleBar: View {
                             Label("绘本", systemImage: "book.pages.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                        .teacherHoverHint("切换绘本", "回到课件页阅读并边讲边发分")
 
                         if autoChess.marchActive {
                             Button {
@@ -3617,13 +3506,7 @@ struct AutoChessTeacherBattleBar: View {
                                 Label("跳过", systemImage: "forward.fill")
                             }
                             .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                        } else if autoChess.prepWaterfallActive {
-                            Button {
-                                autoChess.skipPrepWaterfall()
-                            } label: {
-                                Label("跳过", systemImage: "forward.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                            .teacherHoverHint("跳过集结镜头", "立即进入 3D 演武战场开战")
                         } else if activeBattle == nil || activeBattle?.finished == true {
                             let nextStage = state.currentStage
                             let board = state.mapBoard
@@ -3658,10 +3541,15 @@ struct AutoChessTeacherBattleBar: View {
                                             Button {
                                                 autoChess.chooseExpeditionBranch(teamIndex: fork.teamIndex, targetNodeID: target.id)
                                             } label: {
-                                                Text("\(badges[idx]) \(target.kind.icon) \(target.kind.microTitle)")
-                                                    .font(.caption.bold())
+                                                HStack(spacing: 4) {
+                                                    Text(badges[idx])
+                                                    StorybookMapNodeIcon(kind: target.kind, size: 17)
+                                                    Text(target.kind.microTitle)
+                                                }
+                                                .font(.caption.bold())
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tints[idx % tints.count], prominent: true))
+                                            .teacherHoverHint("选择岔路 \(badges[idx])", "\(target.kind.shortTitle)：走完剩余步数")
                                         }
                                     }
                                 }
@@ -3704,6 +3592,7 @@ struct AutoChessTeacherBattleBar: View {
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tTint, prominent: ap > 0 && !battleReady))
                                             .disabled(ap <= 0 || autoChess.isMapWalking || battleReady)
+                                            .teacherHoverHint("掷骰前进（余 \(ap) 次）", "掷出 1–4 步并触发落点奇遇与卡包奖励")
 
                                             Button {
                                                 autoChess.grantTeamActionPoints(teamIndex: tIdx, amount: 1)
@@ -3713,6 +3602,7 @@ struct AutoChessTeacherBattleBar: View {
                                             }
                                             .buttonStyle(GlassIconButtonStyle(tint: tTint))
                                             .disabled(ap >= AutoChessTeamMapProgress.maxActionPoints)
+                                            .teacherHoverHint("增加行动点", "为该队伍补充 1 次掷骰机会")
                                         }
                                     }
 
@@ -3723,6 +3613,7 @@ struct AutoChessTeacherBattleBar: View {
                                             .monospacedDigit()
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .red, prominent: battleReady))
+                                    .teacherHoverHint("进入第 \(nextStage) 关", "集齐 \(rollsGoal) 次掷骰自动开战，也可随时手动开打")
 
                                     Button {
                                         autoChess.rerollExpeditionMap()
@@ -3731,6 +3622,7 @@ struct AutoChessTeacherBattleBar: View {
                                     }
                                     .buttonStyle(GlassIconButtonStyle())
                                     .disabled(autoChess.isMapWalking)
+                                    .teacherHoverHint("重新生成地图", "换一张全新的随机地形与奇遇路线")
                                 }
                             }
                         } else if !waitingLanes.isEmpty {
@@ -3745,6 +3637,7 @@ struct AutoChessTeacherBattleBar: View {
                                 }
                                 .pickerStyle(.segmented)
                                 .frame(width: 120)
+                                .teacherHoverHint("战斗倍速", "调整实时演武的推进速度")
 
                                 if activeBattle?.kind == .standardWave && (activeBattle?.lanes.count ?? 0) >= 2 {
                                     Menu {
@@ -3764,6 +3657,7 @@ struct AutoChessTeacherBattleBar: View {
                                         Image(systemName: "gift.fill")
                                     }
                                     .buttonStyle(GlassIconButtonStyle(tint: .orange))
+                                    .teacherHoverHint("跨道整蛊道具", "手动投放拍飞怪、盲盒或奇趣整蛊效果")
                                 }
                             }
                         }
@@ -3780,6 +3674,7 @@ struct AutoChessTeacherBattleBar: View {
                             Label("小游戏", systemImage: "gamecontroller.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle())
+                        .teacherHoverHint("课堂小游戏", "开启互动小游戏并自动向自走棋发放奖励")
 
                         Button {
                             autoChess.openWheel()
@@ -3787,6 +3682,7 @@ struct AutoChessTeacherBattleBar: View {
                             Label("转盘", systemImage: "chart.pie.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .orange))
+                        .teacherHoverHint("课间幸运转盘", "为学生抽取装备、跟班或稀有祝福")
 
                         Button {
                             autoChess.showSettlement.toggle()
@@ -3794,6 +3690,7 @@ struct AutoChessTeacherBattleBar: View {
                             Image(systemName: "trophy.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: autoChess.showSettlement ? .orange : GameTheme.primary, prominent: autoChess.showSettlement))
+                        .teacherHoverHint("荣誉结算榜", "查看当前全班得分、星级与 MVP 排行")
 
                         Button {
                             let preset: VoxelDemoPreset = activeBattle != nil ? .battleArena : (state.config.resolvedMapTheme == .skyIsland ? .skyIsland : .meadow)
@@ -3802,6 +3699,7 @@ struct AutoChessTeacherBattleBar: View {
                             Image(systemName: "cube.transparent.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .cyan))
+                        .teacherHoverHint("3D 体素实验室", "单独预览地图、战斗舞台与光影预设")
 
                         Button {
                             game.openArtReviewBench(initialCategory: activeBattle != nil ? .stages : .monsters)
@@ -3809,6 +3707,7 @@ struct AutoChessTeacherBattleBar: View {
                             Label("审核台", systemImage: "square.grid.2x2.fill")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .mint))
+                        .teacherHoverHint("美术审核台", "检视全部 3D 怪物、英雄、装备与特效资源")
 
                         Spacer(minLength: 0)
 
@@ -3818,6 +3717,7 @@ struct AutoChessTeacherBattleBar: View {
                             Image(systemName: "rectangle.portrait.and.arrow.right")
                         }
                         .buttonStyle(GlassIconButtonStyle(tint: .red))
+                        .teacherHoverHint("退出自走棋", "自动保存进度并返回主大厅")
                     }
 
                     if !waitingLanes.isEmpty {
@@ -3839,6 +3739,7 @@ struct AutoChessTeacherBattleBar: View {
                                     Label(label, systemImage: "bolt.shield.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle(tint: .purple, prominent: !isOpenHere))
+                                .teacherHoverHint("手动破盾选题", "打开右侧题库手动挑题（不启动倒计时）")
                             }
                             if let firstLane = waitingLanes.first {
                                 Button {
@@ -3847,12 +3748,14 @@ struct AutoChessTeacherBattleBar: View {
                                     Image(systemName: "shuffle")
                                 }
                                 .buttonStyle(GlassIconButtonStyle())
+                                .teacherHoverHint("随机抽破盾题", "自动计时，答对一题即刻切下一题并重置")
                                 Button {
                                     game.openAutoChessQuizDock(context: .bossShield(laneIndex: firstLane.laneIndex), oralMode: true)
                                 } label: {
                                     Image(systemName: "mic.fill")
                                 }
                                 .buttonStyle(GlassIconButtonStyle())
+                                .teacherHoverHint("口头判题破盾", "无须投影题卡，直接勾选答对学生累计破盾分")
                             }
                             Spacer(minLength: 0)
                         }
@@ -4789,148 +4692,205 @@ private struct AutoChessBoosterPackShape: Shape {
 }
 
 private struct AutoChessBoosterPackView: View {
+    enum PackLayer {
+        case backInterior
+        case frontSleeveAndRip
+    }
+
     let rarity: AutoChessCardRarity
     let emblemSymbol: String
     let label: String
     let age: TimeInterval
+    let layer: PackLayer
+
+    static let ripStart: TimeInterval = 0.72
+    static let ripEnd: TimeInterval = 1.28
+    static let packDropStart: TimeInterval = 1.56
+    static let packGone: TimeInterval = 2.18
+    static let width: CGFloat = 166
+    static let height: CGFloat = 238
+    static let mouthDepth: CGFloat = 26
 
     var body: some View {
-        let ripStart = 0.34
-        let ripEnd = 0.56
-        let ripT: CGFloat = age <= ripStart ? 0 : CGFloat(min(1.0, (age - ripStart) / (ripEnd - ripStart)))
+        let ripT: CGFloat = age <= Self.ripStart ? 0 : CGFloat(min(1.0, (age - Self.ripStart) / (Self.ripEnd - Self.ripStart)))
         let ripEase = ripT * ripT * (3.0 - 2.0 * ripT)
-        let w: CGFloat = 166
-        let h: CGFloat = 238
+        let dropT: CGFloat = age <= Self.packDropStart ? 0 : CGFloat(min(1.0, (age - Self.packDropStart) / (Self.packGone - Self.packDropStart)))
+        let dropEase = dropT * dropT * (3.0 - 2.0 * dropT)
+        let w = Self.width
+        let h = Self.height
         let sealColor: Color = rarity.rawValue >= 4 ? MiniGamePalette.goldBright : rarity.primaryColor
+        let packDropY = dropEase * 122
+        let packDropRot = Double(dropEase) * 9.0
+        let packDropScale: CGFloat = 1.0 - dropEase * 0.06
+        let packOpacity = Double(max(0, 1.0 - max(0, dropEase - 0.12) / 0.88))
 
         ZStack {
-            // Subtle foil aura burst behind pack
-            if age >= ripStart - 0.04 {
-                Circle()
-                    .fill(RadialGradient(colors: [Color.white.opacity(0.95), rarity.primaryColor.opacity(0.75), .clear], center: .center, startRadius: 8, endRadius: 138))
-                    .frame(width: 276, height: 276)
-                    .scaleEffect(0.7 + ripEase * 0.55)
-                    .opacity(Double(min(1.0, (age - (ripStart - 0.04)) / 0.12) * (1.0 - ripEase * 0.35)))
-            }
-
-            // Bottom main foil sleeve
-            ZStack {
-                AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
-                    .fill(rarity.packGradient)
-                // Repeating `+` micro-foil diamond shimmer grid
-                Canvas { ctx, size in
-                    let step: CGFloat = 18
-                    var y: CGFloat = 26
-                    while y < size.height - 24 {
-                        var x: CGFloat = 14
-                        while x < size.width - 12 {
-                            var cross = Path()
-                            cross.move(to: CGPoint(x: x - 3.2, y: y))
-                            cross.addLine(to: CGPoint(x: x + 3.2, y: y))
-                            cross.move(to: CGPoint(x: x, y: y - 3.2))
-                            cross.addLine(to: CGPoint(x: x, y: y + 3.2))
-                            ctx.stroke(cross, with: .color(Color.white.opacity(0.16)), lineWidth: 1.0)
-                            x += step
-                        }
-                        y += step
-                    }
-                    // Crimped vertical foil ridges at top & bottom bands
-                    var ridgeX: CGFloat = 6
-                    while ridgeX < size.width - 4 {
-                        var topLine = Path()
-                        topLine.move(to: CGPoint(x: ridgeX, y: 2))
-                        topLine.addLine(to: CGPoint(x: ridgeX, y: 20))
-                        ctx.stroke(topLine, with: .color(Color.white.opacity(0.22)), lineWidth: 1.4)
-                        var botLine = Path()
-                        botLine.move(to: CGPoint(x: ridgeX, y: size.height - 20))
-                        botLine.addLine(to: CGPoint(x: ridgeX, y: size.height - 2))
-                        ctx.stroke(botLine, with: .color(Color.white.opacity(0.20)), lineWidth: 1.4)
-                        ridgeX += 9.2
-                    }
+            if layer == .backInterior {
+                // Luminous golden/rarity light fan radiating upward from the torn pouch mouth!
+                if age >= Self.ripStart - 0.04 {
+                    let auraIn = min(1.0, (age - (Self.ripStart - 0.04)) / 0.24)
+                    let auraOut = max(0.0, 1.0 - Double(max(0, dropEase - 0.05)) * 1.15)
+                    Ellipse()
+                        .fill(RadialGradient(
+                            colors: [Color.white.opacity(0.95), rarity.primaryColor.opacity(0.75), .clear],
+                            center: .center, startRadius: 8, endRadius: 122
+                        ))
+                        .frame(width: 244, height: 196)
+                        .offset(y: -48 + packDropY * 0.35)
+                        .scaleEffect(0.78 + ripEase * 0.36)
+                        .opacity(Double(auraIn) * auraOut)
                 }
-                // Diagonal metallic foil sheen
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: Color.white.opacity(0.32), location: 0.45),
-                        .init(color: Color.white.opacity(0.08), location: 0.56),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-                .offset(x: CGFloat((age * 180).truncatingRemainder(dividingBy: 160)) - 80)
-                .mask(AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5))
 
-                // Top-right `1张` foil pill
-                Text("1张")
-                    .font(.system(size: 10.5, weight: .black, design: .rounded))
-                    .foregroundStyle(StorybookUI.ink)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Color.white.opacity(0.90), in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, 26)
-                    .padding(.trailing, 12)
-
-                // Central embossed dual-ring seal
-                VStack(spacing: 14) {
-                    ZStack {
-                        Circle()
-                            .fill(RadialGradient(colors: [Color.white.opacity(0.28), sealColor.opacity(0.25), .black.opacity(0.25)], center: .center, startRadius: 6, endRadius: 42))
-                            .frame(width: 80, height: 80)
-                        Circle().stroke(sealColor, lineWidth: 3.2).frame(width: 68, height: 68)
-                        Circle().stroke(sealColor.opacity(0.75), lineWidth: 1.8).frame(width: 54, height: 54)
-                        Image(systemName: emblemSymbol)
-                            .font(.system(size: 28, weight: .black))
-                            .foregroundStyle(.white)
-                            .shadow(color: sealColor, radius: 8)
-                    }
-                    Text(label)
-                        .font(.system(size: 13.5, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
-                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    // Bottom `N R SR SSR UR` rarity strip
-                    HStack(spacing: 3.5) {
-                        ForEach(AutoChessCardRarity.allCases, id: \.rawValue) { tier in
-                            let active = tier == rarity
-                            Text(tier.code)
-                                .font(.system(size: 8.5, weight: .black, design: .rounded))
-                                .foregroundStyle(active ? .black : .white.opacity(0.78))
-                                .padding(.horizontal, active ? 5 : 3.5)
-                                .padding(.vertical, 2)
-                                .background(active ? tier.primaryColor : Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(tier.primaryColor.opacity(active ? 1.0 : 0.4), lineWidth: active ? 1.2 : 0.6))
-                        }
-                    }
-                }
-                .padding(.top, 14)
-            }
-            .frame(width: w, height: h)
-            .shadow(color: .black.opacity(0.48), radius: 14, y: 8)
-            .mask(Rectangle().padding(.top, 26 * (ripT > 0 ? 1 : 0)))
-            .offset(y: ripEase * 58)
-            .opacity(Double(max(0, 1.0 - max(0, ripEase - 0.15) * 1.25)))
-
-            // Ripping top foil strip!
-            ZStack {
+                // Dark metallic inner wall of the open foil pouch (sits BEHIND the rising card!)
                 AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
-                    .fill(rarity.packGradient)
+                    .fill(LinearGradient(
+                        colors: [Color(red: 0.09, green: 0.07, blue: 0.10), rarity.secondaryColor.opacity(0.55), Color(red: 0.07, green: 0.06, blue: 0.09)],
+                        startPoint: .top, endPoint: .bottom
+                    ))
                     .frame(width: w, height: h)
-            }
-            .frame(width: w, height: 28, alignment: .top)
-            .clipped()
-            .offset(x: ripEase * 46, y: -(h * 0.5 - 14) - ripEase * 62)
-            .rotationEffect(.degrees(Double(ripEase) * 24.0))
-            .opacity(Double(max(0, 1.0 - max(0, ripEase - 0.25) * 1.4)))
+                    .mask(Rectangle().padding(.top, ripT > 0 ? Self.mouthDepth : 0))
+                    .overlay {
+                        if ripT > 0.05 {
+                            Capsule()
+                                .fill(LinearGradient(
+                                    colors: [.clear, Color.white.opacity(0.85), rarity.primaryColor, Color.white.opacity(0.85), .clear],
+                                    startPoint: .leading, endPoint: .trailing
+                                ))
+                                .frame(width: w - 12, height: 4.5)
+                                .offset(y: -(h * 0.5 - Self.mouthDepth - 1))
+                        }
+                    }
+                    .offset(y: packDropY)
+                    .rotationEffect(.degrees(packDropRot))
+                    .scaleEffect(packDropScale)
+                    .opacity(packOpacity)
+            } else {
+                // Front metallic foil sleeve (sits IN FRONT of the card so the card visibly slides UP out of it!)
+                ZStack {
+                    AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
+                        .fill(rarity.packGradient)
+                    Canvas { ctx, size in
+                        let step: CGFloat = 18
+                        var y: CGFloat = 26
+                        while y < size.height - 24 {
+                            var x: CGFloat = 14
+                            while x < size.width - 12 {
+                                var cross = Path()
+                                cross.move(to: CGPoint(x: x - 3.2, y: y))
+                                cross.addLine(to: CGPoint(x: x + 3.2, y: y))
+                                cross.move(to: CGPoint(x: x, y: y - 3.2))
+                                cross.addLine(to: CGPoint(x: x, y: y + 3.2))
+                                ctx.stroke(cross, with: .color(Color.white.opacity(0.16)), lineWidth: 1.0)
+                                x += step
+                            }
+                            y += step
+                        }
+                        var ridgeX: CGFloat = 6
+                        while ridgeX < size.width - 4 {
+                            var topLine = Path()
+                            topLine.move(to: CGPoint(x: ridgeX, y: 2))
+                            topLine.addLine(to: CGPoint(x: ridgeX, y: 20))
+                            ctx.stroke(topLine, with: .color(Color.white.opacity(0.22)), lineWidth: 1.4)
+                            var botLine = Path()
+                            botLine.move(to: CGPoint(x: ridgeX, y: size.height - 20))
+                            botLine.addLine(to: CGPoint(x: ridgeX, y: size.height - 2))
+                            ctx.stroke(botLine, with: .color(Color.white.opacity(0.20)), lineWidth: 1.4)
+                            ridgeX += 9.2
+                        }
+                    }
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: Color.white.opacity(0.30), location: 0.45),
+                            .init(color: Color.white.opacity(0.08), location: 0.56),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    )
+                    .offset(x: CGFloat((age * 105).truncatingRemainder(dividingBy: 200)) - 100)
+                    .mask(AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5))
 
-            // Bright white-gold horizontal tear flash line!
-            if age >= ripStart && age <= ripEnd + 0.08 {
-                Capsule()
-                    .fill(LinearGradient(colors: [.clear, .white, MiniGamePalette.goldBright, .white, .clear], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: w * (0.9 + ripEase * 0.55), height: 6 + (1.0 - ripEase) * 10)
-                    .offset(y: -(h * 0.5 - 26))
-                    .shadow(color: MiniGamePalette.goldBright, radius: 12)
-                    .opacity(Double(max(0, 1.0 - ripEase * 0.85)))
+                    Text("1张")
+                        .font(.system(size: 10.5, weight: .black, design: .rounded))
+                        .foregroundStyle(StorybookUI.ink)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.white.opacity(0.90), in: Capsule())
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .padding(.top, 26)
+                        .padding(.trailing, 12)
+
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(RadialGradient(colors: [Color.white.opacity(0.28), sealColor.opacity(0.25), .black.opacity(0.25)], center: .center, startRadius: 6, endRadius: 42))
+                                .frame(width: 80, height: 80)
+                            Circle().stroke(sealColor, lineWidth: 3.2).frame(width: 68, height: 68)
+                            Circle().stroke(sealColor.opacity(0.75), lineWidth: 1.8).frame(width: 54, height: 54)
+                            Image(systemName: emblemSymbol)
+                                .font(.system(size: 28, weight: .black))
+                                .foregroundStyle(.white)
+                                .shadow(color: sealColor, radius: 8)
+                        }
+                        Text(label)
+                            .font(.system(size: 13.5, weight: .black, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 4)
+                            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        HStack(spacing: 3.5) {
+                            ForEach(AutoChessCardRarity.allCases, id: \.rawValue) { tier in
+                                let active = tier == rarity
+                                Text(tier.code)
+                                    .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                    .foregroundStyle(active ? .black : .white.opacity(0.78))
+                                    .padding(.horizontal, active ? 5 : 3.5)
+                                    .padding(.vertical, 2)
+                                    .background(active ? tier.primaryColor : Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(tier.primaryColor.opacity(active ? 1.0 : 0.4), lineWidth: active ? 1.2 : 0.6))
+                            }
+                        }
+                    }
+                    .padding(.top, 14)
+
+                    // Crisp metallic torn front lip highlight where the card glides past
+                    if ripT > 0.05 {
+                        Rectangle()
+                            .fill(LinearGradient(colors: [Color.white.opacity(0.88), rarity.primaryColor.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom))
+                            .frame(width: w, height: 4)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .padding(.top, Self.mouthDepth)
+                    }
+                }
+                .frame(width: w, height: h)
+                .shadow(color: .black.opacity(0.48), radius: 14, y: 8)
+                .mask(Rectangle().padding(.top, ripT > 0 ? Self.mouthDepth : 0))
+                .offset(y: packDropY)
+                .rotationEffect(.degrees(packDropRot))
+                .scaleEffect(packDropScale)
+                .opacity(packOpacity)
+
+                // Top crimped foil strip curling up-right as the seam rips!
+                if age < Self.ripEnd + 0.14 {
+                    ZStack {
+                        AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
+                            .fill(rarity.packGradient)
+                            .frame(width: w, height: h)
+                    }
+                    .frame(width: w, height: 28, alignment: .top)
+                    .clipped()
+                    .offset(x: ripEase * 52, y: -(h * 0.5 - 14) - ripEase * 68)
+                    .rotationEffect(.degrees(Double(ripEase) * 26.0))
+                    .opacity(Double(max(0, 1.0 - max(0, ripEase - 0.28) * 1.45)))
+                }
+
+                // Bright white-gold horizontal tear flash line slicing across the opening!
+                if age >= Self.ripStart && age <= Self.ripEnd + 0.08 {
+                    Capsule()
+                        .fill(LinearGradient(colors: [.clear, .white, MiniGamePalette.goldBright, .white, .clear], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: w * (0.92 + ripEase * 0.58), height: 6 + (1.0 - ripEase) * 11)
+                        .offset(y: -(h * 0.5 - Self.mouthDepth))
+                        .shadow(color: MiniGamePalette.goldBright, radius: 12)
+                        .opacity(Double(max(0, 1.0 - ripEase * 0.85)))
+                }
             }
         }
         .frame(width: w, height: h)
@@ -4954,7 +4914,7 @@ private struct AutoChessLootCardView: View {
             case .compactBadge(_, let label, _): return label
             }
         }()
-        let sweepOffset = CGFloat((age * 165).truncatingRemainder(dividingBy: 360)) - 180
+        let sweepOffset = CGFloat((age * 95).truncatingRemainder(dividingBy: 380)) - 190
 
         ZStack {
             // Soft outer rarity glow
@@ -5209,24 +5169,27 @@ private struct AutoChessLootFlyOverlay: View {
     @ViewBuilder
     private func showcaseView(item: AutoChessLootFlyItem, age: TimeInterval, startPos: CGPoint, dest: CGPoint) -> some View {
         let dur = item.duration
-        let packPopEnd = 0.24
-        let cardIn = 0.46
-        let packGone = 0.58
-        let flyStart = 1.80
+        let packEntryEnd: TimeInterval = 0.42
+        let drawStart: TimeInterval = 1.18
+        let drawClear: TimeInterval = 1.82
+        let settleEnd: TimeInterval = 2.16
+        let flyStart: TimeInterval = 3.50
+        let packGone = AutoChessBoosterPackView.packGone
+
         let rarity = cardRarity(for: item)
         let metrics = cardMetrics(for: item, rarity: rarity)
         let flyT: CGFloat = age <= flyStart ? 0 : CGFloat(min(1.0, (age - flyStart) / max(0.1, dur - flyStart)))
         let easeFly = flyT * flyT * (3.0 - 2.0 * flyT)
 
         let packPos: CGPoint = {
-            if age < packPopEnd, let origin = item.originPoint {
-                let p = CGFloat(min(1.0, max(0.0, age / packPopEnd)))
+            if age < packEntryEnd, let origin = item.originPoint {
+                let p = CGFloat(min(1.0, max(0.0, age / packEntryEnd)))
                 let e = 1.0 - pow(1.0 - p, 3)
                 return CGPoint(x: origin.x + (startPos.x - origin.x) * e, y: origin.y + (startPos.y - origin.y) * e)
             }
             return startPos
         }()
-        let packScale: CGFloat = age < packPopEnd ? (0.45 + 0.55 * CGFloat(age / packPopEnd)) : 1.0
+        let packScale: CGFloat = age < packEntryEnd ? (0.50 + 0.50 * CGFloat(min(1.0, max(0.0, age / packEntryEnd)))) : 1.0
         let packEmblem: String = {
             if case .minion = item.kind { return "pawprint.fill" }
             return "shield.lefthalf.filled"
@@ -5236,34 +5199,66 @@ private struct AutoChessLootFlyOverlay: View {
             return "秘宝卡包"
         }()
 
-        let cardAge = max(0, age - cardIn)
-        let cardTurnDeg: Double = cardAge < 0.24 ? -65.0 * (1.0 - cardAge / 0.24) : sin((cardAge - 0.24) * 3.2) * 10.0
-        let cardScale: CGFloat = {
-            if age < cardIn { return 0.1 }
-            if age < cardIn + 0.22 {
-                let p = CGFloat((age - cardIn) / 0.22)
-                return 0.55 + (1.0 - pow(1.0 - p, 3)) * 0.51
-            }
-            if age <= flyStart { return 1.04 }
-            return 1.04 * (1.0 - easeFly) + 0.24 * easeFly
+        // Phase timings for the physical "card sliding up out of torn foil pouch" pull!
+        let drawT: CGFloat = age <= drawStart ? 0 : CGFloat(min(1.0, (age - drawStart) / (drawClear - drawStart)))
+        let drawEase = drawT * drawT * (3.0 - 2.0 * drawT)
+        let settleT: CGFloat = age <= drawClear ? 0 : CGFloat(min(1.0, (age - drawClear) / (settleEnd - drawClear)))
+        let settleEase = settleT * settleT * (3.0 - 2.0 * settleT)
+
+        let cardOffsetY: CGFloat = {
+            if age < drawClear { return 32.0 - 106.0 * drawEase } // +32 (tucked inside) -> -74 (pulled free!)
+            if age < settleEnd { return -74.0 * (1.0 - settleEase) } // glides smoothly back to spotlight center
+            return 0
         }()
+        let cardScale: CGFloat = {
+            if age < drawStart { return 0.84 }
+            if age < drawClear { return 0.84 } // fits realistically inside 166pt-wide foil sleeve while sliding up!
+            if age < settleEnd { return 0.84 + 0.22 * settleEase } // expands majestically to 1.06
+            if age <= flyStart { return 1.06 }
+            return 1.06 * (1.0 - easeFly) + 0.24 * easeFly
+        }()
+        let cardTurnDeg: Double = {
+            if age < drawClear { return 0 }
+            if age < settleEnd { return -14.0 * Double(1.0 - settleT) }
+            return sin((age - settleEnd) * 1.9) * 8.5
+        }()
+
         let ctrl = CGPoint(x: (startPos.x + dest.x) * 0.5, y: min(startPos.y, dest.y) - 105)
         let omt = 1.0 - easeFly
         let cardX = omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x
-        let cardY = omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
+        let cardY = omt * omt * (startPos.y + cardOffsetY) + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
+        // Clip card's very bottom edge while still deeply tucked so nothing pokes below the crimped pack seam.
+        let bottomClipActive = age >= drawStart && drawT < 0.55
 
         ZStack {
+            // Layer 1: Dark interior wall + upward light fan BEHIND the rising card
             if age < packGone {
-                AutoChessBoosterPackView(rarity: rarity, emblemSymbol: packEmblem, label: packLabel, age: age)
+                AutoChessBoosterPackView(rarity: rarity, emblemSymbol: packEmblem, label: packLabel, age: age, layer: .backInterior)
                     .scaleEffect(packScale)
                     .position(x: packPos.x, y: packPos.y)
             }
-            if age >= cardIn {
+            // Layer 2: Card physically sliding UP out of the foil opening!
+            if age >= drawStart {
                 AutoChessLootCardView(item: item, rarity: rarity, catalog: catalog, metrics: metrics, age: age)
                     .rotation3DEffect(.degrees(cardTurnDeg), axis: (x: 0.08, y: 1.0, z: 0.0), perspective: 0.55)
                     .scaleEffect(cardScale)
                     .position(x: cardX, y: cardY)
+                    .mask {
+                        if bottomClipActive {
+                            Rectangle()
+                                .frame(width: 1280, height: max(0, startPos.y + AutoChessBoosterPackView.height * 0.5 - 6))
+                                .frame(maxHeight: .infinity, alignment: .top)
+                        } else {
+                            Rectangle()
+                        }
+                    }
                     .opacity(flyT >= 0.94 ? Double(max(0, 1.0 - (flyT - 0.94) / 0.06)) : 1.0)
+            }
+            // Layer 3: Front metallic sleeve + ripping top strip + tear flash IN FRONT of the rising card!
+            if age < packGone {
+                AutoChessBoosterPackView(rarity: rarity, emblemSymbol: packEmblem, label: packLabel, age: age, layer: .frontSleeveAndRip)
+                    .scaleEffect(packScale)
+                    .position(x: packPos.x, y: packPos.y)
             }
         }
     }

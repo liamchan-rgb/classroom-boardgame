@@ -2078,7 +2078,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             let model = Self.translation(SIMD3(wp.x, wp.y, wp.z + actor.bobOffset))
                 * Self.rotationZ(actor.facingAngle)
                 * Self.scale(actor.scale)
-            let heroAnim = SIMD4<Float>(2, 10.5, 0, actor.isWalking ? 1.0 : 0.0)
+            let heroAnim = SIMD4<Float>(2, 6.2, 0, actor.isWalking ? 1.0 : 0.0)
             heroDraws.append((gpu, VoxelMapDrawUniforms(
                 model: model, normalMatrix: model, tint: SIMD4(1, 1, 1, 1),
                 params: SIMD4(0.18, 1.0, 0.0, actor.animPhase),

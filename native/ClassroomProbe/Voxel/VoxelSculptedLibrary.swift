@@ -5209,6 +5209,155 @@ enum VoxelSculptedLibrary {
         return VoxelMesher.mesh(g, originOffset: SIMD3(-6, -6, -8), voxelScale: 1.0)
     }
 
+    static func buildIconMinionEgg() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 14, sizeY: 14, sizeZ: 16)
+        let shellLight = VoxelCell(hex: 0xFAF3DF)
+        let shellShade = VoxelCell(hex: 0xE6D8B8)
+        let spotGreen = VoxelCell(hex: 0x45C98E)
+        let spotGold = VoxelCell(hex: 0xFFD95A, material: .emissive)
+        let nestDark = VoxelCell(hex: 0x7A4E28)
+        let nestMid = VoxelCell(hex: 0xA8723E)
+        let cx: Float = 6.5, cy: Float = 6.5
+        // Woven golden-bronze nest bowl
+        for z in 1...4 {
+            let outerR: Float = z == 1 ? 4.4 : 5.4
+            let innerR: Float = z <= 2 ? 0.0 : 3.7
+            for y in 0...13 {
+                for x in 0...13 {
+                    let d = hypot(Float(x) - cx, Float(y) - cy)
+                    if d >= innerR && d <= outerR {
+                        let twig = ((x + y + z) % 3 == 0) ? goldDark : ((x + z) % 2 == 0 ? nestMid : nestDark)
+                        g.set(x, y, z, z == 4 && d >= 4.4 ? gold : twig)
+                    }
+                }
+            }
+        }
+        // Tapered ivory companion egg with playful emerald & luminous gold speckles
+        for z in 3...13 {
+            let t = Float(z - 3) / 10.0
+            let r = sin(t * Float.pi * 0.88 + 0.18) * 3.9 * (1.0 - max(0, t - 0.5) * 0.45)
+            for y in 1...12 {
+                for x in 1...12 {
+                    let d = hypot(Float(x) - cx, Float(y) - cy)
+                    if d <= r {
+                        let isFrontSpot = (y < 6) && ((x == 5 && z == 7) || (x == 8 && z == 9) || (x == 6 && z == 10) || (x == 4 && z == 6))
+                        let isGoldSpot = (y < 5) && ((x == 7 && z == 8) || (x == 5 && z == 11))
+                        let isSideSpot = (y >= 8) && ((x == 6 && z == 8) || (x == 8 && z == 6))
+                        let cell: VoxelCell = isGoldSpot ? spotGold : ((isFrontSpot || isSideSpot) ? spotGreen : (z >= 10 || y < 5 ? shellLight : shellShade))
+                        g.set(x, y, z, cell)
+                    }
+                }
+            }
+        }
+        g.set(6, 6, 14, spotGold); g.set(7, 6, 14, shellLight)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-7, -7, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconQuizScroll() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 8, sizeZ: 16)
+        let paper = VoxelCell(hex: 0xF7EAD0)
+        let paperEdge = VoxelCell(hex: 0xDFC79C)
+        let rod = VoxelCell(hex: 0x8F5E34)
+        let rodDark = VoxelCell(hex: 0x623E20)
+        let runeCyan = VoxelCell(hex: 0x4AF2FF, material: .emissive)
+        let inkLine = VoxelCell(hex: 0x4B3626)
+        // Top & bottom turned wooden rollers with gilded end caps
+        for z in [2, 13] {
+            g.fillBox(xRange: 2...13, yRange: 2...5, zRange: z...(z + 1), rod)
+            g.fillBox(xRange: 2...13, yRange: 2...5, zRange: z...z, rodDark)
+            g.fillBox(xRange: 1...1, yRange: 2...5, zRange: z...(z + 1), gold)
+            g.fillBox(xRange: 14...14, yRange: 2...5, zRange: z...(z + 1), gold)
+        }
+        // Parchment body
+        g.fillBox(xRange: 3...12, yRange: 3...4, zRange: 4...12) { x, _, z in
+            (x == 3 || x == 12 || z == 4 || z == 12) ? paperEdge : paper
+        }
+        // Subtle ruled ink lines & glowing cyan '?' crest on the front face
+        for x in 5...10 {
+            if x != 7 && x != 8 { g.set(x, 2, 10, inkLine) }
+        }
+        g.set(6, 2, 10, runeCyan); g.set(7, 2, 11, runeCyan); g.set(8, 2, 11, runeCyan)
+        g.set(9, 2, 10, runeCyan); g.set(9, 2, 9, runeCyan); g.set(8, 2, 8, runeCyan)
+        g.set(7, 2, 7, runeCyan); g.set(7, 2, 5, runeCyan)
+        // Wax seal accent on bottom-right corner
+        let wax = VoxelCell(hex: 0xD94542)
+        g.fillBox(xRange: 10...11, yRange: 2...2, zRange: 5...6, wax)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -4, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconCrossedSwords() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 6, sizeZ: 16)
+        let blade = VoxelCell(hex: 0xC8D5E3)
+        let bladeHi = VoxelCell(hex: 0xF2F7FC)
+        let grip = VoxelCell(hex: 0x5C3B24)
+        let pommel = VoxelCell(hex: 0xFF4F5E, material: .emissive)
+        func drawSword(mirror: Bool) {
+            for i in 1...13 {
+                let x = mirror ? (15 - i) : i
+                let z = i + 1
+                let yMid = mirror ? 3 : 2
+                guard z >= 0 && z <= 15 && x >= 0 && x <= 15 else { continue }
+                if i <= 3 {
+                    g.set(x, yMid, z, i == 1 ? pommel : grip)
+                } else {
+                    g.set(x, yMid, z, i >= 12 ? bladeHi : blade)
+                    if i >= 5 && i <= 12 {
+                        let gx = mirror ? (x - 1) : (x + 1)
+                        if gx >= 0 && gx <= 15 { g.set(gx, yMid, z, bladeHi) }
+                    }
+                }
+            }
+            // Gold crossguard perpendicular to the hilt
+            for o in -2...2 {
+                let cx = mirror ? (11 + o) : (4 + o)
+                let cz = 5 - o
+                if cx >= 0 && cx <= 15 && cz >= 0 && cz <= 15 {
+                    g.set(cx, mirror ? 3 : 2, cz, gold)
+                    g.set(cx, mirror ? 2 : 3, cz, goldDark)
+                }
+            }
+        }
+        drawSword(mirror: false)
+        drawSword(mirror: true)
+        // Bright steel clash glint at center
+        g.set(7, 2, 8, VoxelCell(hex: 0xFFF3A8, material: .emissive))
+        g.set(8, 3, 8, VoxelCell(hex: 0xFFF3A8, material: .emissive))
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -3, -8), voxelScale: 1.0)
+    }
+
+    static func buildIconArenaBanner() -> VoxelMeshData {
+        var g = VoxelGrid(sizeX: 16, sizeY: 8, sizeZ: 16)
+        let violet = VoxelCell(hex: 0x7A3FC4)
+        let violetDark = VoxelCell(hex: 0x4E2485)
+        let gem = VoxelCell(hex: 0xE6B8FF, material: .emissive)
+        let cx: Float = 7.5
+        // Royal horned duel shield
+        for z in 2...13 {
+            let t = Float(z - 2) / 11.0
+            let halfW: Float = z <= 5 ? 1.8 + t * 8.5 : 5.4 - max(0, t - 0.85) * 4.5
+            let xLo = max(2, Int(round(cx - halfW)))
+            let xHi = min(13, Int(round(cx + halfW)))
+            for x in xLo...xHi {
+                let isRim = x == xLo || x == xHi || z == 2 || z == 13
+                let cell = isRim ? gold : ((x + z) % 4 == 0 ? violetDark : violet)
+                g.set(x, 3, z, cell)
+                g.set(x, 4, z, isRim ? goldDark : violetDark)
+            }
+        }
+        // Twin golden side wing-horns
+        for i in 0...3 {
+            g.set(2 - min(1, i / 2), 3, 10 + i, gold)
+            g.set(13 + min(1, i / 2), 3, 10 + i, gold)
+        }
+        // Central glowing duel diamond crest
+        g.fillBox(xRange: 6...9, yRange: 2...2, zRange: 7...10) { x, _, z in
+            (x == 7 || x == 8) && (z == 8 || z == 9) ? gem : gold
+        }
+        g.set(7, 2, 11, gold); g.set(8, 2, 11, gold)
+        g.set(7, 2, 6, gold); g.set(8, 2, 6, gold)
+        return VoxelMesher.mesh(g, originOffset: SIMD3(-8, -4, -8), voxelScale: 1.0)
+    }
+
     // MARK: - Mini-Game Bespoke 3D Architecture & Monster Brawl Assets
 
     static func buildCampTimberPalisade() -> VoxelMeshData {

@@ -173,14 +173,19 @@ struct ClassroomToolbarTools: View {
     var prepare: () -> Void = {}
     var body: some View {
         Button { prepare(); game.openTimer() } label: { Label("计时", systemImage: "timer") }
+            .teacherHoverHint("课堂计时器", "开启独立倒计时提醒")
         QuizCourseMenu(game: game)
         if game.quizActive {
             Button { prepare(); game.abortQuiz() } label: { Label("结束答题", systemImage: "xmark.octagon.fill") }.buttonStyle(ToolbarIconStyle(tint: .red))
+                .teacherHoverHint("结束当前答题", "立即收起大屏题卡")
         } else {
             Button { prepare(); game.openQuiz() } label: { Label("指定答题", systemImage: "questionmark.bubble") }
+                .teacherHoverHint("指定学生答题", "打开题库点选学生作答")
         }
         Button { prepare(); game.openClassQuiz() } label: { Label("全班题", systemImage: "person.3.sequence") }.disabled(game.quizActive)
+            .teacherHoverHint("全班抢答 / 齐答", "向全体学生投影题目并统一判分")
         Button { prepare(); game.openPractice() } label: { Label("闪卡", systemImage: "rectangle.on.rectangle.angled") }.disabled(game.quizActive)
+            .teacherHoverHint("闪卡复习", "隐藏答案展示单词或词条闪卡")
         LaserButton(laser: game.laser) { prepare(); game.toggleLaser() }
         MiniGameMenu(game: game, prepare: prepare)
         TeacherEnterMenu(game: game, prepare: prepare)
@@ -188,7 +193,9 @@ struct ClassroomToolbarTools: View {
         ClassroomScoreboardButton(overlays: game.overlays) { game.toggleScoreboard() }
         // The class answer report of the open trip: look at it, export PDF / pictures (also R).
         Button { prepare(); game.openQuizReport() } label: { Label("报告", systemImage: "chart.bar.doc.horizontal") }.disabled(game.campaign == nil)
+            .teacherHoverHint("答题报告", "查看本节答对率并导出 PDF 或图片")
         // The teacher's own prize wheel (game rewards or classroom ones, with their odds), shown on the public screen.
         Button { prepare(); game.openCustomWheel() } label: { Label("转盘", systemImage: "chart.pie.fill") }.disabled(game.campaign == nil || game.campaign?.engine.state.battle != nil)
+            .teacherHoverHint("自定义转盘", "配置课堂或游戏奖励概率并投屏抽奖")
     }
 }
