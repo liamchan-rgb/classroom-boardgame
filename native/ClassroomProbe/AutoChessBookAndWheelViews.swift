@@ -58,8 +58,9 @@ struct AutoChessBookTopBar: View {
                     HStack(spacing: 8) {
                         // Stage & Score Progress Pill
                         HStack(spacing: 6) {
-                            Text("⚔️ 第\(state.currentStage)关")
+                            Text("⚔️ \(state.currentStage)/\(state.config.totalStages)")
                                 .font(.system(size: 12, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
                                 .foregroundStyle(Color(red: 1.0, green: 0.86, blue: 0.38))
                             if state.config.mode.isTeamMode {
                                 ForEach(eng.activeTeamIndices, id: \.self) { t in
@@ -196,22 +197,6 @@ struct AutoChessBookTopBar: View {
                     .frame(maxWidth: .infinity)
                     .background(.black.opacity(0.66))
                     .foregroundStyle(.white)
-                }
-
-                if let toast = autoChess.recentToast {
-                    HStack {
-                        Spacer()
-                        Text(toast.text)
-                            .font(.system(size: 13, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 5)
-                            .background(toast.tint.opacity(0.92), in: Capsule())
-                            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                    }
-                    .padding(.trailing, 12)
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
         }
@@ -458,9 +443,6 @@ struct AutoChessWheelPublicOverlay: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 12).padding(.vertical, 5)
                                 .background(tierColor(autoChess.wheelTier), in: Capsule())
-                            Text("课间幸运转盘")
-                                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                                .foregroundStyle(.white)
                         }
 
                         Text(hero.name)

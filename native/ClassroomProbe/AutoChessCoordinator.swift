@@ -109,7 +109,7 @@ struct AutoChessLootFlyItem: Identifiable, Equatable {
     }
 
     var duration: TimeInterval {
-        isShowcase ? 1.92 : 0.96
+        isShowcase ? 2.40 : 0.96
     }
 
     init(

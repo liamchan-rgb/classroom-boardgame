@@ -4013,7 +4013,7 @@ public struct AutoChessEngine: Codable, Equatable {
             } else {
                 highlights.append("🏅 远征里程碑 #\(prog.milestonesClaimed)！\(tName)全员 +3⭐积分！")
             }
-            rewardBadges.append(AutoChessMapRewardBadge(symbol: "rosette", label: "里程碑+3", tintHex: 0xFFD95A))
+            rewardBadges.append(AutoChessMapRewardBadge(symbol: "rosette", label: "+3", tintHex: 0xFFD95A))
         }
 
         func shortSkillLabel(_ skill: AutoChessDiceSkillKind) -> String {
@@ -4122,10 +4122,7 @@ public struct AutoChessEngine: Codable, Equatable {
                 _ = try? equipOrForge(studentID: lucky.id, itemID: picked, catalog: catalog)
                 return (
                     "🎁 秘宝藏箱：\(tName)全员 +2⭐积分，\(lucky.name) 获「\(gName)」！",
-                    [
-                        AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A),
-                        AutoChessMapRewardBadge(symbol: "shield.lefthalf.filled", label: gName, tintHex: 0x74C0FF)
-                    ]
+                    [AutoChessMapRewardBadge(symbol: "star.fill", label: "+2", tintHex: 0xFFD95A)]
                 )
             }
             return (
@@ -4168,7 +4165,7 @@ public struct AutoChessEngine: Codable, Equatable {
                 "⛩️ 祈愿神龛：\(tName)全员 +1⚡破盾充能，虚拟羁绊 +1 单位！",
                 [
                     AutoChessMapRewardBadge(symbol: "bolt.fill", label: "+1", tintHex: 0x5EE6FF),
-                    AutoChessMapRewardBadge(symbol: "sparkles", label: "羁绊+1", tintHex: 0xC99BFF)
+                    AutoChessMapRewardBadge(symbol: "sparkles", label: "+1", tintHex: 0xC99BFF)
                 ]
             )
 
@@ -4213,7 +4210,7 @@ public struct AutoChessEngine: Codable, Equatable {
                 [
                     AutoChessMapRewardBadge(symbol: "star.fill", label: "+1", tintHex: 0xFFD95A),
                     AutoChessMapRewardBadge(symbol: "bolt.fill", label: "+1", tintHex: 0x5EE6FF),
-                    AutoChessMapRewardBadge(symbol: "flame.fill", label: "狂暴", tintHex: 0xFF7B47)
+                    AutoChessMapRewardBadge(symbol: "flame.fill", label: "5s", tintHex: 0xFF7B47)
                 ]
             )
 

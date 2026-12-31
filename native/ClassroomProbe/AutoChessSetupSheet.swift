@@ -13,7 +13,7 @@ struct AutoChessSetupSheet: View {
     }
 
     @State private var tab: Tab = .newMatch
-    @State private var teamModeCount: Int = 1 // 1 = soloTarget, 2 = 2 teams, 3 = 3 teams
+    @State private var teamModeCount: Int
     @State private var mapTheme: MeadowMapTheme = .meadow
     @State private var preset: AutoChessLessonPreset = .standard2h
     @State private var targetScore: Double = 200
@@ -27,6 +27,12 @@ struct AutoChessSetupSheet: View {
     @State private var students: [AutoChessStudentSetup] = AutoChessSetupSheet.defaultStudents()
     @State private var rosters: [ClassRoster] = []
     @State private var errorMessage: String?
+
+    init(autoChess: AutoChessCoordinator, initialTeamModeCount: Int = 1, onClose: @escaping () -> Void) {
+        self.autoChess = autoChess
+        self._teamModeCount = State(initialValue: initialTeamModeCount)
+        self.onClose = onClose
+    }
 
     private static let defaultClassPool = ["guardian", "ranger", "elementalist", "windstalker", "archmage", "paladin"]
 
@@ -239,61 +245,43 @@ struct AutoChessSetupSheet: View {
                             .fixedSize()
                     }
 
-                    // Customizable Shield-Break, Post-Battle Revive/Bonus & 10s Countdown Rules
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Label("破盾积分", systemImage: "bolt.shield.fill")
-                                .font(.caption.bold())
-                            Spacer()
-                            ForEach(AutoChessConfig.shieldQuizPresets, id: \.self) { val in
-                                Button("\(val)") { shieldQuizTargetScore = val }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(shieldQuizTargetScore == val ? Color.purple : Color.white.opacity(0.65), in: Capsule())
-                                    .foregroundStyle(shieldQuizTargetScore == val ? .white : GameTheme.ink)
-                                    .buttonStyle(.plain)
-                            }
-                            Stepper("", value: $shieldQuizTargetScore, in: 2...60, step: 2).labelsHidden().fixedSize()
-                            Text("\(shieldQuizTargetScore)").font(.caption.bold()).monospacedDigit().frame(width: 24)
-                        }
-
-                        HStack(spacing: 6) {
-                            Label("战后复活/加奖", systemImage: "heart.circle.fill")
-                                .font(.caption.bold())
-                            Spacer()
-                            ForEach(AutoChessConfig.postBattleQuizPresets, id: \.self) { val in
-                                Button("\(val)") { postBattleQuizTargetScore = val }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(postBattleQuizTargetScore == val ? Color.orange : Color.white.opacity(0.65), in: Capsule())
-                                    .foregroundStyle(postBattleQuizTargetScore == val ? .white : GameTheme.ink)
-                                    .buttonStyle(.plain)
-                            }
-                            Stepper("", value: $postBattleQuizTargetScore, in: 2...60, step: 2).labelsHidden().fixedSize()
-                            Text("\(postBattleQuizTargetScore)").font(.caption.bold()).monospacedDigit().frame(width: 24)
-                        }
-
-                        HStack(spacing: 6) {
-                            Label("抽题倒计时", systemImage: "timer")
-                                .font(.caption.bold())
-                            Spacer()
-                            ForEach(AutoChessConfig.quizTimerPresets, id: \.self) { sec in
-                                Button("\(sec)s") { quizQuestionSeconds = sec }
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6).padding(.vertical, 3)
-                                    .background(quizQuestionSeconds == sec ? GameTheme.primary : Color.white.opacity(0.65), in: Capsule())
-                                    .foregroundStyle(quizQuestionSeconds == sec ? .white : GameTheme.ink)
-                                    .buttonStyle(.plain)
-                            }
-                            Stepper("", value: $quizQuestionSeconds, in: 3...120, step: 1).labelsHidden().fixedSize()
-                            Text("\(quizQuestionSeconds)s").font(.caption.bold()).monospacedDigit().frame(width: 28)
-                        }
-                        Text("手动点选题目时不启动计时器；随机抽题答对自动切下一题并重置。")
-                            .font(.caption2)
-                            .foregroundStyle(GameTheme.muted)
+                    // Customizable Shield-Break, Post-Battle Revive/Bonus & Countdown Rules (clean 2-row layout, zero wrapping!)
+                    VStack(alignment: .leading, spacing: 9) {
+                        rulePresetRow(
+                            title: "破盾积分",
+                            symbol: "bolt.shield.fill",
+                            tint: .purple,
+                            value: $shieldQuizTargetScore,
+                            suffix: "",
+                            range: 2...60,
+                            step: 2,
+                            presets: AutoChessConfig.shieldQuizPresets
+                        )
+                        Divider().opacity(0.45)
+                        rulePresetRow(
+                            title: "战后复活 / 加奖",
+                            symbol: "heart.circle.fill",
+                            tint: .orange,
+                            value: $postBattleQuizTargetScore,
+                            suffix: "",
+                            range: 2...60,
+                            step: 2,
+                            presets: AutoChessConfig.postBattleQuizPresets
+                        )
+                        Divider().opacity(0.45)
+                        rulePresetRow(
+                            title: "抽题倒计时",
+                            symbol: "timer",
+                            tint: GameTheme.primary,
+                            value: $quizQuestionSeconds,
+                            suffix: "s",
+                            range: 3...120,
+                            step: 1,
+                            presets: AutoChessConfig.quizTimerPresets
+                        )
                     }
-                    .padding(10)
-                    .background(Color.white.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(12)
+                    .background(Color.white.opacity(0.48), in: RoundedRectangle(cornerRadius: 12))
 
                     Spacer(minLength: 0)
                 }
@@ -463,6 +451,55 @@ struct AutoChessSetupSheet: View {
             classID: Self.defaultClassPool[idx % Self.defaultClassPool.count],
             teamIndex: teamModeCount >= 2 ? (idx % teamModeCount) : 0
         ))
+    }
+
+    private func rulePresetRow(
+        title: String,
+        symbol: String,
+        tint: Color,
+        value: Binding<Int>,
+        suffix: String,
+        range: ClosedRange<Int>,
+        step: Int,
+        presets: [Int]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.caption.bold())
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 6)
+                Text("\(value.wrappedValue)\(suffix)")
+                    .font(.subheadline.bold())
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                Stepper("", value: value, in: range, step: step)
+                    .labelsHidden()
+                    .fixedSize()
+            }
+            HStack(spacing: 6) {
+                ForEach(presets, id: \.self) { val in
+                    let selected = value.wrappedValue == val
+                    Button {
+                        value.wrappedValue = val
+                    } label: {
+                        Text("\(val)\(suffix)")
+                            .font(.caption2.bold())
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4.5)
+                            .background(selected ? tint : Color.white.opacity(0.72), in: Capsule())
+                            .foregroundStyle(selected ? .white : GameTheme.ink)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private func launchMatch() {

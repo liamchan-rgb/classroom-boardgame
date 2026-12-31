@@ -851,36 +851,7 @@ private struct AutoChessStageObservedCanvas: View {
                     .allowsHitTesting(false)
                 }
 
-                // Floating micro toast (yields to loot-fly animations & inter-team banners!)
-                if autoChess.activeLootFlies.isEmpty, let toast = autoChess.recentToast, choreographer.activeInterTeamBanner == nil {
-                    let hasTeamRaceBar = state.config.mode.isTeamMode && battle?.kind == .standardWave && (battle?.lanes.count ?? 0) >= 2
-                    let cleanText = StorybookUI.stripLeadingEmoji(toast.text)
-                    VStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 13.5, weight: .bold))
-                                .foregroundStyle(StorybookUI.bronzeRim)
-                            Text(cleanText)
-                                .font(.system(size: 15, weight: .heavy, design: .rounded))
-                                .foregroundStyle(StorybookUI.parchmentTop)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 18).padding(.vertical, 6)
-                        .background(
-                            LinearGradient(
-                                colors: [toast.tint.opacity(0.92), StorybookUI.woodBottom.opacity(0.92)],
-                                startPoint: .top, endPoint: .bottom
-                            ),
-                            in: Capsule()
-                        )
-                        .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.5))
-                        .overlay(Capsule().inset(by: 2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
-                        .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
-                        .padding(.top, hasTeamRaceBar ? 86 : 70)
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                }
+                // Floating micro toast removed from player/TV canvas to keep HUD zero-prose (teacher bar keeps statusMessage).
             } else {
                 Color.black
             }
@@ -950,17 +921,17 @@ private struct AutoChessStageObservedCanvas: View {
                     .zIndex(790)
                 }
 
-                // Live Cross-Team Interference Drama Banner
+                // Live Cross-Team Interference Drama Banner (ultra-compact micro-chip)
                 if let banner = choreographer.activeInterTeamBanner,
-                   now.timeIntervalSince(banner.at) < 4.0 {
-                    let cleanBanner = StorybookUI.stripLeadingEmoji(banner.text)
+                   now.timeIntervalSince(banner.at) < 3.0 {
+                    let cleanBanner = String(StorybookUI.stripLeadingEmoji(banner.text).prefix(10))
                     VStack {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             Image(systemName: banner.text.contains("全垒打") ? "flame.fill" : "bolt.fill")
-                                .font(.system(size: 16, weight: .black))
+                                .font(.system(size: 14, weight: .black))
                                 .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.42))
                             Text(cleanBanner)
-                                .font(.system(size: 16.5, weight: .black, design: .rounded))
+                                .font(.system(size: 15, weight: .black, design: .rounded))
                                 .foregroundStyle(StorybookUI.parchmentTop)
                                 .lineLimit(1)
                         }
@@ -1714,43 +1685,32 @@ private struct AutoChessStageObservedCanvas: View {
     @ViewBuilder
     private func frontlineStatusPill(lane: AutoChessLaneBattle, compact: Bool) -> some View {
         let hasExposed = lane.unitPositions.values.contains { $0.motion == .exposed }
-        let hasAdvancingMelee = lane.unitPositions.values.contains { $0.isMelee && $0.motion == .advancing }
         if lane.frontlineHolding {
-            HStack(spacing: compact ? 2 : 4) {
+            HStack(spacing: 3) {
                 Image(systemName: "shield.fill")
                     .font(.system(size: compact ? 8.5 : 10.5, weight: .bold))
-                Text(compact ? "稳" : "前排稳固 · 后排+12%")
+                Text("+12%")
                     .font(.system(size: compact ? 9.5 : 11.5, weight: .black, design: .rounded))
+                    .monospacedDigit()
             }
             .foregroundStyle(StorybookUI.parchmentTop)
-            .padding(.horizontal, compact ? 5 : 9)
-            .padding(.vertical, compact ? 1.5 : 3.5)
+            .padding(.horizontal, compact ? 5 : 8)
+            .padding(.vertical, compact ? 1.5 : 3)
             .background(Color(red: 0.14, green: 0.48, blue: 0.36).opacity(0.90), in: Capsule())
             .overlay(Capsule().stroke(Color(red: 0.56, green: 0.88, blue: 0.72).opacity(0.80), lineWidth: 1))
         } else if hasExposed {
-            HStack(spacing: compact ? 2 : 4) {
+            HStack(spacing: 3) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: compact ? 8.5 : 10.5, weight: .bold))
-                Text(compact ? "露" : "后排受压 · 输出-25%")
+                Text("-25%")
                     .font(.system(size: compact ? 9.5 : 11.5, weight: .black, design: .rounded))
+                    .monospacedDigit()
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, compact ? 5 : 9)
-            .padding(.vertical, compact ? 1.5 : 3.5)
+            .padding(.horizontal, compact ? 5 : 8)
+            .padding(.vertical, compact ? 1.5 : 3)
             .background(Color(red: 0.76, green: 0.24, blue: 0.14).opacity(0.92), in: Capsule())
             .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.1))
-        } else if hasAdvancingMelee && !compact {
-            HStack(spacing: 4) {
-                Image(systemName: "flame.fill")
-                    .font(.system(size: 10.5, weight: .bold))
-                Text("前排冲锋接敌中…")
-                    .font(.system(size: 11.5, weight: .black, design: .rounded))
-            }
-            .foregroundStyle(StorybookUI.parchmentTop)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3.5)
-            .background(StorybookUI.woodSurface, in: Capsule())
-            .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.85), lineWidth: 1))
         }
     }
 
@@ -1870,34 +1830,25 @@ private struct AutoChessStageObservedCanvas: View {
                                 .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         }
                         if alive && pose.motion == .exposed {
-                            HStack(spacing: 2) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                Text("受压")
-                            }
-                            .font(.system(size: 8.5 * pose.scale, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
-                            .background(Color(red: 0.80, green: 0.28, blue: 0.12).opacity(0.95), in: Capsule())
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(3)
+                                .background(Color(red: 0.80, green: 0.28, blue: 0.12).opacity(0.95), in: Circle())
                         }
                         if isGiantHero {
-                            HStack(spacing: 2) {
-                                Image(systemName: "arrow.up.circle.fill")
-                                Text("巨化")
-                            }
-                            .font(.system(size: 8.5 * pose.scale, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
-                            .background(Color(red: 0.85, green: 0.45, blue: 0.10), in: Capsule())
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 9.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(3)
+                                .background(Color(red: 0.85, green: 0.45, blue: 0.10), in: Circle())
                         }
                         if rage {
-                            HStack(spacing: 2) {
-                                Image(systemName: "flame.fill")
-                                Text("蓄怒")
-                            }
-                            .font(.system(size: 8.5 * pose.scale, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
-                            .background(Color(red: 0.82, green: 0.18, blue: 0.18), in: Capsule())
+                            Image(systemName: "flame.fill")
+                                .font(.system(size: 9.5 * pose.scale, weight: .black))
+                                .foregroundStyle(.white)
+                                .padding(3)
+                                .background(Color(red: 0.82, green: 0.18, blue: 0.18), in: Circle())
                         }
                     }
                     if let vital {
@@ -2113,10 +2064,10 @@ private struct AutoChessStageObservedCanvas: View {
 
                 Group {
                     if lane.completed {
-                        Label("已击穿！", systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 18, weight: .black, design: .rounded))
+                        Label("KO", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 16, weight: .black, design: .rounded))
                             .foregroundStyle(MiniGamePalette.goldBright)
-                            .padding(.horizontal, 14).padding(.vertical, 5)
+                            .padding(.horizontal, 12).padding(.vertical, 5)
                             .background(StorybookUI.woodSurface, in: Capsule())
                             .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.5))
                     } else {
@@ -2143,7 +2094,7 @@ private struct AutoChessStageObservedCanvas: View {
                         Image(systemName: "bolt.shield.fill")
                             .font(.system(size: compact ? 10.5 : 12.5, weight: .black))
                             .foregroundStyle(MiniGamePalette.goldBright)
-                        Text("破盾 \(sCur)/\(sTarget)")
+                        Text("\(sCur)/\(sTarget)")
                             .font(.system(size: compact ? 11 : 13, weight: .black, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(.white)
@@ -2236,14 +2187,9 @@ private struct AutoChessStageObservedCanvas: View {
             Spacer()
             VStack(spacing: 6) {
                 HStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 13, weight: .black))
-                            .foregroundStyle(MiniGamePalette.goldBright)
-                        Text("终极伤害占比拔河")
-                            .font(.system(size: 14, weight: .black, design: .rounded))
-                            .foregroundStyle(MiniGamePalette.goldBright)
-                    }
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 14, weight: .black))
+                        .foregroundStyle(MiniGamePalette.goldBright)
                     Spacer()
                     ForEach(teams, id: \.self) { team in
                         let pct = Int(((shares[team] ?? 0) * 100).rounded())
@@ -2497,28 +2443,23 @@ private struct AutoChessStageObservedCanvas: View {
     private func synergyRail(synergies: [AutoChessSynergySnapshot]) -> some View {
         let lit = synergies.filter { $0.tier > .none }
         let shown = lit.isEmpty ? Array(synergies.prefix(3)) : lit
-        return VStack(spacing: 8) {
+        return VStack(spacing: 6) {
             ForEach(shown, id: \.faction) { syn in
-                VStack(spacing: 2) {
-                    HStack(spacing: 2) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(StorybookUI.bronzeRim)
-                        Text("\(syn.totalCount)")
-                            .font(.system(size: 14, weight: .black, design: .rounded))
-                            .monospacedDigit()
-                    }
-                    Text(syn.tier > .none ? syn.tier.title : syn.faction.title)
-                        .font(.system(size: 10, weight: .bold))
+                HStack(spacing: 3) {
+                    Text(syn.faction.icon)
+                        .font(.system(size: 12))
+                    Text("\(syn.totalCount)")
+                        .font(.system(size: 13.5, weight: .black, design: .rounded))
+                        .monospacedDigit()
                 }
                 .foregroundStyle(StorybookUI.parchmentTop)
-                .frame(width: 58, height: 48)
+                .frame(width: 52, height: 34)
                 .background(
                     LinearGradient(colors: [synergyTierColor(syn.tier), StorybookUI.woodBottom.opacity(0.92)], startPoint: .top, endPoint: .bottom),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                 )
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.82), lineWidth: 1.3))
-                .overlay(RoundedRectangle(cornerRadius: 10.5, style: .continuous).inset(by: 1.5).stroke(StorybookUI.innerHighlight, lineWidth: 0.6))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.82), lineWidth: 1.3))
+                .overlay(RoundedRectangle(cornerRadius: 8.5, style: .continuous).inset(by: 1.5).stroke(StorybookUI.innerHighlight, lineWidth: 0.6))
             }
             Spacer()
         }
@@ -2612,29 +2553,8 @@ private struct AutoChessGroundPrepOverlay: View {
 
     var body: some View {
         let age = max(0, now.timeIntervalSince(prep.startedAt))
-        let phase = prep.phase(at: now)
-        let titles = [
-            "01 · 跟班空降实景入阵",
-            "02 · 三合一金光合体",
-            "03 · 英雄升星 & 装备飞身",
-            "04 · 羁绊点亮 · 全军冲锋！"
-        ]
 
         ZStack {
-            // Unobtrusive top phase pill (zero dimming or black boxes over the battlefield)
-            VStack {
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.fill").foregroundStyle(.yellow)
-                    Text(titles[min(3, phase)])
-                        .font(.system(size: 16, weight: .black, design: .rounded))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18).padding(.vertical, 6)
-                .background(.black.opacity(0.68), in: Capsule())
-                .overlay(Capsule().stroke(MiniGamePalette.goldBright, lineWidth: 1.5))
-                .padding(.top, 74)
-                Spacer()
-            }
 
             ForEach(prep.items) { item in
                 switch item.kind {
@@ -2760,7 +2680,14 @@ struct AutoChessQuizTVCard: View {
                     Image(systemName: question.type == .flashcard ? "book.closed.fill" : "bolt.shield.fill")
                         .font(.system(size: compact ? 14 : 18, weight: .bold))
                         .foregroundStyle(MiniGamePalette.goldBright)
-                    Text("\(headerTitle) · \(question.type.title)")
+                    let shortQuizTitle: String = {
+                        if headerTitle.contains("破盾") { return "破盾" }
+                        if headerTitle.contains("复活") { return "复活" }
+                        if headerTitle.contains("加奖") { return "加奖" }
+                        if headerTitle.contains("闪卡") { return "闪卡" }
+                        return "答题"
+                    }()
+                    Text(shortQuizTitle)
                         .foregroundStyle(StorybookUI.parchmentTop)
                     HStack(spacing: 1.5) {
                         ForEach(0..<3, id: \.self) { i in
@@ -2823,10 +2750,10 @@ struct AutoChessQuizTVCard: View {
                 } else {
                     HStack(spacing: 5) {
                         Image(systemName: "hand.tap.fill")
-                            .font(.system(size: compact ? 12 : 15, weight: .bold))
-                        Text("手动选题 · 不计时")
+                            .font(.system(size: compact ? 12 : 14, weight: .bold))
+                        Text("手选")
                     }
-                    .font(.system(size: compact ? 11.5 : 14.5, weight: .heavy, design: .rounded))
+                    .font(.system(size: compact ? 12 : 15, weight: .heavy, design: .rounded))
                     .foregroundStyle(StorybookUI.parchmentTop.opacity(0.92))
                     .padding(.horizontal, compact ? 9 : 13)
                     .padding(.vertical, compact ? 4 : 6)
@@ -2873,10 +2800,6 @@ struct AutoChessQuizTVCard: View {
                             .monospacedDigit()
                             .foregroundStyle(accentA)
                         Spacer()
-                        Text(bar.rewardHint)
-                            .font(.system(size: compact ? 10.5 : 12.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(StorybookUI.mutedInk)
-                            .lineLimit(1)
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
@@ -3127,11 +3050,12 @@ private struct AutoChessSettlementOverlay: View {
                         .font(.system(size: 40))
                         .foregroundStyle(.yellow)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("⚔️ 自走棋大闯关 · 课终荣誉榜")
+                        Text("荣誉榜")
                             .font(.system(size: 30, weight: .black, design: .rounded))
                             .foregroundStyle(GameTheme.ink)
-                        Text("共记录 \(engine.state.totalAnswersRecorded) 次课堂作答 · 完成 \(engine.state.clearedStages)/\(engine.state.config.totalStages) 关")
+                        Text("⚔️ \(engine.state.clearedStages)/\(engine.state.config.totalStages)  ✓ \(engine.state.totalAnswersRecorded)")
                             .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
                             .foregroundStyle(GameTheme.muted)
                     }
                     Spacer()
@@ -3169,8 +3093,9 @@ private struct AutoChessSettlementOverlay: View {
                             Text("\(hero.star)★" + (hero.resonance > 0 ? " +\(hero.resonance)共鸣" : ""))
                                 .font(.system(size: 14, weight: .bold))
                                 .foregroundStyle(.purple)
-                            Text("锻造 +\(forgeCount) · 跟班 \(hero.minions.count)只")
+                            Text("🔨+\(forgeCount)  🐾\(hero.minions.count)")
                                 .font(.system(size: 13, weight: .semibold))
+                                .monospacedDigit()
                                 .foregroundStyle(GameTheme.muted)
                             Spacer()
                             Text("\(hero.personalScore) 分")
@@ -3238,7 +3163,7 @@ private struct AutoChessBattleSummaryOverlay: View {
                                 Image(systemName: "exclamationmark.shield.fill")
                                     .font(.system(size: 23, weight: .black))
                                     .foregroundStyle(gradeColor)
-                                Text("第 \(summary.stage) 关 · 挑战受阻（可答题复活）")
+                                Text("第 \(summary.stage) 关")
                                     .font(.system(size: 24, weight: .black, design: .rounded))
                                     .foregroundStyle(gradeColor)
                             } else {
@@ -3329,13 +3254,25 @@ private struct AutoChessBattleSummaryOverlay: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
                         Spacer()
-                        HStack(spacing: 10) {
-                            Label("英雄", systemImage: "circle.fill").foregroundStyle(Color(red: 0.84, green: 0.28, blue: 0.24))
-                            Label("跟班", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.58, blue: 0.14))
-                            Label("破盾", systemImage: "circle.fill").foregroundStyle(Color(red: 0.52, green: 0.26, blue: 0.78))
-                            Label("承伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.16, green: 0.50, blue: 0.72))
+                        HStack(spacing: 12) {
+                            HStack(spacing: 3) {
+                                Circle().frame(width: 7, height: 7)
+                                Image(systemName: "flame.fill")
+                            }.foregroundStyle(Color(red: 0.84, green: 0.28, blue: 0.24))
+                            HStack(spacing: 3) {
+                                Circle().frame(width: 7, height: 7)
+                                Image(systemName: "pawprint.fill")
+                            }.foregroundStyle(Color(red: 0.88, green: 0.58, blue: 0.14))
+                            HStack(spacing: 3) {
+                                Circle().frame(width: 7, height: 7)
+                                Image(systemName: "bolt.fill")
+                            }.foregroundStyle(Color(red: 0.52, green: 0.26, blue: 0.78))
+                            HStack(spacing: 3) {
+                                Circle().frame(width: 7, height: 7)
+                                Image(systemName: "shield.fill")
+                            }.foregroundStyle(Color(red: 0.16, green: 0.50, blue: 0.72))
                         }
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                     }
 
                     ForEach(Array(rankedByDamage.enumerated()), id: \.element.id) { idx, hero in
@@ -3522,7 +3459,7 @@ private struct AutoChessBattleSummaryOverlay: View {
                             Image(systemName: ch.completed ? "checkmark.seal.fill" : (isRevive ? "heart.circle.fill" : "gift.fill"))
                                 .font(.system(size: 18, weight: .black))
                                 .foregroundStyle(barA)
-                            Text(isRevive ? "答题复活进度" : "战后加奖进度 · \(ch.rewardTier.title)")
+                            Text(isRevive ? "复活" : "加奖")
                                 .font(.system(size: 16, weight: .black, design: .rounded))
                                 .foregroundStyle(StorybookUI.ink)
                             Text("\(ch.accumulatedScore) / \(ch.targetScore)")
@@ -3530,9 +3467,16 @@ private struct AutoChessBattleSummaryOverlay: View {
                                 .monospacedDigit()
                                 .foregroundStyle(barA)
                             Spacer()
-                            Text(ch.completed ? (ch.rewardSummary ?? "已触发！") : (isRevive ? "满血复活 +35s 狂暴" : ch.rewardTier.rewardPreview))
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .foregroundStyle(ch.completed ? StorybookUI.emerald : StorybookUI.mutedInk)
+                            if ch.completed {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(StorybookUI.emerald)
+                            } else if isRevive {
+                                Text("+35s")
+                                    .font(.system(size: 13, weight: .black, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(barA)
+                            }
                         }
                         GeometryReader { pg in
                             ZStack(alignment: .leading) {
@@ -4733,6 +4677,428 @@ struct StorybookHeroAvatar: View {
 
 // MARK: - 3D Rotating Loot Showcase & Exact Slot-Landing Overlay
 
+// MARK: - Booster-Pack Rip -> Collectible TCG Card Showcase & Slot-Flight Overlay
+
+private enum AutoChessCardRarity: Int, CaseIterable {
+    case n = 1, r = 2, sr = 3, ssr = 4, ur = 5
+
+    static func from(equipmentRank rank: Int) -> AutoChessCardRarity {
+        switch rank {
+        case ...1: return .n
+        case 2: return .r
+        case 3: return .sr
+        case 4: return .ssr
+        default: return .ur
+        }
+    }
+
+    static func from(minionStar star: Int, isMerge: Bool) -> AutoChessCardRarity {
+        if star >= 3 && isMerge { return .ur }
+        if star >= 3 { return .ssr }
+        if star == 2 { return .sr }
+        return .r
+    }
+
+    var code: String {
+        switch self {
+        case .n: return "N"
+        case .r: return "R"
+        case .sr: return "SR"
+        case .ssr: return "SSR"
+        case .ur: return "UR"
+        }
+    }
+
+    var primaryColor: Color {
+        switch self {
+        case .n: return Color(red: 0.72, green: 0.75, blue: 0.79)
+        case .r: return Color(red: 0.28, green: 0.64, blue: 0.98)
+        case .sr: return Color(red: 0.68, green: 0.36, blue: 0.96)
+        case .ssr: return Color(red: 0.98, green: 0.72, blue: 0.18)
+        case .ur: return Color(red: 0.28, green: 0.92, blue: 0.96)
+        }
+    }
+
+    var secondaryColor: Color {
+        switch self {
+        case .n: return Color(red: 0.44, green: 0.48, blue: 0.54)
+        case .r: return Color(red: 0.12, green: 0.32, blue: 0.72)
+        case .sr: return Color(red: 0.34, green: 0.14, blue: 0.62)
+        case .ssr: return Color(red: 0.78, green: 0.24, blue: 0.30)
+        case .ur: return Color(red: 0.98, green: 0.48, blue: 0.78)
+        }
+    }
+
+    var foilGradient: LinearGradient {
+        if self == .ur {
+            return LinearGradient(
+                colors: [Color(red: 0.34, green: 0.96, blue: 1.0), Color(red: 1.0, green: 0.84, blue: 0.32), Color(red: 0.98, green: 0.46, blue: 0.82), Color(red: 0.42, green: 0.88, blue: 1.0)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+        }
+        return LinearGradient(colors: [primaryColor, Color.white.opacity(0.88), primaryColor, secondaryColor], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    var packGradient: LinearGradient {
+        switch self {
+        case .n:
+            return LinearGradient(colors: [Color(red: 0.48, green: 0.50, blue: 0.55), Color(red: 0.32, green: 0.34, blue: 0.39), Color(red: 0.44, green: 0.46, blue: 0.51)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .r:
+            return LinearGradient(colors: [Color(red: 0.16, green: 0.42, blue: 0.76), Color(red: 0.10, green: 0.22, blue: 0.52), Color(red: 0.20, green: 0.52, blue: 0.84)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .sr:
+            return LinearGradient(colors: [Color(red: 0.46, green: 0.20, blue: 0.68), Color(red: 0.24, green: 0.10, blue: 0.42), Color(red: 0.56, green: 0.26, blue: 0.78)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .ssr, .ur:
+            return LinearGradient(colors: [Color(red: 0.70, green: 0.20, blue: 0.34), Color(red: 0.44, green: 0.10, blue: 0.22), Color(red: 0.66, green: 0.24, blue: 0.36)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
+
+    var isPrismatic: Bool { rawValue >= 5 }
+}
+
+private struct AutoChessCardStatMetric: Identifiable {
+    let id = UUID()
+    let symbol: String?
+    let value: String
+    let tint: Color
+}
+
+private struct AutoChessBoosterPackShape: Shape {
+    var teethCount: Int = 18
+    var crimpDepth: CGFloat = 5.5
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let step = rect.width / CGFloat(max(1, teethCount))
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + crimpDepth))
+        for i in 0..<teethCount {
+            let xMid = rect.minX + (CGFloat(i) + 0.5) * step
+            let xEnd = rect.minX + CGFloat(i + 1) * step
+            p.addLine(to: CGPoint(x: xMid, y: rect.minY))
+            p.addLine(to: CGPoint(x: xEnd, y: rect.minY + crimpDepth))
+        }
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - crimpDepth))
+        for i in stride(from: teethCount - 1, through: 0, by: -1) {
+            let xMid = rect.minX + (CGFloat(i) + 0.5) * step
+            let xStart = rect.minX + CGFloat(i) * step
+            p.addLine(to: CGPoint(x: xMid, y: rect.maxY))
+            p.addLine(to: CGPoint(x: xStart, y: rect.maxY - crimpDepth))
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct AutoChessBoosterPackView: View {
+    let rarity: AutoChessCardRarity
+    let emblemSymbol: String
+    let label: String
+    let age: TimeInterval
+
+    var body: some View {
+        let ripStart = 0.34
+        let ripEnd = 0.56
+        let ripT: CGFloat = age <= ripStart ? 0 : CGFloat(min(1.0, (age - ripStart) / (ripEnd - ripStart)))
+        let ripEase = ripT * ripT * (3.0 - 2.0 * ripT)
+        let w: CGFloat = 166
+        let h: CGFloat = 238
+        let sealColor: Color = rarity.rawValue >= 4 ? MiniGamePalette.goldBright : rarity.primaryColor
+
+        ZStack {
+            // Subtle foil aura burst behind pack
+            if age >= ripStart - 0.04 {
+                Circle()
+                    .fill(RadialGradient(colors: [Color.white.opacity(0.95), rarity.primaryColor.opacity(0.75), .clear], center: .center, startRadius: 8, endRadius: 138))
+                    .frame(width: 276, height: 276)
+                    .scaleEffect(0.7 + ripEase * 0.55)
+                    .opacity(Double(min(1.0, (age - (ripStart - 0.04)) / 0.12) * (1.0 - ripEase * 0.35)))
+            }
+
+            // Bottom main foil sleeve
+            ZStack {
+                AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
+                    .fill(rarity.packGradient)
+                // Repeating `+` micro-foil diamond shimmer grid
+                Canvas { ctx, size in
+                    let step: CGFloat = 18
+                    var y: CGFloat = 26
+                    while y < size.height - 24 {
+                        var x: CGFloat = 14
+                        while x < size.width - 12 {
+                            var cross = Path()
+                            cross.move(to: CGPoint(x: x - 3.2, y: y))
+                            cross.addLine(to: CGPoint(x: x + 3.2, y: y))
+                            cross.move(to: CGPoint(x: x, y: y - 3.2))
+                            cross.addLine(to: CGPoint(x: x, y: y + 3.2))
+                            ctx.stroke(cross, with: .color(Color.white.opacity(0.16)), lineWidth: 1.0)
+                            x += step
+                        }
+                        y += step
+                    }
+                    // Crimped vertical foil ridges at top & bottom bands
+                    var ridgeX: CGFloat = 6
+                    while ridgeX < size.width - 4 {
+                        var topLine = Path()
+                        topLine.move(to: CGPoint(x: ridgeX, y: 2))
+                        topLine.addLine(to: CGPoint(x: ridgeX, y: 20))
+                        ctx.stroke(topLine, with: .color(Color.white.opacity(0.22)), lineWidth: 1.4)
+                        var botLine = Path()
+                        botLine.move(to: CGPoint(x: ridgeX, y: size.height - 20))
+                        botLine.addLine(to: CGPoint(x: ridgeX, y: size.height - 2))
+                        ctx.stroke(botLine, with: .color(Color.white.opacity(0.20)), lineWidth: 1.4)
+                        ridgeX += 9.2
+                    }
+                }
+                // Diagonal metallic foil sheen
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: Color.white.opacity(0.32), location: 0.45),
+                        .init(color: Color.white.opacity(0.08), location: 0.56),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                .offset(x: CGFloat((age * 180).truncatingRemainder(dividingBy: 160)) - 80)
+                .mask(AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5))
+
+                // Top-right `1张` foil pill
+                Text("1张")
+                    .font(.system(size: 10.5, weight: .black, design: .rounded))
+                    .foregroundStyle(StorybookUI.ink)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color.white.opacity(0.90), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 26)
+                    .padding(.trailing, 12)
+
+                // Central embossed dual-ring seal
+                VStack(spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(RadialGradient(colors: [Color.white.opacity(0.28), sealColor.opacity(0.25), .black.opacity(0.25)], center: .center, startRadius: 6, endRadius: 42))
+                            .frame(width: 80, height: 80)
+                        Circle().stroke(sealColor, lineWidth: 3.2).frame(width: 68, height: 68)
+                        Circle().stroke(sealColor.opacity(0.75), lineWidth: 1.8).frame(width: 54, height: 54)
+                        Image(systemName: emblemSymbol)
+                            .font(.system(size: 28, weight: .black))
+                            .foregroundStyle(.white)
+                            .shadow(color: sealColor, radius: 8)
+                    }
+                    Text(label)
+                        .font(.system(size: 13.5, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    // Bottom `N R SR SSR UR` rarity strip
+                    HStack(spacing: 3.5) {
+                        ForEach(AutoChessCardRarity.allCases, id: \.rawValue) { tier in
+                            let active = tier == rarity
+                            Text(tier.code)
+                                .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                .foregroundStyle(active ? .black : .white.opacity(0.78))
+                                .padding(.horizontal, active ? 5 : 3.5)
+                                .padding(.vertical, 2)
+                                .background(active ? tier.primaryColor : Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(tier.primaryColor.opacity(active ? 1.0 : 0.4), lineWidth: active ? 1.2 : 0.6))
+                        }
+                    }
+                }
+                .padding(.top, 14)
+            }
+            .frame(width: w, height: h)
+            .shadow(color: .black.opacity(0.48), radius: 14, y: 8)
+            .mask(Rectangle().padding(.top, 26 * (ripT > 0 ? 1 : 0)))
+            .offset(y: ripEase * 58)
+            .opacity(Double(max(0, 1.0 - max(0, ripEase - 0.15) * 1.25)))
+
+            // Ripping top foil strip!
+            ZStack {
+                AutoChessBoosterPackShape(teethCount: 18, crimpDepth: 5.5)
+                    .fill(rarity.packGradient)
+                    .frame(width: w, height: h)
+            }
+            .frame(width: w, height: 28, alignment: .top)
+            .clipped()
+            .offset(x: ripEase * 46, y: -(h * 0.5 - 14) - ripEase * 62)
+            .rotationEffect(.degrees(Double(ripEase) * 24.0))
+            .opacity(Double(max(0, 1.0 - max(0, ripEase - 0.25) * 1.4)))
+
+            // Bright white-gold horizontal tear flash line!
+            if age >= ripStart && age <= ripEnd + 0.08 {
+                Capsule()
+                    .fill(LinearGradient(colors: [.clear, .white, MiniGamePalette.goldBright, .white, .clear], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: w * (0.9 + ripEase * 0.55), height: 6 + (1.0 - ripEase) * 10)
+                    .offset(y: -(h * 0.5 - 26))
+                    .shadow(color: MiniGamePalette.goldBright, radius: 12)
+                    .opacity(Double(max(0, 1.0 - ripEase * 0.85)))
+            }
+        }
+        .frame(width: w, height: h)
+    }
+}
+
+private struct AutoChessLootCardView: View {
+    let item: AutoChessLootFlyItem
+    let rarity: AutoChessCardRarity
+    let catalog: GameCatalog
+    let metrics: [AutoChessCardStatMetric]
+    let age: TimeInterval
+
+    var body: some View {
+        let w: CGFloat = 178
+        let h: CGFloat = 248
+        let shortTitle: String = {
+            switch item.kind {
+            case .equipment(_, _, let name, _, _): return name
+            case .minion(_, _, _, let name, _): return name
+            case .compactBadge(_, let label, _): return label
+            }
+        }()
+        let sweepOffset = CGFloat((age * 165).truncatingRemainder(dividingBy: 360)) - 180
+
+        ZStack {
+            // Soft outer rarity glow
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(rarity.primaryColor.opacity(0.32))
+                .frame(width: w + 16, height: h + 16)
+                .blur(radius: 10)
+
+            // Main collectible card frame
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.16, green: 0.12, blue: 0.14), rarity.secondaryColor.opacity(0.68), Color(red: 0.12, green: 0.10, blue: 0.12)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing
+                        )
+                    )
+
+                VStack(spacing: 7) {
+                    // Top bar: bold rarity code + team crest + student name
+                    HStack(spacing: 6) {
+                        Text(rarity.code)
+                            .font(.system(size: 13, weight: .black, design: .rounded))
+                            .foregroundStyle(rarity == .r || rarity == .sr ? .white : StorybookUI.ink)
+                            .padding(.horizontal, 8).padding(.vertical, 2.5)
+                            .background(rarity.foilGradient, in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.72), lineWidth: 0.9))
+                        Spacer(minLength: 2)
+                        StorybookTeamCrest(teamIndex: item.teamIndex, size: 13)
+                        Text(item.heroName)
+                            .font(.system(size: 11.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(StorybookUI.parchmentTop)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.top, 10)
+
+                    // Art window
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                RadialGradient(
+                                    colors: [rarity.primaryColor.opacity(0.45), Color.black.opacity(0.42)],
+                                    center: .center, startRadius: 8, endRadius: 86
+                                )
+                            )
+                        switch item.kind {
+                        case .equipment(let itemID, _, _, let forge, _):
+                            let def = try? catalog.item(itemID)
+                            Image(uiImage: MeadowItemIcon.image(itemID, item: def))
+                                .resizable()
+                                .interpolation(.high)
+                                .scaledToFit()
+                                .frame(width: 108, height: 108)
+                                .shadow(color: rarity.primaryColor.opacity(0.75), radius: 10)
+                            if forge > 0 {
+                                Text("+\(forge)")
+                                    .font(.system(size: 11, weight: .black, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.orange, in: Capsule())
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                                    .padding(6)
+                            }
+                        case .minion(let species, let star, _, _, let isMerge):
+                            if let img = VoxelSpriteBaker.shared.monsterImage(species: species, isBoss: false, pose: .ready, mirrored: false) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .scaledToFit()
+                                    .frame(width: 112, height: 112)
+                                    .shadow(color: rarity.primaryColor.opacity(0.75), radius: 10)
+                            }
+                            HStack(spacing: 3) {
+                                if isMerge {
+                                    Text("合").font(.system(size: 9.5, weight: .black)).padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Color.orange, in: Capsule()).foregroundStyle(.white)
+                                }
+                                Text(String(repeating: "★", count: min(3, max(1, star))))
+                                    .font(.system(size: 11, weight: .black))
+                                    .foregroundStyle(MiniGamePalette.goldBright)
+                            }
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.black.opacity(0.55), in: Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(6)
+                        case .compactBadge(let sym, _, _):
+                            Image(systemName: sym).font(.system(size: 48, weight: .black)).foregroundStyle(rarity.primaryColor)
+                        }
+                    }
+                    .frame(width: 150, height: 126)
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(rarity.foilGradient, lineWidth: 1.4))
+
+                    // Bold short name
+                    Text(shortTitle)
+                        .font(.system(size: 15.5, weight: .black, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+
+                    // Core stat metrics chips
+                    HStack(spacing: 5) {
+                        ForEach(metrics.prefix(3)) { m in
+                            HStack(spacing: 2.5) {
+                                if let sym = m.symbol {
+                                    Image(systemName: sym)
+                                        .font(.system(size: 10.5, weight: .black))
+                                        .foregroundStyle(m.tint)
+                                }
+                                Text(m.value)
+                                    .font(.system(size: m.symbol == nil ? 12.5 : 12, weight: .black, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 7).padding(.vertical, 3.5)
+                            .background(Color.black.opacity(0.48), in: Capsule())
+                            .overlay(Capsule().stroke(m.tint.opacity(0.75), lineWidth: 0.9))
+                        }
+                    }
+                    .padding(.bottom, 11)
+                }
+
+                // Moving diagonal holographic foil sweep across the card face!
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: (rarity.isPrismatic ? Color.cyan : Color.white).opacity(rarity.rawValue >= 4 ? 0.30 : 0.20), location: 0.48),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+                .offset(x: sweepOffset)
+                .blendMode(.screen)
+                .allowsHitTesting(false)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            .frame(width: w, height: h)
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(rarity.foilGradient, lineWidth: 3.0))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).inset(by: 4.5).stroke(Color.white.opacity(0.32), lineWidth: 0.9))
+            .shadow(color: .black.opacity(0.55), radius: 14, y: 8)
+        }
+    }
+}
+
 private struct AutoChessLootFlyOverlay: View {
     let items: [AutoChessLootFlyItem]
     let engine: AutoChessEngine
@@ -4767,14 +5133,53 @@ private struct AutoChessLootFlyOverlay: View {
         return fallbackSlotPoint(for: item)
     }
 
-    private func rarityTint(_ rank: Int) -> Color {
-        switch rank {
-        case 5: return Color(red: 0.42, green: 0.94, blue: 1.0)
-        case 4: return Color(red: 1.0, green: 0.78, blue: 0.24)
-        case 3: return Color(red: 0.80, green: 0.50, blue: 1.0)
-        case 2: return Color(red: 0.40, green: 0.76, blue: 1.0)
-        default: return MiniGamePalette.goldBright
+    private func cardRarity(for item: AutoChessLootFlyItem) -> AutoChessCardRarity {
+        switch item.kind {
+        case .equipment(_, _, _, _, let rank):
+            return AutoChessCardRarity.from(equipmentRank: rank)
+        case .minion(_, let star, _, _, let isMerge):
+            return AutoChessCardRarity.from(minionStar: star, isMerge: isMerge)
+        case .compactBadge:
+            return .r
         }
+    }
+
+    private func cardMetrics(for item: AutoChessLootFlyItem, rarity: AutoChessCardRarity) -> [AutoChessCardStatMetric] {
+        var out: [AutoChessCardStatMetric] = []
+        switch item.kind {
+        case .equipment(let itemID, _, _, let forge, let rank):
+            if let def = try? catalog.item(itemID) {
+                let diceAvg = (def.attack?.dice.count ?? 0) * max(0, (def.attack?.dice.sides ?? 0) / 2)
+                let atk = def.attributes.damage + (def.attack?.dice.flat ?? 0) + diceAvg + forge * 2
+                let hp = def.attributes.maximumHealth + forge * 12
+                let shd = def.shield
+                let ap = def.attributes.baseAP
+                let rng = max(def.range, def.attributes.range)
+                if atk > 0 { out.append(AutoChessCardStatMetric(symbol: "flame.fill", value: "+\(atk)", tint: Color(red: 1.0, green: 0.48, blue: 0.28))) }
+                if hp > 0 { out.append(AutoChessCardStatMetric(symbol: "heart.fill", value: "+\(hp)", tint: Color(red: 0.36, green: 0.92, blue: 0.56))) }
+                if shd > 0 { out.append(AutoChessCardStatMetric(symbol: "shield.fill", value: "+\(shd)", tint: StorybookUI.auroraCyan)) }
+                if ap > 0 && out.count < 3 { out.append(AutoChessCardStatMetric(symbol: "bolt.fill", value: "+\(ap)", tint: MiniGamePalette.goldBright)) }
+                if rng > 0 && out.count < 3 { out.append(AutoChessCardStatMetric(symbol: "scope", value: "\(rng)", tint: Color(red: 0.48, green: 0.80, blue: 1.0))) }
+                if forge > 0 && out.count < 3 { out.append(AutoChessCardStatMetric(symbol: "hammer.fill", value: "+\(forge)", tint: .orange)) }
+            }
+            if out.isEmpty {
+                out.append(AutoChessCardStatMetric(symbol: "sparkles", value: "T\(rank)", tint: rarity.primaryColor))
+            }
+        case .minion(let species, let star, _, _, _):
+            let mon = catalog.monsters.first { $0.id == species }
+            let starMult = star >= 3 ? 3.2 : (star == 2 ? 1.85 : 1.0)
+            let baseAtk = max(5, (mon?.attributes.damage ?? 8) + (mon?.attack.dice.flat ?? 0))
+            let baseHP = max(24, mon?.attributes.maximumHealth ?? 36)
+            let atk = max(4, Int(round(Double(baseAtk) * starMult)))
+            let hp = max(24, Int(round(Double(baseHP) * starMult)))
+            let fac = AutoChessEngine.faction(forMinion: species)
+            out.append(AutoChessCardStatMetric(symbol: "flame.fill", value: "\(atk)", tint: Color(red: 1.0, green: 0.48, blue: 0.28)))
+            out.append(AutoChessCardStatMetric(symbol: "heart.fill", value: "\(hp)", tint: Color(red: 0.36, green: 0.92, blue: 0.56)))
+            out.append(AutoChessCardStatMetric(symbol: nil, value: fac.icon, tint: MiniGamePalette.goldBright))
+        case .compactBadge(let sym, let label, _):
+            out.append(AutoChessCardStatMetric(symbol: sym, value: label, tint: rarity.primaryColor))
+        }
+        return Array(out.prefix(3))
     }
 
     var body: some View {
@@ -4788,8 +5193,8 @@ private struct AutoChessLootFlyOverlay: View {
                         if item.isShowcase {
                             let sIdx = showcaseItems.firstIndex(where: { $0.id == item.id }) ?? 0
                             let sTotal = max(1, showcaseItems.count)
-                            let spreadX = (CGFloat(sIdx) - CGFloat(sTotal - 1) * 0.5) * 210
-                            showcaseView(item: item, age: age, startPos: CGPoint(x: 640 + spreadX, y: 290), dest: targetPoint(for: item))
+                            let spreadX = (CGFloat(sIdx) - CGFloat(sTotal - 1) * 0.5) * 238
+                            showcaseView(item: item, age: age, startPos: CGPoint(x: 640 + spreadX, y: 315), dest: targetPoint(for: item))
                         } else {
                             compactBadgeView(item: item, age: age, dest: targetPoint(for: item))
                         }
@@ -4804,133 +5209,63 @@ private struct AutoChessLootFlyOverlay: View {
     @ViewBuilder
     private func showcaseView(item: AutoChessLootFlyItem, age: TimeInterval, startPos: CGPoint, dest: CGPoint) -> some View {
         let dur = item.duration
-        let popEnd = 0.30
-        let spinEnd = 1.22
-        let flyT: CGFloat = age <= spinEnd ? 0 : CGFloat(min(1.0, (age - spinEnd) / max(0.1, dur - spinEnd)))
+        let packPopEnd = 0.24
+        let cardIn = 0.46
+        let packGone = 0.58
+        let flyStart = 1.80
+        let rarity = cardRarity(for: item)
+        let metrics = cardMetrics(for: item, rarity: rarity)
+        let flyT: CGFloat = age <= flyStart ? 0 : CGFloat(min(1.0, (age - flyStart) / max(0.1, dur - flyStart)))
         let easeFly = flyT * flyT * (3.0 - 2.0 * flyT)
 
-        let scale: CGFloat = {
-            if age < popEnd {
-                let p = CGFloat(age / popEnd)
-                return 0.25 + (1.0 - pow(1.0 - p, 3.0)) * 1.12
+        let packPos: CGPoint = {
+            if age < packPopEnd, let origin = item.originPoint {
+                let p = CGFloat(min(1.0, max(0.0, age / packPopEnd)))
+                let e = 1.0 - pow(1.0 - p, 3)
+                return CGPoint(x: origin.x + (startPos.x - origin.x) * e, y: origin.y + (startPos.y - origin.y) * e)
             }
-            if age <= spinEnd {
-                let breath = sin(CGFloat((age - popEnd) / (spinEnd - popEnd)) * .pi)
-                return 1.28 + breath * 0.14
-            }
-            return 1.28 * (1.0 - easeFly) + 0.34 * easeFly
+            return startPos
         }()
-        let spinDeg: Double = age <= popEnd ? 0 : (age <= spinEnd ? ((age - popEnd) / (spinEnd - popEnd)) * 360.0 : 360.0)
+        let packScale: CGFloat = age < packPopEnd ? (0.45 + 0.55 * CGFloat(age / packPopEnd)) : 1.0
+        let packEmblem: String = {
+            if case .minion = item.kind { return "pawprint.fill" }
+            return "shield.lefthalf.filled"
+        }()
+        let packLabel: String = {
+            if case .minion = item.kind { return "跟班卡包" }
+            return "秘宝卡包"
+        }()
 
-        let ctrl = CGPoint(x: (startPos.x + dest.x) * 0.5, y: min(startPos.y, dest.y) - 110)
+        let cardAge = max(0, age - cardIn)
+        let cardTurnDeg: Double = cardAge < 0.24 ? -65.0 * (1.0 - cardAge / 0.24) : sin((cardAge - 0.24) * 3.2) * 10.0
+        let cardScale: CGFloat = {
+            if age < cardIn { return 0.1 }
+            if age < cardIn + 0.22 {
+                let p = CGFloat((age - cardIn) / 0.22)
+                return 0.55 + (1.0 - pow(1.0 - p, 3)) * 0.51
+            }
+            if age <= flyStart { return 1.04 }
+            return 1.04 * (1.0 - easeFly) + 0.24 * easeFly
+        }()
+        let ctrl = CGPoint(x: (startPos.x + dest.x) * 0.5, y: min(startPos.y, dest.y) - 105)
         let omt = 1.0 - easeFly
-        let curPos: CGPoint = {
-            if age < popEnd, let origin = item.originPoint {
-                let popT = CGFloat(min(1.0, max(0.0, age / popEnd)))
-                let popEase = 1.0 - pow(1.0 - popT, 3)
-                return CGPoint(
-                    x: origin.x + (startPos.x - origin.x) * popEase,
-                    y: origin.y + (startPos.y - origin.y) * popEase
-                )
-            }
-            return CGPoint(
-                x: omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x,
-                y: omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
-            )
-        }()
-        let curX = curPos.x
-        let curY = curPos.y
-
-        let tint: Color = {
-            switch item.kind {
-            case .equipment(_, _, _, _, let rank): return rarityTint(rank)
-            case .minion(_, let star, _, _, _): return star >= 3 ? MiniGamePalette.goldBright : (star == 2 ? StorybookUI.auroraCyan : Color(red: 0.46, green: 0.92, blue: 0.62))
-            case .compactBadge(_, _, let hex): return Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
-            }
-        }()
-        let title: String = {
-            switch item.kind {
-            case .equipment(_, _, let name, let forge, _): return forge > 0 ? "\(item.heroName) · \(name) +\(forge)" : "\(item.heroName) · \(name)"
-            case .minion(_, let star, _, let name, let isMerge): return isMerge ? "\(item.heroName) · 合体 \(star)★ \(name)" : "\(item.heroName) · \(star)★ \(name)"
-            case .compactBadge(_, let label, _): return "\(item.heroName) · \(label)"
-            }
-        }()
+        let cardX = omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x
+        let cardY = omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
 
         ZStack {
-            // Luminous radial burst halo + trailing glow during flight
-            Circle()
-                .fill(RadialGradient(colors: [tint.opacity(0.68), tint.opacity(0.18), .clear], center: .center, startRadius: 8, endRadius: 72))
-                .frame(width: 144, height: 144)
-                .opacity(age <= spinEnd ? 1.0 : Double(1.0 - easeFly * 0.55))
-
-            if age <= spinEnd {
-                Circle()
-                    .stroke(tint.opacity(0.75), style: StrokeStyle(lineWidth: 2.2, dash: [8, 6]))
-                    .frame(width: 112, height: 112)
-                    .rotationEffect(.degrees(spinDeg * 0.45))
+            if age < packGone {
+                AutoChessBoosterPackView(rarity: rarity, emblemSymbol: packEmblem, label: packLabel, age: age)
+                    .scaleEffect(packScale)
+                    .position(x: packPos.x, y: packPos.y)
             }
-
-            // Glowing showcase medallion disc behind spinning item so even edge-on Y-rotation reads boldly!
-            if age <= spinEnd + 0.10 {
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [StorybookUI.parchmentTop.opacity(0.32), tint.opacity(0.28), StorybookUI.woodBottom.opacity(0.55)],
-                            center: .center, startRadius: 6, endRadius: 56
-                        )
-                    )
-                    .frame(width: 112, height: 112)
-                    .overlay(Circle().stroke(tint.opacity(0.92), lineWidth: 2.2))
-                    .opacity(age <= spinEnd ? 1.0 : max(0, 1.0 - (age - spinEnd) / 0.10))
-            }
-
-            // Crisp 3D rotating equipment icon or sculpted minion sprite!
-            ZStack {
-                switch item.kind {
-                case .equipment(let itemID, _, _, _, _):
-                    let def = try? catalog.item(itemID)
-                    Image(uiImage: MeadowItemIcon.image(itemID, item: def))
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: 96, height: 96)
-                case .minion(let species, _, _, _, _):
-                    if let img = VoxelSpriteBaker.shared.monsterImage(species: species, isBoss: false, pose: .ready, mirrored: false) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .frame(width: 102, height: 102)
-                    }
-                case .compactBadge(let sym, _, _):
-                    Image(systemName: sym).font(.system(size: 48, weight: .black)).foregroundStyle(tint)
-                }
-            }
-            .shadow(color: tint.opacity(0.85), radius: 14)
-            .shadow(color: .black.opacity(0.45), radius: 6, y: 4)
-            .rotationEffect(.degrees(age <= spinEnd ? sin(age * 3.8) * 8.0 : 0))
-            .rotation3DEffect(.degrees(spinDeg), axis: (x: 0.18, y: 1.0, z: 0.08), perspective: 0.55)
-
-            // Concise label badge (only shown during pop & spin showcase, vanishes cleanly before landing)
-            if age < spinEnd + 0.14 {
-                HStack(spacing: 5) {
-                    StorybookTeamCrest(teamIndex: item.teamIndex, size: 13)
-                    Text(title)
-                        .font(.system(size: 13, weight: .black, design: .rounded))
-                        .foregroundStyle(StorybookUI.parchmentTop)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 4)
-                .background(StorybookUI.woodSurface, in: Capsule())
-                .overlay(Capsule().stroke(tint, lineWidth: 1.4))
-                .shadow(color: .black.opacity(0.45), radius: 5, y: 2)
-                .offset(y: 66)
-                .opacity(age <= spinEnd ? 1.0 : max(0, 1.0 - (age - spinEnd) / 0.14))
+            if age >= cardIn {
+                AutoChessLootCardView(item: item, rarity: rarity, catalog: catalog, metrics: metrics, age: age)
+                    .rotation3DEffect(.degrees(cardTurnDeg), axis: (x: 0.08, y: 1.0, z: 0.0), perspective: 0.55)
+                    .scaleEffect(cardScale)
+                    .position(x: cardX, y: cardY)
+                    .opacity(flyT >= 0.94 ? Double(max(0, 1.0 - (flyT - 0.94) / 0.06)) : 1.0)
             }
         }
-        .scaleEffect(scale)
-        .position(x: curX, y: curY)
-        .opacity(flyT >= 0.94 ? Double(max(0, 1.0 - (flyT - 0.94) / 0.06)) : 1.0)
     }
 
     @ViewBuilder
@@ -4962,37 +5297,23 @@ struct AutoChessMiniGameLinkRibbon: View {
         if let eng = autoChess.engine {
             let pending = eng.state.pendingPrepQueue.count
             VStack(spacing: 6) {
-                HStack {
-                    Spacer()
-                    HStack(spacing: 8) {
-                        Image(systemName: "link.circle.fill")
-                            .foregroundStyle(.yellow)
-                        Text("自走棋联动中")
-                            .font(.system(size: 12, weight: .heavy, design: .rounded))
-                        if pending > 0 {
-                            Text("待整备 +\(pending)")
-                                .font(.system(size: 11, weight: .black, design: .rounded))
-                                .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(Color.orange, in: Capsule())
+                if pending > 0 {
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 4) {
+                            Image(systemName: "link.circle.fill")
+                                .foregroundStyle(.yellow)
+                            Text("+\(pending)")
+                                .font(.system(size: 12, weight: .black, design: .rounded))
+                                .monospacedDigit()
                         }
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(Color.black.opacity(0.62), in: Capsule())
-                    .overlay(Capsule().stroke(Color.yellow.opacity(0.65), lineWidth: 1))
-                }
-                .padding(.top, 12)
-                .padding(.trailing, 16)
-
-                if let toast = autoChess.recentToast {
-                    Text(toast.text)
-                        .font(.system(size: 15, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 6)
-                        .background(toast.tint.opacity(0.94), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.75), lineWidth: 1.2))
-                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.62), in: Capsule())
+                        .overlay(Capsule().stroke(Color.yellow.opacity(0.65), lineWidth: 1))
+                    }
+                    .padding(.top, 12)
+                    .padding(.trailing, 16)
                 }
                 Spacer()
             }

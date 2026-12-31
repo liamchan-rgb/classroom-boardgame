@@ -1226,8 +1226,9 @@ struct AutoChessWorldMapView: View {
                                 Image(systemName: "flag.fill")
                                     .font(.system(size: 18, weight: .bold))
                                     .foregroundStyle(MiniGamePalette.goldBright)
-                                Text("第 \(state.currentStage) 关")
+                                Text("\(state.currentStage)/\(state.config.totalStages)")
                                     .font(.system(size: 22, weight: .black, design: .rounded))
+                                    .monospacedDigit()
                                     .foregroundStyle(StorybookUI.parchmentTop)
                             }
                             .padding(.horizontal, 22).padding(.vertical, 8)
@@ -1350,32 +1351,24 @@ private struct AutoChessExpeditionNodeBadges: View {
                             let tint = choiceTints[forkIdx % choiceTints.count]
                             let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
                             let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
-                            VStack(spacing: 3) {
-                                ZStack {
-                                    Circle()
-                                        .stroke(MiniGamePalette.goldBright.opacity(0.65 + 0.35 * pulse), lineWidth: 3)
-                                        .frame(width: 50 + CGFloat(pulse * 8), height: 50 + CGFloat(pulse * 8))
-                                    Circle()
-                                        .fill(tint.opacity(0.96))
-                                        .frame(width: 44, height: 44)
-                                        .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.2))
-                                        .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                                    Text(node.kind.icon)
-                                        .font(.system(size: 19))
-                                    Text(num)
-                                        .font(.system(size: 12, weight: .black, design: .rounded))
-                                        .foregroundStyle(StorybookUI.ink)
-                                        .frame(width: 19, height: 19)
-                                        .background(MiniGamePalette.goldBright, in: Circle())
-                                        .overlay(Circle().stroke(.white, lineWidth: 1))
-                                        .offset(x: -16, y: -15)
-                                }
-                                Text(node.kind.microTitle)
+                            ZStack {
+                                Circle()
+                                    .stroke(MiniGamePalette.goldBright.opacity(0.65 + 0.35 * pulse), lineWidth: 3)
+                                    .frame(width: 50 + CGFloat(pulse * 8), height: 50 + CGFloat(pulse * 8))
+                                Circle()
+                                    .fill(tint.opacity(0.96))
+                                    .frame(width: 44, height: 44)
+                                    .overlay(Circle().stroke(MiniGamePalette.goldBright, lineWidth: 2.2))
+                                    .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                                Text(node.kind.icon)
+                                    .font(.system(size: 19))
+                                Text(num)
                                     .font(.system(size: 12, weight: .black, design: .rounded))
-                                    .foregroundStyle(StorybookUI.parchmentTop)
-                                    .padding(.horizontal, 9).padding(.vertical, 2.5)
-                                    .background(StorybookUI.woodSurface, in: Capsule())
-                                    .overlay(Capsule().stroke(MiniGamePalette.goldBright.opacity(0.9), lineWidth: 1.2))
+                                    .foregroundStyle(StorybookUI.ink)
+                                    .frame(width: 19, height: 19)
+                                    .background(MiniGamePalette.goldBright, in: Circle())
+                                    .overlay(Circle().stroke(.white, lineWidth: 1))
+                                    .offset(x: -16, y: -15)
                             }
                             .position(x: badgePt.x, y: max(92, min(580, badgePt.y)))
                         } else if let stepNum = hopStepNum, let hs = hopState {
@@ -1486,10 +1479,13 @@ private struct AutoChessExpeditionNodeBadges: View {
                     let pt = camera.worldToScreen(wp + SIMD3<Float>(0, 0, 4.4))
                     HStack(spacing: 5) {
                         if isTeamMode { StorybookTeamCrest(teamIndex: info.teamIdx, size: 15) }
-                        Text("剩 \(info.rem) 步")
-                            .font(.system(size: 13.5, weight: .black, design: .rounded))
-                            .monospacedDigit()
+                        Image(systemName: "arrow.forward.circle.fill")
+                            .font(.system(size: 12.5, weight: .black))
                             .foregroundStyle(MiniGamePalette.goldBright)
+                        Text("\(info.rem)")
+                            .font(.system(size: 16, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
                     }
                     .padding(.horizontal, 11).padding(.vertical, 4.5)
                     .background(StorybookUI.woodSurface, in: Capsule())
@@ -1520,7 +1516,7 @@ private struct AutoChessExpeditionMilestoneStrip: View {
                 Image(systemName: battleReady ? "flame.fill" : "shield.lefthalf.filled")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(battleReady ? StorybookUI.ink : MiniGamePalette.goldBright)
-                Text(battleReady ? "开战!" : "开战 \(rollsNow)/\(rollsGoal)")
+                Text(battleReady ? "!" : "\(rollsNow)/\(rollsGoal)")
                     .font(.system(size: 12, weight: .black, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(battleReady ? StorybookUI.ink : StorybookUI.parchmentTop)
@@ -1666,27 +1662,18 @@ private struct AutoChessLandingCallout: View {
     var body: some View {
         let pop: CGFloat = age < 0.22 ? (0.76 + CGFloat(age / 0.22) * 0.28) : 1.0
         let alpha: Double = age > 1.70 ? max(0, 1.0 - (age - 1.70) / 0.35) : 1.0
-        VStack(spacing: 5) {
-            HStack(spacing: 6) {
-                if isTeamMode { StorybookTeamCrest(teamIndex: teamIndex, size: 15) }
-                Text(nodeKind.icon).font(.system(size: 15))
-                Text(nodeKind.shortTitle)
-                    .font(.system(size: 13.5, weight: .black, design: .rounded))
-                    .foregroundStyle(StorybookUI.parchmentTop)
-            }
-            if !rewardBadges.isEmpty {
-                HStack(spacing: 5) {
-                    ForEach(Array(rewardBadges.prefix(4).enumerated()), id: \.offset) { _, b in
-                        let c = Color(red: Double((b.tintHex >> 16) & 0xFF) / 255, green: Double((b.tintHex >> 8) & 0xFF) / 255, blue: Double(b.tintHex & 0xFF) / 255)
-                        HStack(spacing: 3) {
-                            Image(systemName: b.symbol).font(.system(size: 11, weight: .black)).foregroundStyle(c)
-                            Text(b.label).font(.system(size: 12, weight: .black, design: .rounded)).foregroundStyle(.white)
-                        }
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .overlay(Capsule().stroke(c.opacity(0.85), lineWidth: 1))
-                    }
+        HStack(spacing: 6) {
+            if isTeamMode { StorybookTeamCrest(teamIndex: teamIndex, size: 16) }
+            Text(nodeKind.icon).font(.system(size: 18))
+            ForEach(Array(rewardBadges.prefix(4).enumerated()), id: \.offset) { _, b in
+                let c = Color(red: Double((b.tintHex >> 16) & 0xFF) / 255, green: Double((b.tintHex >> 8) & 0xFF) / 255, blue: Double(b.tintHex & 0xFF) / 255)
+                HStack(spacing: 3) {
+                    Image(systemName: b.symbol).font(.system(size: 11.5, weight: .black)).foregroundStyle(c)
+                    Text(b.label).font(.system(size: 12.5, weight: .black, design: .rounded)).foregroundStyle(.white)
                 }
+                .padding(.horizontal, 7).padding(.vertical, 3.5)
+                .background(Color.black.opacity(0.45), in: Capsule())
+                .overlay(Capsule().stroke(c.opacity(0.85), lineWidth: 1))
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -2058,12 +2045,12 @@ private struct AutoChessHeroRosterStrip: View {
                 let hi = max(lo + 1, thresholds[min(4, hero.star)])
                 let cur = max(0, hero.xp - lo)
                 let span = max(1, hi - lo)
-                return ("\(hero.star)★  \(cur)/\(span)", CGFloat(min(1, Double(cur) / Double(span))), false)
+                return ("\(cur)/\(span)", CGFloat(min(1, Double(cur) / Double(span))), false)
             } else {
                 let step = max(1, engine.resonanceStep)
                 let overflow = max(0, hero.xp - thresholds[4])
                 let cur = overflow % step
-                return ("5★+\(hero.resonance)  \(cur)/\(step)", CGFloat(min(1, Double(cur) / Double(step))), true)
+                return ("+\(hero.resonance) \(cur)/\(step)", CGFloat(min(1, Double(cur) / Double(step))), true)
             }
         }()
         let eggSpan = max(1, engine.eggInterval)
@@ -3181,11 +3168,39 @@ enum AutoChessVisualAudit {
         coord.mapDiceDisplayFace = nil
         coord.mapDiceRollAt = nil
         coord.activeLootFlies = [
-            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: lootNow.addingTimeInterval(-0.42), delay: 0),
-            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: lootNow.addingTimeInterval(-1.42), delay: 0)
+            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: lootNow.addingTimeInterval(-0.96), delay: 0),
+            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: lootNow.addingTimeInterval(-0.96), delay: 0)
         ]
         savePNG(renderStageImage(staticBackdrop: lootSnap), name: "21_loot_fly_showcase.png")
+
+        // 27. Metallic Foil Booster Pack Stage (left: SSR pack mid-rip at 0.39s, right: sealed SR foil pack at 0.14s!)
+        let packNow = Date()
+        coord.activeLootFlies = [
+            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: packNow.addingTimeInterval(-0.39), delay: 0),
+            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: packNow.addingTimeInterval(-0.14), delay: 0)
+        ]
+        savePNG(renderStageImage(staticBackdrop: lootSnap), name: "27_loot_pack_rip_stage.png")
         coord.activeLootFlies.removeAll()
+
+        // 26. AutoChessSetupSheet 2-team layout verification (UIHostingController snapshot avoids ImageRenderer UIKit Slider crash!)
+        let setupSize = CGSize(width: 960, height: 670)
+        let setupVC = UIHostingController(rootView: AutoChessSetupSheet(autoChess: coord, initialTeamModeCount: 2, onClose: {}))
+        let setupWin = UIWindow(frame: CGRect(origin: .zero, size: setupSize))
+        setupWin.rootViewController = setupVC
+        setupVC.view.frame = CGRect(origin: .zero, size: setupSize)
+        setupWin.makeKeyAndVisible()
+        setupVC.view.setNeedsLayout()
+        setupVC.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+        let setupFmt = UIGraphicsImageRendererFormat()
+        setupFmt.scale = 1.0
+        setupFmt.opaque = true
+        let setupImg = UIGraphicsImageRenderer(size: setupSize, format: setupFmt).image { _ in
+            setupVC.view.drawHierarchy(in: CGRect(origin: .zero, size: setupSize), afterScreenUpdates: true)
+        }
+        setupWin.isHidden = true
+        setupWin.rootViewController = nil
+        savePNG(setupImg, name: "26_setup_sheet_layout.png")
 
         // 22. Defeat Revival Progress Card & 23. Shield-Break Quiz Card with 10s Timer + Progress Bar!
         coord.pendingBattleSummary = AutoChessBattleSummary(
