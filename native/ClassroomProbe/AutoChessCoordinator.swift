@@ -61,6 +61,20 @@ struct AutoChessStageFX: Identifiable, Equatable {
     }
 }
 
+/// Shared progress-bar snapshot for Boss shield-break, defeat revival, and post-battle bonus quizzes.
+struct AutoChessQuizProgressSnapshot: Equatable {
+    let title: String
+    let currentScore: Int
+    let targetScore: Int
+    let isRevive: Bool
+    let isShield: Bool
+    let rewardHint: String
+
+    var fraction: CGFloat {
+        CGFloat(min(1.0, max(0.0, Double(currentScore) / Double(max(1, targetScore)))))
+    }
+}
+
 /// Post-battle settlement card shown on BOTH TV and teacher preview until teacher confirms.
 struct AutoChessBattleSummary: Equatable {
     let stage: Int
@@ -70,11 +84,13 @@ struct AutoChessBattleSummary: Equatable {
     let timeRemaining: Int
     let timeLimit: Int
     let timedOut: Bool
+    let defeated: Bool
     let winningTeamIndex: Int?
     let timeBonusPoints: [Int: Int]
     let interTeamEvents: [String]
     let isFinalStage: Bool
     let heroStats: [String: AutoChessHeroBattleStats]
+    let postBattleChallenge: AutoChessPostBattleChallenge?
 
     init(
         stage: Int,
@@ -88,7 +104,9 @@ struct AutoChessBattleSummary: Equatable {
         timeBonusPoints: [Int: Int],
         interTeamEvents: [String],
         isFinalStage: Bool,
-        heroStats: [String: AutoChessHeroBattleStats] = [:]
+        heroStats: [String: AutoChessHeroBattleStats] = [:],
+        defeated: Bool = false,
+        postBattleChallenge: AutoChessPostBattleChallenge? = nil
     ) {
         self.stage = stage
         self.totalStages = totalStages
@@ -97,11 +115,13 @@ struct AutoChessBattleSummary: Equatable {
         self.timeRemaining = timeRemaining
         self.timeLimit = timeLimit
         self.timedOut = timedOut
+        self.defeated = defeated
         self.winningTeamIndex = winningTeamIndex
         self.timeBonusPoints = timeBonusPoints
         self.interTeamEvents = interTeamEvents
         self.isFinalStage = isFinalStage
         self.heroStats = heroStats
+        self.postBattleChallenge = postBattleChallenge
     }
 }
 
@@ -111,6 +131,7 @@ enum AutoChessQuizContext: Equatable {
     case miniGame(kind: MiniGameModel.Kind)
     case classroomBonus(singleStudentID: String?, flashcardsOnly: Bool)
     case mapSkill(teamIndex: Int, skill: AutoChessDiceSkillKind)
+    case postBattle(mode: AutoChessPostBattleQuizMode)
 
     var title: String {
         switch self {
@@ -118,6 +139,7 @@ enum AutoChessQuizContext: Equatable {
         case .miniGame(let kind): return "\(kind.title) · 本轮出题"
         case .classroomBonus(_, let flash): return flash ? "全班闪卡练习" : "课堂加星题"
         case .mapSkill(_, let skill): return "\(skill.title) · 技能答题"
+        case .postBattle(let mode): return mode == .revive ? "答题复活挑战" : "战后加奖挑战"
         }
     }
 }
@@ -167,6 +189,10 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var activeBankQuestion: QuizQuestion?
     @Published var quizOralMode = false
     @Published var quizStartedAt = Date()
+    @Published var quizQuestionDuration: Int = 10
+    @Published var quizTimerEnabled = false
+    @Published var quizTimerStartedAt: Date? = nil
+    @Published var quizIsManualPick = false
     @Published var quizShowAnswer = false
     @Published var quizStars: Int = 2
     @Published var quizSelectedCorrect: Set<String> = []
@@ -247,6 +273,7 @@ final class AutoChessCoordinator: ObservableObject {
         choreographer.reset()
         let created = try AutoChessEngine.newCampaign(config: config, students: students, catalog: catalog)
         engine = created
+        quizQuestionDuration = created.state.config.resolvedQuizQuestionSeconds
         active = true
         showSettlement = false
         pendingBattleSummary = nil
@@ -272,6 +299,7 @@ final class AutoChessCoordinator: ObservableObject {
         var restored = AutoChessEngine(state: loaded)
         restored.ensureMapBoard()
         engine = restored
+        quizQuestionDuration = restored.state.config.resolvedQuizQuestionSeconds
         active = true
         showSettlement = false
         pendingBattleSummary = nil
@@ -1004,11 +1032,11 @@ final class AutoChessCoordinator: ObservableObject {
         saveNow()
 
         let isFinal = battle.stage >= eng.state.config.totalStages
-        let grade = battle.clearGrade ?? AutoChessEngine.timeGradeAndBonus(
+        let grade = battle.clearGrade ?? (battle.defeated ? "F" : AutoChessEngine.timeGradeAndBonus(
             remaining: battle.timeRemaining,
             limit: battle.timeLimit,
             timedOut: battle.timedOut
-        ).grade
+        ).grade)
         pendingBattleSummary = AutoChessBattleSummary(
             stage: battle.stage,
             totalStages: eng.state.config.totalStages,
@@ -1021,12 +1049,18 @@ final class AutoChessCoordinator: ObservableObject {
             timeBonusPoints: battle.timeBonusPoints,
             interTeamEvents: battle.interTeamEvents,
             isFinalStage: isFinal,
-            heroStats: battle.heroStats
+            heroStats: battle.heroStats,
+            defeated: battle.defeated,
+            postBattleChallenge: battle.postBattleChallenge
         )
-        let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · 剩余 \(Int(battle.timeRemaining.rounded()))s 奖 +\($0) 分" : "" } ?? ""
-        statusMessage = isFinal
-            ? "🏆 终极决战捷报（\(grade) 级\(bonusText)）！请点击确认查看课终荣誉榜"
-            : "🏆 第 \(battle.stage) 关胜利（\(grade) 级\(bonusText)）！请点击确认继续"
+        if battle.defeated {
+            statusMessage = "第 \(battle.stage) 关未通关，可答题复活续战或返回大地图"
+        } else {
+            let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · 剩余 \(Int(battle.timeRemaining.rounded()))s 奖 +\($0) 分" : "" } ?? ""
+            statusMessage = isFinal
+                ? "🏆 终极决战捷报（\(grade) 级\(bonusText)）！可答题加奖或查看荣誉榜"
+                : "🏆 第 \(battle.stage) 关胜利（\(grade) 级\(bonusText)）！可答题加奖或继续"
+        }
     }
 
     enum BattleSummaryNextAction {
@@ -1037,17 +1071,22 @@ final class AutoChessCoordinator: ObservableObject {
 
     func confirmBattleSummary(action: BattleSummaryNextAction, onGoBook: (() -> Void)? = nil) {
         let wasFinal = pendingBattleSummary?.isFinalStage ?? false
+        let wasDefeated = pendingBattleSummary?.defeated ?? false
         pendingBattleSummary = nil
-        // Clear finished activeBattle so World Map sandbox appears cleanly with the new victory flag!
-        if let eng = engine {
-            var st = eng.state
-            if st.activeBattle?.finished == true {
+        clearQuizFields(closeHostDock: true)
+        if var eng = engine {
+            if wasDefeated {
+                eng.abandonFailedBattle()
+                engine = eng
+                saveNow()
+            } else if eng.state.activeBattle?.finished == true {
+                var st = eng.state
                 st.activeBattle = nil
                 engine = AutoChessEngine(state: st)
                 saveNow()
             }
         }
-        if wasFinal {
+        if wasFinal && !wasDefeated {
             showSettlement = true
             statusMessage = "🏆 课终荣誉榜已展开！"
             return
@@ -1055,7 +1094,7 @@ final class AutoChessCoordinator: ObservableObject {
         switch action {
         case .worldMap:
             worldMapController.setPaused(false)
-            statusMessage = "已回到战役大地图，随时准备进军下一关"
+            statusMessage = wasDefeated ? "已放弃复活并返回大地图" : "已回到战役大地图，随时准备进军下一关"
         case .book:
             worldMapController.setPaused(true)
             onGoBook?()
@@ -1111,6 +1150,9 @@ final class AutoChessCoordinator: ObservableObject {
         quizShowAnswer = false
         quizPickerOpen = false
         quizRevealing = false
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = false
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
@@ -1175,11 +1217,14 @@ final class AutoChessCoordinator: ObservableObject {
         quizLastMarkedOrder.removeAll()
         miniGameQuestion = nil
         if let q = initialQuestion {
-            pickBankQuestion(q)
+            pickBankQuestion(q, manual: true)
         } else {
             activeBankQuestion = nil
             quizPickerOpen = !oralMode
             quizStartedAt = Date()
+            quizTimerEnabled = false
+            quizTimerStartedAt = nil
+            quizIsManualPick = false
         }
     }
 
@@ -1198,10 +1243,11 @@ final class AutoChessCoordinator: ObservableObject {
         let candidates = !unseen.isEmpty ? unseen : (!priority.isEmpty ? priority : pool)
         let avoidCurrent = candidates.filter { $0.prompt != activeBankQuestion?.prompt }
         let finalPool = avoidCurrent.isEmpty ? candidates : avoidCurrent
-        pickBankQuestion(finalPool[Int.random(in: 0..<finalPool.count)])
+        pickBankQuestion(finalPool[Int.random(in: 0..<finalPool.count)], manual: false)
     }
 
-    func pickBankQuestion(_ question: QuizQuestion) {
+    /// Selects a question. Manual picks (`manual == true`) NEVER auto-start the countdown timer!
+    func pickBankQuestion(_ question: QuizQuestion, manual: Bool = true) {
         revealWork?.cancel()
         revealWork = nil
         pendingRevealFinish = nil
@@ -1209,7 +1255,16 @@ final class AutoChessCoordinator: ObservableObject {
         quizOralMode = false
         askedQuizPrompts.insert(question.prompt)
         quizStars = max(1, min(3, question.difficulty ?? question.level))
-        quizStartedAt = Date()
+        let now = Date()
+        quizStartedAt = now
+        quizIsManualPick = manual
+        if manual {
+            quizTimerEnabled = false
+            quizTimerStartedAt = nil
+        } else {
+            quizTimerEnabled = true
+            quizTimerStartedAt = now
+        }
         quizShowAnswer = false
         quizRevealing = false
         quizPickerOpen = false
@@ -1220,6 +1275,88 @@ final class AutoChessCoordinator: ObservableObject {
         quizLastMarkedOrder.removeAll()
     }
 
+    func startQuizTimerManually() {
+        quizTimerEnabled = true
+        quizTimerStartedAt = Date()
+    }
+
+    func setQuizQuestionDuration(_ seconds: Int) {
+        let clamped = min(120, max(3, seconds))
+        quizQuestionDuration = clamped
+        if var eng = engine {
+            eng.setQuizQuestionSeconds(clamped)
+            engine = eng
+            saveNow()
+        }
+        if quizTimerEnabled {
+            quizTimerStartedAt = Date()
+        }
+    }
+
+    func setShieldQuizTarget(_ target: Int, laneIndex: Int? = nil) {
+        guard var eng = engine else { return }
+        eng.setShieldQuizTarget(target, laneIndex: laneIndex)
+        engine = eng
+        saveNow()
+    }
+
+    func setPostBattleQuizTarget(_ target: Int) {
+        guard var eng = engine else { return }
+        eng.setPostBattleQuizTarget(target)
+        engine = eng
+        refreshPendingSummaryChallenge()
+        saveNow()
+    }
+
+    var activeQuizProgressSnapshot: AutoChessQuizProgressSnapshot? {
+        guard let eng = engine, let ctx = quizContext else { return nil }
+        switch ctx {
+        case .bossShield(let laneIndex):
+            guard let lane = eng.state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else { return nil }
+            let target = max(2, lane.shieldQuizTarget > 0 ? lane.shieldQuizTarget : eng.state.config.resolvedShieldQuizTargetScore)
+            return AutoChessQuizProgressSnapshot(
+                title: "破盾积分",
+                currentScore: lane.shieldQuizScore,
+                targetScore: target,
+                isRevive: false,
+                isShield: true,
+                rewardHint: lane.shieldQuizScore >= target ? "即将碎盾爆发！" : "差 \(max(0, target - lane.shieldQuizScore)) 分碎盾"
+            )
+        case .postBattle:
+            guard let ch = eng.state.activeBattle?.postBattleChallenge ?? pendingBattleSummary?.postBattleChallenge else { return nil }
+            return AutoChessQuizProgressSnapshot(
+                title: ch.mode == .revive ? "复活积分" : "加奖积分",
+                currentScore: ch.accumulatedScore,
+                targetScore: ch.targetScore,
+                isRevive: ch.mode == .revive,
+                isShield: false,
+                rewardHint: ch.mode == .revive ? "满血复活 +35s 狂暴" : ch.rewardTier.rewardPreview
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func refreshPendingSummaryChallenge() {
+        guard let s = pendingBattleSummary, let ch = engine?.state.activeBattle?.postBattleChallenge else { return }
+        pendingBattleSummary = AutoChessBattleSummary(
+            stage: s.stage,
+            totalStages: s.totalStages,
+            kind: s.kind,
+            clearGrade: s.clearGrade,
+            timeRemaining: s.timeRemaining,
+            timeLimit: s.timeLimit,
+            timedOut: s.timedOut,
+            winningTeamIndex: s.winningTeamIndex,
+            timeBonusPoints: s.timeBonusPoints,
+            interTeamEvents: s.interTeamEvents,
+            isFinalStage: s.isFinalStage,
+            heroStats: s.heroStats,
+            defeated: s.defeated,
+            postBattleChallenge: ch
+        )
+    }
+
     func enterOralQuizMode() {
         revealWork?.cancel()
         revealWork = nil
@@ -1227,6 +1364,9 @@ final class AutoChessCoordinator: ObservableObject {
         activeBankQuestion = nil
         quizOralMode = true
         quizStartedAt = Date()
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = true
         quizShowAnswer = false
         quizRevealing = false
         quizPickerOpen = false
@@ -1245,6 +1385,9 @@ final class AutoChessCoordinator: ObservableObject {
         quizOralMode = false
         quizShowAnswer = false
         quizRevealing = false
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = false
         quizPickerOpen = true
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
@@ -1477,6 +1620,8 @@ final class AutoChessCoordinator: ObservableObject {
                     self.saveNow()
                 }
                 self.clearQuizFields(closeHostDock: true)
+            case .postBattle:
+                self.submitPostBattleQuiz(correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars, firstCorrectID: firstCorrectID, prompt: askedPrompt)
             case .mapSkill:
                 self.pushUndoSnapshot()
                 if var eng = self.engine {
@@ -1679,6 +1824,8 @@ final class AutoChessCoordinator: ObservableObject {
             statusMessage = "请至少选择 1 名作答学生"
             return
         }
+        let wasManual = quizIsManualPick
+        let wasOral = quizOralMode
 
         do {
             pushUndoSnapshot()
@@ -1723,14 +1870,98 @@ final class AutoChessCoordinator: ObservableObject {
                 } else {
                     startBattleLoops()
                 }
+            } else if outcome.questionPassed {
+                choreographer.triggerQuizShieldCrack(laneIndex: laneIndex, gainedScore: outcome.gainedShieldScore, bossSpecies: bossSpecies)
+                statusMessage = "破盾进度 \(outcome.shieldQuizScore)/\(outcome.shieldQuizTarget)"
+                if !wasManual && !wasOral {
+                    drawBankQuestionForQuiz(fromTab: quizFilterTab)
+                } else if wasOral {
+                    quizShowAnswer = false
+                    clearQuizMarks()
+                } else {
+                    returnToQuizPicker()
+                }
             } else {
                 choreographer.triggerQuizShieldRebound(
                     laneIndex: laneIndex,
                     bossSpecies: bossSpecies,
                     stunnedIDs: outcome.stunnedStudentIDs
                 )
-                statusMessage = "Boss 护盾反击！震倒前排并回血，请再选一题雪耻复活（×200%爆发）！"
-                returnToQuizPicker()
+                if eng.state.activeBattle?.finished == true {
+                    battleTimer?.invalidate()
+                    battleTimer = nil
+                    clearQuizFields(closeHostDock: true)
+                    onBattleCompleted()
+                } else {
+                    statusMessage = "Boss 护盾反击！进度保留 \(outcome.shieldQuizScore)/\(outcome.shieldQuizTarget)"
+                    returnToQuizPicker()
+                }
+            }
+            saveNow()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func submitPostBattleQuiz(
+        correctIDs: [String],
+        wrongIDs: [String],
+        stars: Int,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil
+    ) {
+        guard var eng = engine else { return }
+        var pairs: [(studentID: String, correct: Bool)] = []
+        pairs.append(contentsOf: correctIDs.map { ($0, true) })
+        pairs.append(contentsOf: wrongIDs.map { ($0, false) })
+        guard !pairs.isEmpty else {
+            statusMessage = "请至少选择 1 名作答学生"
+            return
+        }
+        let wasManual = quizIsManualPick
+        let wasOral = quizOralMode
+        do {
+            pushUndoSnapshot()
+            let outcome = try eng.resolvePostBattleQuiz(
+                answers: pairs,
+                stars: stars,
+                catalog: catalog,
+                firstCorrectID: firstCorrectID,
+                prompt: prompt
+            )
+            engine = eng
+            warmSprites()
+            if outcome.thresholdReached {
+                if outcome.revived {
+                    pendingBattleSummary = nil
+                    clearQuizFields(closeHostDock: true)
+                    choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+                    choreographer.triggerSquadReviveBanner()
+                    statusMessage = "全员满血复活！继续战斗！"
+                    showToast("全员满血复活 · 狂暴续战", tint: .green)
+                    startBattleLoops()
+                } else {
+                    refreshPendingSummaryChallenge()
+                    clearQuizFields(closeHostDock: true)
+                    announceEvents(outcome.bonusEvents, fallback: outcome.rewardSummary ?? "战后高阶加奖已解锁！")
+                    statusMessage = outcome.rewardSummary ?? "战后高阶加奖已解锁！"
+                }
+            } else {
+                refreshPendingSummaryChallenge()
+                if outcome.questionPassed {
+                    statusMessage = "\(outcome.mode == .revive ? "复活" : "加奖")进度 \(outcome.accumulatedScore)/\(outcome.targetScore)"
+                    if !wasManual && !wasOral {
+                        drawBankQuestionForQuiz(fromTab: quizFilterTab)
+                    } else if wasOral {
+                        quizShowAnswer = false
+                        clearQuizMarks()
+                    } else {
+                        returnToQuizPicker()
+                    }
+                } else {
+                    statusMessage = "未答对，当前进度 \(outcome.accumulatedScore)/\(outcome.targetScore)"
+                    returnToQuizPicker()
+                }
             }
             saveNow()
         } catch {

@@ -63,6 +63,28 @@ public struct AutoChessConfig: Codable, Equatable {
     /// World map visual theme (nil = legacy `.meadow` for full backward compatibility).
     public var mapTheme: MeadowMapTheme? = nil
     public var resolvedMapTheme: MeadowMapTheme { mapTheme ?? .meadow }
+    /// Customizable cumulative quiz score required to shatter a Boss shield (`nil` -> 12).
+    public var shieldQuizTargetScore: Int? = nil
+    /// Customizable cumulative quiz score required to trigger post-battle revival or bonus rewards (`nil` -> 12).
+    public var postBattleQuizTargetScore: Int? = nil
+    /// Customizable per-question countdown seconds during auto-drawn quizzes (`nil` -> 10s).
+    public var quizQuestionSeconds: Int? = nil
+
+    public static let shieldQuizPresets = [6, 12, 18, 24]
+    public static let postBattleQuizPresets = [6, 12, 18, 24]
+    public static let quizTimerPresets = [5, 10, 15, 20, 30]
+
+    public var resolvedShieldQuizTargetScore: Int {
+        min(60, max(2, shieldQuizTargetScore ?? 12))
+    }
+
+    public var resolvedPostBattleQuizTargetScore: Int {
+        min(60, max(2, postBattleQuizTargetScore ?? 12))
+    }
+
+    public var resolvedQuizQuestionSeconds: Int {
+        min(120, max(3, quizQuestionSeconds ?? 10))
+    }
 
     public init(
         mode: AutoChessMode = .soloTarget(goalScore: 200, perStudentGoal: 35),
@@ -71,7 +93,10 @@ public struct AutoChessConfig: Codable, Equatable {
         totalStages: Int = 8,
         seed: UInt64 = 1,
         className: String? = nil,
-        mapTheme: MeadowMapTheme? = nil
+        mapTheme: MeadowMapTheme? = nil,
+        shieldQuizTargetScore: Int? = nil,
+        postBattleQuizTargetScore: Int? = nil,
+        quizQuestionSeconds: Int? = nil
     ) {
         let clampedTarget = min(500, max(40, targetScore))
         switch mode {
@@ -91,6 +116,42 @@ public struct AutoChessConfig: Codable, Equatable {
         let trimmed = className?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.className = (trimmed?.isEmpty ?? true) ? nil : trimmed
         self.mapTheme = mapTheme
+        self.shieldQuizTargetScore = shieldQuizTargetScore.map { min(60, max(2, $0)) }
+        self.postBattleQuizTargetScore = postBattleQuizTargetScore.map { min(60, max(2, $0)) }
+        self.quizQuestionSeconds = quizQuestionSeconds.map { min(120, max(3, $0)) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case mode, targetScore, difficulty, totalStages, seed, className, mapTheme
+        case shieldQuizTargetScore, postBattleQuizTargetScore, quizQuestionSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(AutoChessMode.self, forKey: .mode)
+        targetScore = try c.decode(Int.self, forKey: .targetScore)
+        difficulty = try c.decode(GameDifficulty.self, forKey: .difficulty)
+        totalStages = try c.decode(Int.self, forKey: .totalStages)
+        seed = try c.decode(UInt64.self, forKey: .seed)
+        className = try c.decodeIfPresent(String.self, forKey: .className)
+        mapTheme = try c.decodeIfPresent(MeadowMapTheme.self, forKey: .mapTheme)
+        shieldQuizTargetScore = try c.decodeIfPresent(Int.self, forKey: .shieldQuizTargetScore).map { min(60, max(2, $0)) }
+        postBattleQuizTargetScore = try c.decodeIfPresent(Int.self, forKey: .postBattleQuizTargetScore).map { min(60, max(2, $0)) }
+        quizQuestionSeconds = try c.decodeIfPresent(Int.self, forKey: .quizQuestionSeconds).map { min(120, max(3, $0)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(targetScore, forKey: .targetScore)
+        try c.encode(difficulty, forKey: .difficulty)
+        try c.encode(totalStages, forKey: .totalStages)
+        try c.encode(seed, forKey: .seed)
+        try c.encodeIfPresent(className, forKey: .className)
+        try c.encodeIfPresent(mapTheme, forKey: .mapTheme)
+        try c.encodeIfPresent(shieldQuizTargetScore, forKey: .shieldQuizTargetScore)
+        try c.encodeIfPresent(postBattleQuizTargetScore, forKey: .postBattleQuizTargetScore)
+        try c.encodeIfPresent(quizQuestionSeconds, forKey: .quizQuestionSeconds)
     }
 
     public static func preset(
@@ -100,7 +161,10 @@ public struct AutoChessConfig: Codable, Equatable {
         totalStages: Int = 8,
         seed: UInt64 = 1,
         className: String? = nil,
-        mapTheme: MeadowMapTheme? = nil
+        mapTheme: MeadowMapTheme? = nil,
+        shieldQuizTargetScore: Int? = nil,
+        postBattleQuizTargetScore: Int? = nil,
+        quizQuestionSeconds: Int? = nil
     ) -> AutoChessConfig {
         let mode: AutoChessMode = teamCount >= 2
             ? .teams(count: min(3, teamCount))
@@ -112,7 +176,10 @@ public struct AutoChessConfig: Codable, Equatable {
             totalStages: totalStages,
             seed: seed,
             className: className,
-            mapTheme: mapTheme
+            mapTheme: mapTheme,
+            shieldQuizTargetScore: shieldQuizTargetScore,
+            postBattleQuizTargetScore: postBattleQuizTargetScore,
+            quizQuestionSeconds: quizQuestionSeconds
         )
     }
 }
@@ -619,8 +686,8 @@ public struct AutoChessWheelResult: Codable, Equatable {
 }
 
 /// Queued visual presentation events played during the 5-second pre-battle waterfall.
-public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
-    public enum PrepPhase: Int, Codable, Comparable {
+public struct AutoChessPrepEvent: Codable, Equatable, Identifiable, Sendable {
+    public enum PrepPhase: Int, Codable, Comparable, Sendable {
         case drop = 0
         case evolve = 1
         case gearAndSynergy = 2
@@ -628,7 +695,7 @@ public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    public enum Kind: String, Codable, Equatable {
+    public enum Kind: String, Codable, Equatable, Sendable {
         case minionDropped
         case minionMerged
         case minionEnhanced
@@ -649,6 +716,13 @@ public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
     public var teamIndex: Int
     public var kind: Kind
     public var summary: String
+    /// Structured loot metadata for animated showcase & exact slot landing (nil on legacy saves).
+    public var itemID: String?
+    public var slot: ItemSlot?
+    public var species: String?
+    public var star: Int?
+    public var minionIndex: Int?
+    public var amount: Int?
 
     public init(
         id: UUID = UUID(),
@@ -656,7 +730,13 @@ public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
         studentID: String,
         teamIndex: Int,
         kind: Kind,
-        summary: String
+        summary: String,
+        itemID: String? = nil,
+        slot: ItemSlot? = nil,
+        species: String? = nil,
+        star: Int? = nil,
+        minionIndex: Int? = nil,
+        amount: Int? = nil
     ) {
         self.id = id
         self.phase = phase
@@ -664,6 +744,12 @@ public struct AutoChessPrepEvent: Codable, Equatable, Identifiable {
         self.teamIndex = teamIndex
         self.kind = kind
         self.summary = summary
+        self.itemID = itemID
+        self.slot = slot
+        self.species = species
+        self.star = star
+        self.minionIndex = minionIndex
+        self.amount = amount
     }
 }
 
@@ -766,6 +852,10 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
     public var shieldActive: Bool
     public var shieldHP: Int
     public var shieldMaxHP: Int
+    /// Cumulative quiz score earned toward shattering the active Boss shield.
+    public var shieldQuizScore: Int
+    /// Target cumulative quiz score required to shatter the active Boss shield.
+    public var shieldQuizTarget: Int
     public var heroVitals: [String: AutoChessHeroBattleVital]
     public var minionHP: [UUID: Int]
     public var damageByTeam: [Int: Int]
@@ -829,6 +919,8 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         shieldActive: Bool = false,
         shieldHP: Int = 0,
         shieldMaxHP: Int = 0,
+        shieldQuizScore: Int = 0,
+        shieldQuizTarget: Int = 12,
         heroVitals: [String: AutoChessHeroBattleVital],
         minionHP: [UUID: Int],
         damageByTeam: [Int: Int] = [:],
@@ -864,6 +956,8 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         self.shieldActive = shieldActive
         self.shieldHP = shieldHP
         self.shieldMaxHP = shieldMaxHP
+        self.shieldQuizScore = max(0, shieldQuizScore)
+        self.shieldQuizTarget = min(60, max(2, shieldQuizTarget))
         self.heroVitals = heroVitals
         self.minionHP = minionHP
         self.damageByTeam = damageByTeam
@@ -889,6 +983,7 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         case laneIndex, teamIndices, waveIndex, totalWaves, mobHP, mobMaxHP
         case bossSpecies, bossName, bossHP, bossMaxHP, shieldThresholds
         case triggeredShields, shieldActive, shieldHP, shieldMaxHP
+        case shieldQuizScore, shieldQuizTarget
         case heroVitals, minionHP, damageByTeam, highlightScoreAwarded
         case completed, failed, moraleBoostRemaining, clearedMobs
         case enemyFrontX, frontlineHolding, unitPositions, minionMaxHP, forestRegenAccumulator
@@ -913,6 +1008,8 @@ public struct AutoChessLaneBattle: Codable, Equatable, Identifiable {
         shieldActive = try c.decode(Bool.self, forKey: .shieldActive)
         shieldHP = try c.decode(Int.self, forKey: .shieldHP)
         shieldMaxHP = try c.decode(Int.self, forKey: .shieldMaxHP)
+        shieldQuizScore = try c.decodeIfPresent(Int.self, forKey: .shieldQuizScore) ?? 0
+        shieldQuizTarget = min(60, max(2, try c.decodeIfPresent(Int.self, forKey: .shieldQuizTarget) ?? 12))
         heroVitals = try c.decode([String: AutoChessHeroBattleVital].self, forKey: .heroVitals)
         minionHP = try c.decode([UUID: Int].self, forKey: .minionHP)
         damageByTeam = try c.decode([Int: Int].self, forKey: .damageByTeam)
@@ -1087,6 +1184,120 @@ public struct AutoChessHeroBattleStats: Codable, Equatable, Identifiable {
     }
 }
 
+/// Mode driving a post-battle quiz progress challenge (revive on defeat, bonus rewards on victory).
+public enum AutoChessPostBattleQuizMode: String, Codable, Hashable, Sendable {
+    case revive
+    case bonusReward
+}
+
+/// Reward tier granted when finishing a post-battle victory bonus-reward quiz bar.
+public enum AutoChessPostBattleRewardTier: Int, Codable, Hashable, Sendable {
+    case light = 1
+    case standard = 2
+    case grand = 3
+    case mythic = 4
+
+    public var title: String {
+        switch self {
+        case .light: return "轻享加奖"
+        case .standard: return "进阶宝箱"
+        case .grand: return "传说礼遇"
+        case .mythic: return "星穹大捷"
+        }
+    }
+
+    public var rewardPreview: String {
+        switch self {
+        case .light: return "精良装备 + 全员锻造+1 +2分"
+        case .standard: return "史诗装备 + 2★跟班 + 全员+3分"
+        case .grand: return "2件传说装 + 2★战将 + 全员+4分"
+        case .mythic: return "2件星穹神装 + 3★王牌 + 全员+5分"
+        }
+    }
+}
+
+/// Persistent state for post-battle revival or bonus-reward quiz progress bar.
+public struct AutoChessPostBattleChallenge: Codable, Equatable, Sendable {
+    public var mode: AutoChessPostBattleQuizMode
+    public var accumulatedScore: Int
+    public var targetScore: Int
+    public var completed: Bool
+    public var questionsAnswered: Int
+    public var rewardSummary: String?
+
+    public var progressFraction: Double {
+        min(1.0, max(0.0, Double(accumulatedScore) / Double(max(1, targetScore))))
+    }
+
+    public var remainingScore: Int {
+        max(0, targetScore - accumulatedScore)
+    }
+
+    public var rewardTier: AutoChessPostBattleRewardTier {
+        if targetScore <= 8 { return .light }
+        if targetScore <= 14 { return .standard }
+        if targetScore <= 19 { return .grand }
+        return .mythic
+    }
+
+    public init(
+        mode: AutoChessPostBattleQuizMode,
+        accumulatedScore: Int = 0,
+        targetScore: Int = 12,
+        completed: Bool = false,
+        questionsAnswered: Int = 0,
+        rewardSummary: String? = nil
+    ) {
+        self.mode = mode
+        self.accumulatedScore = max(0, accumulatedScore)
+        self.targetScore = min(60, max(2, targetScore))
+        self.completed = completed
+        self.questionsAnswered = max(0, questionsAnswered)
+        self.rewardSummary = rewardSummary
+    }
+}
+
+/// Outcome returned after resolving one round of post-battle revival or bonus-reward quiz.
+public struct AutoChessPostBattleQuizOutcome: Equatable, Sendable {
+    public var mode: AutoChessPostBattleQuizMode
+    public var questionPassed: Bool
+    public var gainedScore: Int
+    public var accumulatedScore: Int
+    public var targetScore: Int
+    public var thresholdReached: Bool
+    public var revived: Bool
+    public var bonusEvents: [AutoChessPrepEvent]
+    public var scoreAwards: [String: Int]
+    public var rewardSummary: String?
+    public var firstCorrectStudentID: String?
+
+    public init(
+        mode: AutoChessPostBattleQuizMode,
+        questionPassed: Bool,
+        gainedScore: Int,
+        accumulatedScore: Int,
+        targetScore: Int,
+        thresholdReached: Bool,
+        revived: Bool,
+        bonusEvents: [AutoChessPrepEvent] = [],
+        scoreAwards: [String: Int] = [:],
+        rewardSummary: String? = nil,
+        firstCorrectStudentID: String? = nil
+    ) {
+        self.mode = mode
+        self.questionPassed = questionPassed
+        self.gainedScore = gainedScore
+        self.accumulatedScore = accumulatedScore
+        self.targetScore = targetScore
+        self.thresholdReached = thresholdReached
+        self.revived = revived
+        self.bonusEvents = bonusEvents
+        self.scoreAwards = scoreAwards
+        self.rewardSummary = rewardSummary
+        self.firstCorrectStudentID = firstCorrectStudentID
+    }
+}
+
 /// Complete active battle snapshot persisted across picture-book round-trips and saves.
 public struct AutoChessBattleState: Codable, Equatable {
     public var stage: Int
@@ -1104,6 +1315,10 @@ public struct AutoChessBattleState: Codable, Equatable {
     public var firstFinishTeam: Int?
     public var interTeamEvents: [String]
     public var timedOut: Bool
+    /// True when battle ended in defeat (timeout or squad wipe) and awaits revive quiz or abandonment.
+    public var defeated: Bool
+    /// Optional post-battle quiz challenge bar (revive on defeat, bonus rewards on victory).
+    public var postBattleChallenge: AutoChessPostBattleChallenge?
     /// Active mystery crate perched astride the team dividing border in 2/3-team standard waves.
     public var activeBorderCrate: AutoChessBorderCrate?
     /// Elapsed battle time (seconds) when the next border mystery crate drops onto a divider.
@@ -1131,6 +1346,8 @@ public struct AutoChessBattleState: Codable, Equatable {
         firstFinishTeam: Int? = nil,
         interTeamEvents: [String] = [],
         timedOut: Bool = false,
+        defeated: Bool = false,
+        postBattleChallenge: AutoChessPostBattleChallenge? = nil,
         activeBorderCrate: AutoChessBorderCrate? = nil,
         nextBorderCrateAt: Double = 3.5,
         nextCrateDividerCursor: Int = 0,
@@ -1152,6 +1369,8 @@ public struct AutoChessBattleState: Codable, Equatable {
         self.firstFinishTeam = firstFinishTeam
         self.interTeamEvents = interTeamEvents
         self.timedOut = timedOut
+        self.defeated = defeated
+        self.postBattleChallenge = postBattleChallenge
         self.activeBorderCrate = activeBorderCrate
         self.nextBorderCrateAt = nextBorderCrateAt
         self.nextCrateDividerCursor = nextCrateDividerCursor
@@ -1163,7 +1382,7 @@ public struct AutoChessBattleState: Codable, Equatable {
         case stage, kind, elapsed, lanes, finished, winningTeamIndex
         case timeLimit, timeRemaining, clearGrade, timeBonusPoints
         case firstMobClearTeam, firstShieldBreakTeam, firstFinishTeam
-        case interTeamEvents, timedOut
+        case interTeamEvents, timedOut, defeated, postBattleChallenge
         case activeBorderCrate, nextBorderCrateAt, nextCrateDividerCursor, totalCrossLaneEvents
         case heroStats
     }
@@ -1186,6 +1405,8 @@ public struct AutoChessBattleState: Codable, Equatable {
         firstFinishTeam = try c.decodeIfPresent(Int.self, forKey: .firstFinishTeam)
         interTeamEvents = try c.decodeIfPresent([String].self, forKey: .interTeamEvents) ?? []
         timedOut = try c.decodeIfPresent(Bool.self, forKey: .timedOut) ?? false
+        defeated = try c.decodeIfPresent(Bool.self, forKey: .defeated) ?? false
+        postBattleChallenge = try c.decodeIfPresent(AutoChessPostBattleChallenge.self, forKey: .postBattleChallenge)
         activeBorderCrate = try c.decodeIfPresent(AutoChessBorderCrate.self, forKey: .activeBorderCrate)
         nextBorderCrateAt = try c.decodeIfPresent(Double.self, forKey: .nextBorderCrateAt) ?? 3.5
         nextCrateDividerCursor = try c.decodeIfPresent(Int.self, forKey: .nextCrateDividerCursor) ?? 0
@@ -1239,6 +1460,11 @@ public struct AutoChessBattleStepResult: Equatable {
 public struct AutoChessQuizOutcome: Equatable {
     public var shieldBroken: Bool
     public var rebound: Bool
+    public var questionPassed: Bool
+    public var shieldQuizScore: Int
+    public var shieldQuizTarget: Int
+    public var gainedShieldScore: Int
+    public var laneFailed: Bool
     public var totalBurstDamage: Int
     public var batteriesConsumed: Int
     public var revivedStudentIDs: [String]
@@ -1258,10 +1484,20 @@ public struct AutoChessQuizOutcome: Equatable {
         scoreAwards: [String: Int],
         interTeamBanner: String? = nil,
         interferenceToLane: Int? = nil,
-        firstCorrectStudentID: String? = nil
+        firstCorrectStudentID: String? = nil,
+        questionPassed: Bool? = nil,
+        shieldQuizScore: Int = 0,
+        shieldQuizTarget: Int = 12,
+        gainedShieldScore: Int = 0,
+        laneFailed: Bool = false
     ) {
         self.shieldBroken = shieldBroken
         self.rebound = rebound
+        self.questionPassed = questionPassed ?? shieldBroken
+        self.shieldQuizScore = max(0, shieldQuizScore)
+        self.shieldQuizTarget = min(60, max(2, shieldQuizTarget))
+        self.gainedShieldScore = max(0, gainedShieldScore)
+        self.laneFailed = laneFailed
         self.totalBurstDamage = totalBurstDamage
         self.batteriesConsumed = batteriesConsumed
         self.revivedStudentIDs = revivedStudentIDs

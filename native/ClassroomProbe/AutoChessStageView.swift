@@ -81,6 +81,8 @@ private struct AutoChessStageObservedCanvas: View {
                         case .mapSkill(let teamIdx, let skill):
                             let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIdx) : "全班"
                             return "\(tName) · \(skill.title)"
+                        case .postBattle(let mode):
+                            return mode == .revive ? "全班 · 答题复活挑战" : "全班 · 战后高阶加奖"
                         case nil:
                             return "破盾验收题"
                         }
@@ -90,7 +92,10 @@ private struct AutoChessStageObservedCanvas: View {
                         stars: autoChess.quizStars,
                         showAnswer: autoChess.quizShowAnswer,
                         headerTitle: contextTitle,
-                        startedAt: autoChess.quizStartedAt
+                        startedAt: autoChess.quizStartedAt,
+                        timerDuration: autoChess.quizTimerEnabled ? autoChess.quizQuestionDuration : nil,
+                        timerStartedAt: autoChess.quizTimerStartedAt,
+                        progressBar: autoChess.activeQuizProgressSnapshot
                     )
                 }
 
@@ -1555,6 +1560,31 @@ private struct AutoChessStageObservedCanvas: View {
                 .clipShape(Capsule())
             }
             .frame(height: compact ? 9 : 13)
+            if lane.shieldActive || lane.shieldQuizScore > 0 {
+                let target = max(2, lane.shieldQuizTarget)
+                let frac = min(1.0, max(0.0, CGFloat(lane.shieldQuizScore) / CGFloat(target)))
+                VStack(spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.shield.fill")
+                            .font(.system(size: compact ? 9 : 11))
+                            .foregroundStyle(.cyan)
+                        Text("破盾 \(lane.shieldQuizScore)/\(target)")
+                            .font(.system(size: compact ? 9.5 : 11.5, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.cyan)
+                        Spacer()
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.65))
+                            Capsule()
+                                .fill(LinearGradient(colors: [.purple, .cyan], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(lane.shieldQuizScore > 0 ? 4 : 0, geo.size.width * frac))
+                        }
+                    }
+                    .frame(height: compact ? 5 : 7)
+                }
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(width: width)
@@ -1995,6 +2025,9 @@ struct AutoChessQuizTVCard: View {
     let showAnswer: Bool
     var headerTitle: String = "破盾验收题"
     var startedAt: Date = Date()
+    var timerDuration: Int? = nil
+    var timerStartedAt: Date? = nil
+    var progressBar: AutoChessQuizProgressSnapshot? = nil
     @ObservedObject private var layout = QuizCardLayout.shared
 
     private static let panelBG = Color(red: 0.95, green: 0.98, blue: 0.98)
@@ -2049,17 +2082,86 @@ struct AutoChessQuizTVCard: View {
 
                 Spacer(minLength: 8)
 
-                TimelineView(.periodic(from: startedAt, by: 0.5)) { ctx in
-                    let left = max(0, question.timeLimit - Int(ctx.date.timeIntervalSince(startedAt)))
-                    let label = showAnswer ? "已揭晓" : (left == 0 ? "时间到" : String(format: "%d:%02d", left / 60, left % 60))
-                    Text(label)
+                if showAnswer {
+                    Text("已揭晓")
                         .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
                         .foregroundStyle(.white)
                         .padding(.horizontal, compact ? 12 : 16)
                         .padding(.vertical, compact ? 4 : 6)
-                        .background(showAnswer ? Color.green : (left <= 10 ? Color.orange : Self.primary), in: Capsule())
+                        .background(Color.green, in: Capsule())
+                } else if let dur = timerDuration, let tStart = timerStartedAt {
+                    TimelineView(.periodic(from: tStart, by: 0.25)) { ctx in
+                        let left = max(0, Int(ceil(Double(dur) - max(0, ctx.date.timeIntervalSince(tStart)))))
+                        let label = left == 0 ? "时间到" : "\(left)s"
+                        HStack(spacing: 4) {
+                            Image(systemName: left == 0 ? "alarm.fill" : "timer")
+                            Text(label).monospacedDigit()
+                        }
+                        .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, compact ? 12 : 16)
+                        .padding(.vertical, compact ? 4 : 6)
+                        .background(left <= 3 ? Color.red : (left <= 5 ? Color.orange : Self.primary), in: Capsule())
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.tap.fill")
+                        Text("手动选题 · 不计时")
+                    }
+                    .font(.system(size: compact ? 12.5 : 16, weight: .bold, design: .rounded))
+                    .foregroundStyle(Self.muted)
+                    .padding(.horizontal, compact ? 10 : 14)
+                    .padding(.vertical, compact ? 4 : 6)
+                    .background(Color.white.opacity(0.75), in: Capsule())
+                    .overlay(Capsule().stroke(Self.muted.opacity(0.30), lineWidth: 1))
                 }
+            }
+
+            if !showAnswer, let dur = timerDuration, let tStart = timerStartedAt {
+                TimelineView(.animation(minimumInterval: 0.08)) { ctx in
+                    let elapsed = max(0, ctx.date.timeIntervalSince(tStart))
+                    let frac = CGFloat(max(0.0, min(1.0, 1.0 - elapsed / Double(max(1, dur)))))
+                    let barColor: Color = frac <= 0.30 ? .red : (frac <= 0.55 ? .orange : Color.cyan)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.10))
+                            Capsule().fill(barColor).frame(width: geo.size.width * frac)
+                        }
+                    }
+                    .frame(height: compact ? 5 : 7)
+                }
+            }
+
+            if let bar = progressBar {
+                let tint: Color = bar.isRevive ? .green : (bar.isShield ? .purple : .orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: bar.isRevive ? "heart.circle.fill" : (bar.isShield ? "bolt.shield.fill" : "gift.fill"))
+                            .foregroundStyle(tint)
+                        Text("\(bar.title) \(bar.currentScore)/\(bar.targetScore)")
+                            .font(.system(size: compact ? 12.5 : 15, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                        Spacer()
+                        Text(bar.rewardHint)
+                            .font(.system(size: compact ? 11.5 : 13.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(Self.muted)
+                            .lineLimit(1)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.10))
+                            Capsule()
+                                .fill(tint)
+                                .frame(width: max(bar.currentScore > 0 ? 6 : 0, geo.size.width * bar.fraction))
+                        }
+                    }
+                    .frame(height: compact ? 7 : 9)
+                }
+                .padding(.horizontal, compact ? 10 : 14)
+                .padding(.vertical, compact ? 7 : 9)
+                .background(Color.white.opacity(0.66), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.32), lineWidth: 1))
             }
 
             // Question body by exact `QuizQuestion.type` — NEVER leaks flashcard answers before reveal!
@@ -2336,6 +2438,7 @@ private struct AutoChessBattleSummaryOverlay: View {
 
     var body: some View {
         let gradeColor: Color = {
+            if summary.defeated { return Color(red: 0.78, green: 0.24, blue: 0.24) }
             switch summary.clearGrade {
             case "S": return Color(red: 0.95, green: 0.68, blue: 0.10)
             case "A": return Color(red: 0.24, green: 0.68, blue: 0.44)
@@ -2344,6 +2447,9 @@ private struct AutoChessBattleSummaryOverlay: View {
             }
         }()
         let headline: String = {
+            if summary.defeated {
+                return "⚔️ 第 \(summary.stage) 关 · 未通关"
+            }
             if summary.timedOut {
                 return "⏱ 第 \(summary.stage) 关"
             }
@@ -2387,6 +2493,39 @@ private struct AutoChessBattleSummaryOverlay: View {
                         }
                     }
                     Spacer()
+                }
+
+                if let ch = summary.postBattleChallenge {
+                    let isRevive = ch.mode == .revive
+                    let accent: Color = isRevive ? Color(red: 0.14, green: 0.64, blue: 0.34) : Color(red: 0.88, green: 0.52, blue: 0.12)
+                    let frac = CGFloat(ch.progressFraction)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Image(systemName: isRevive ? "heart.circle.fill" : "gift.fill")
+                                .foregroundStyle(accent)
+                            Text("\(isRevive ? "答题复活进度" : "战后加奖进度") \(ch.accumulatedScore)/\(ch.targetScore)")
+                                .font(.system(size: 14, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(accent)
+                            Spacer()
+                            Text(ch.completed ? (ch.rewardSummary ?? "已完成！") : (isRevive ? "满血复活 +35s 狂暴" : ch.rewardTier.rewardPreview))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(ch.completed ? accent : GameTheme.muted)
+                                .lineLimit(1)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.black.opacity(0.10))
+                                Capsule()
+                                    .fill(LinearGradient(colors: isRevive ? [.green, .mint] : [.orange, .yellow], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(ch.accumulatedScore > 0 ? 8 : 0, geo.size.width * frac))
+                            }
+                        }
+                        .frame(height: 10)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(Color.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(accent.opacity(0.45), lineWidth: 1.5))
                 }
 
                 if engine.state.config.mode.isTeamMode {
@@ -2606,42 +2745,86 @@ struct AutoChessTeacherBattleBar: View {
             let activeBattle = state.activeBattle
 
             VStack(alignment: .leading, spacing: 8) {
-                // Priority 1: Post-battle confirmation bar so every battle has a crystal-clear confirm action!
+                // Priority 1: Post-battle Revive / Bonus-Reward Bar + Confirmation Bar!
                 if let summary = autoChess.pendingBattleSummary {
-                    HStack(spacing: 8) {
-                        Label("\(summary.clearGrade) · \(summary.timeRemaining)s", systemImage: "checkmark.seal.fill")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let ch = summary.postBattleChallenge, !ch.completed {
+                            let isRevive = ch.mode == .revive
+                            let accent: Color = isRevive ? .green : .orange
+                            HStack(spacing: 6) {
+                                Image(systemName: isRevive ? "heart.circle.fill" : "gift.fill")
+                                    .foregroundStyle(accent)
+                                Text(isRevive ? "复活 \(ch.accumulatedScore)/\(ch.targetScore)" : "加奖 \(ch.accumulatedScore)/\(ch.targetScore)")
+                                    .font(.caption.bold())
+                                    .monospacedDigit()
+                                    .foregroundStyle(accent)
+                                ForEach(AutoChessConfig.postBattleQuizPresets, id: \.self) { val in
+                                    Button("\(val)") { autoChess.setPostBattleQuizTarget(val) }
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                        .background(ch.targetScore == val ? accent : Color.white.opacity(0.65), in: Capsule())
+                                        .foregroundStyle(ch.targetScore == val ? .white : GameTheme.ink)
+                                        .buttonStyle(.plain)
+                                }
+                                Stepper("", value: Binding(get: { ch.targetScore }, set: { autoChess.setPostBattleQuizTarget($0) }), in: 2...60, step: 2)
+                                    .labelsHidden().fixedSize()
+                                Spacer(minLength: 4)
+                                Button {
+                                    game.openAutoChessQuizDock(context: .postBattle(mode: ch.mode), autoDraw: true)
+                                } label: {
+                                    Label(isRevive ? "答题复活" : "答题加奖", systemImage: "shuffle")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: accent, prominent: true))
+
+                                Button {
+                                    game.openAutoChessQuizDock(context: .postBattle(mode: ch.mode), autoDraw: false)
+                                } label: {
+                                    Label("手选", systemImage: "hand.tap.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: accent))
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Label(
+                                summary.defeated ? "未通关 · \(summary.timeRemaining)s" : "\(summary.clearGrade) · \(summary.timeRemaining)s",
+                                systemImage: summary.defeated ? "exclamationmark.shield.fill" : "checkmark.seal.fill"
+                            )
                             .font(.subheadline.bold())
                             .monospacedDigit()
-                            .foregroundStyle(.orange)
-                        Spacer(minLength: 4)
-                        if summary.isFinalStage {
-                            Button {
-                                autoChess.confirmBattleSummary(action: .worldMap)
-                            } label: {
-                                Label("荣誉榜", systemImage: "trophy.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                        } else {
-                            Button {
-                                autoChess.confirmBattleSummary(action: .worldMap)
-                            } label: {
-                                Label("大地图", systemImage: "map.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
+                            .foregroundStyle(summary.defeated ? .red : .orange)
+                            Spacer(minLength: 4)
+                            if summary.isFinalStage && !summary.defeated {
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .worldMap)
+                                } label: {
+                                    Label("荣誉榜", systemImage: "trophy.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                            } else {
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .worldMap)
+                                } label: {
+                                    Label(summary.defeated ? "放弃复活·回地图" : "大地图", systemImage: "map.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: summary.defeated ? .red : .green, prominent: !summary.defeated))
 
-                            Button {
-                                autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
-                            } label: {
-                                Label("绘本", systemImage: "book.pages.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
+                                } label: {
+                                    Label("绘本", systemImage: "book.pages.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
 
-                            Button {
-                                autoChess.confirmBattleSummary(action: .nextStage)
-                            } label: {
-                                Label("第\(state.currentStage)关", systemImage: "flame.fill")
+                                if !summary.defeated {
+                                    Button {
+                                        autoChess.confirmBattleSummary(action: .nextStage)
+                                    } label: {
+                                        Label("第\(state.currentStage)关", systemImage: "flame.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                                }
                             }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
                     }
                 } else {
@@ -2841,9 +3024,10 @@ struct AutoChessTeacherBattleBar: View {
                         HStack(spacing: 6) {
                             ForEach(waitingLanes) { lane in
                                 let teamIdx = lane.teamIndices.first ?? lane.laneIndex
+                                let progressSuffix = lane.shieldQuizTarget > 0 ? " \(lane.shieldQuizScore)/\(lane.shieldQuizTarget)" : ""
                                 let label = state.config.mode.isTeamMode
-                                    ? "\(AutoChessTeamTheme.badge(for: teamIdx)) 破盾"
-                                    : "破盾 ⇧Q"
+                                    ? "\(AutoChessTeamTheme.badge(for: teamIdx)) 破盾\(progressSuffix)"
+                                    : "破盾\(progressSuffix) ⇧Q"
                                 let isOpenHere: Bool = {
                                     if case .bossShield(let activeIdx) = autoChess.quizContext, activeIdx == lane.laneIndex {
                                         return game.dockContent != nil
@@ -2917,6 +3101,71 @@ struct AutoChessQuizDockView: View {
         case .mapSkill(let teamIdx, let skill):
             let tName = (autoChess.engine?.state.config.mode.isTeamMode == true) ? "\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx))" : "全班"
             return "\(tName) · \(skill.title)"
+        case .postBattle(let mode):
+            return mode == .revive ? "全班 · 答题复活" : "全班 · 战后加奖"
+        }
+    }
+
+    @ViewBuilder
+    private var dockProgressBarCard: some View {
+        if let bar = autoChess.activeQuizProgressSnapshot {
+            let tint: Color = bar.isRevive ? .green : (bar.isShield ? .purple : .orange)
+            let presets = bar.isShield ? AutoChessConfig.shieldQuizPresets : AutoChessConfig.postBattleQuizPresets
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: bar.isRevive ? "heart.circle.fill" : (bar.isShield ? "bolt.shield.fill" : "gift.fill"))
+                        .foregroundStyle(tint)
+                    Text("\(bar.title) \(bar.currentScore)/\(bar.targetScore)")
+                        .font(.caption.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(tint)
+                    Spacer()
+                    Text(bar.rewardHint)
+                        .font(.caption2.bold())
+                        .foregroundStyle(GameTheme.muted)
+                        .lineLimit(1)
+                }
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.black.opacity(0.10))
+                        Capsule().fill(tint).frame(width: max(bar.currentScore > 0 ? 6 : 0, g.size.width * bar.fraction))
+                    }
+                }
+                .frame(height: 8)
+                HStack(spacing: 5) {
+                    Text("目标:").font(.caption2.bold()).foregroundStyle(GameTheme.muted)
+                    ForEach(presets, id: \.self) { val in
+                        Button("\(val)") {
+                            if case .bossShield(let lane) = context {
+                                autoChess.setShieldQuizTarget(val, laneIndex: lane)
+                            } else {
+                                autoChess.setPostBattleQuizTarget(val)
+                            }
+                        }
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7).padding(.vertical, 2.5)
+                        .background(bar.targetScore == val ? tint : Color.white.opacity(0.7), in: Capsule())
+                        .foregroundStyle(bar.targetScore == val ? .white : GameTheme.ink)
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 2)
+                    Button {
+                        let next = max(2, bar.targetScore - 2)
+                        if case .bossShield(let lane) = context { autoChess.setShieldQuizTarget(next, laneIndex: lane) }
+                        else { autoChess.setPostBattleQuizTarget(next) }
+                    } label: { Image(systemName: "minus.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(tint)
+                    Button {
+                        let next = min(60, bar.targetScore + 2)
+                        if case .bossShield(let lane) = context { autoChess.setShieldQuizTarget(next, laneIndex: lane) }
+                        else { autoChess.setPostBattleQuizTarget(next) }
+                    } label: { Image(systemName: "plus.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(tint)
+                }
+            }
+            .padding(9)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.68)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.35), lineWidth: 1))
         }
     }
 
@@ -2977,6 +3226,8 @@ struct AutoChessQuizDockView: View {
                 }
                 .buttonStyle(GlassIconButtonStyle())
             }
+
+            dockProgressBarCard
 
             // Difficulty & status filter tabs matching native `QuizPicker`
             FlowRow(spacing: 6) {
@@ -3086,7 +3337,7 @@ struct AutoChessQuizDockView: View {
             HStack(spacing: 8) {
                 Button {
                     KeyHostingController<EmptyView>.endEditing()
-                    autoChess.pickBankQuestion(q)
+                    autoChess.pickBankQuestion(q, manual: true)
                 } label: {
                     HStack(spacing: 8) {
                         Text(String(repeating: "★", count: starCount))
@@ -3152,13 +3403,19 @@ struct AutoChessQuizDockView: View {
         let rightCount = heroes.filter { autoChess.quizSelectedCorrect.contains($0.id) }.count
         let willBreak = rightCount > 0 && rightCount * 2 >= max(1, answeredCount)
         let isShield: Bool = { if case .bossShield = context { return true }; return false }()
+        let isPostBattle: Bool = { if case .postBattle = context { return true }; return false }()
+        let isRevive: Bool = { if case .postBattle(.revive) = context { return true }; return false }()
+        let curScore = autoChess.activeQuizProgressSnapshot?.currentScore ?? 0
+        let targetScore = autoChess.activeQuizProgressSnapshot?.targetScore ?? 12
+        let roundGain = max(0, rightCount * AutoChessAnswerKind.quiz(stars: autoChess.quizStars).scoreValue)
+        let willFinishBar = (isShield || isPostBattle) && willBreak && (curScore + roundGain >= targetScore)
 
         return VStack(alignment: .leading, spacing: 10) {
             // Header
             HStack(spacing: 8) {
-                Image(systemName: isShield ? "bolt.shield.fill" : "person.3.fill")
+                Image(systemName: isRevive ? "heart.circle.fill" : (isShield ? "bolt.shield.fill" : (isPostBattle ? "gift.fill" : "person.3.fill")))
                     .font(.title2)
-                    .foregroundStyle(isShield ? .purple : GameTheme.primary)
+                    .foregroundStyle(isRevive ? .green : (isShield ? .purple : (isPostBattle ? .orange : GameTheme.primary)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(contextHeadline)
                         .font(.title3.bold())
@@ -3180,14 +3437,57 @@ struct AutoChessQuizDockView: View {
                     Label("重选 (空格)", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(GlassIconButtonStyle())
-
-                TimelineView(.periodic(from: autoChess.quizStartedAt, by: 1)) { ctx in
-                    Text("\(max(0, Int(ctx.date.timeIntervalSince(autoChess.quizStartedAt))))s")
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(GameTheme.muted)
-                }
             }
+
+            dockProgressBarCard
+
+            // Customizable Per-Question Countdown Timer Strip (Manual picks stay paused!)
+            HStack(spacing: 6) {
+                if autoChess.quizTimerEnabled, let tStart = autoChess.quizTimerStartedAt {
+                    TimelineView(.periodic(from: tStart, by: 0.25)) { ctx in
+                        let left = max(0, Int(ceil(Double(autoChess.quizQuestionDuration) - max(0, ctx.date.timeIntervalSince(tStart)))))
+                        HStack(spacing: 4) {
+                            Image(systemName: left == 0 ? "alarm.fill" : "timer")
+                            Text(left == 0 ? "时间到" : "\(left)s")
+                                .monospacedDigit()
+                        }
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 3.5)
+                        .background(left <= 3 ? Color.red : (left <= 5 ? Color.orange : GameTheme.primary), in: Capsule())
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.tap.fill")
+                        Text("手动 · 不计时")
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(GameTheme.muted)
+                    .padding(.horizontal, 8).padding(.vertical, 3.5)
+                    .background(Color.white.opacity(0.65), in: Capsule())
+
+                    Button("启动计时") {
+                        autoChess.startQuizTimerManually()
+                    }
+                    .font(.caption2.bold())
+                    .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                }
+                Spacer(minLength: 2)
+                ForEach([5, 10, 15, 20], id: \.self) { sec in
+                    Button("\(sec)s") { autoChess.setQuizQuestionDuration(sec) }
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                        .background(autoChess.quizQuestionDuration == sec ? GameTheme.primary : Color.white.opacity(0.65), in: Capsule())
+                        .foregroundStyle(autoChess.quizQuestionDuration == sec ? .white : GameTheme.ink)
+                        .buttonStyle(.plain)
+                }
+                Button { autoChess.setQuizQuestionDuration(autoChess.quizQuestionDuration - 1) } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.plain)
+                Button { autoChess.setQuizQuestionDuration(autoChess.quizQuestionDuration + 1) } label: { Image(systemName: "plus.circle") }
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.54)))
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3292,8 +3592,10 @@ struct AutoChessQuizDockView: View {
                     answeredCount == 0
                         ? (useChoiceGrid ? "先记每人的答案" : "先记每人的对错")
                         : (isShield
-                            ? "\(rightCount)/\(answeredCount) 对\(firstLabel) · \(willBreak ? "将碎盾爆发" : "将护盾反震")"
-                            : "\(answeredCount) 人作答 · \(rightCount) 人答对\(firstLabel)")
+                            ? "\(rightCount)/\(answeredCount) 对\(firstLabel) · \(willBreak ? (willFinishBar ? "将碎盾爆发" : "推进破盾 +\(roundGain)") : "将护盾反震")"
+                            : (isPostBattle
+                                ? "\(rightCount)/\(answeredCount) 对\(firstLabel) · \(willBreak ? (willFinishBar ? (isRevive ? "将满血复活" : "将领高阶加奖") : "进度 +\(roundGain)") : "暂未达标")"
+                                : "\(answeredCount) 人作答 · \(rightCount) 人答对\(firstLabel)"))
                 )
                 .font(.caption.bold())
                 .foregroundStyle(rightCount > 0 ? Color(red: 0.11, green: 0.56, blue: 0.27) : GameTheme.muted)
@@ -3302,12 +3604,22 @@ struct AutoChessQuizDockView: View {
                 Button {
                     autoChess.submitActiveQuiz(eligibleHeroes: heroes, miniGameModel: game.miniGame)
                 } label: {
-                    Label(
-                        isShield ? "揭晓并破盾 (⏎)" : (context == .miniGame(kind: game.miniGame?.kind ?? .race) ? "揭晓并推进 (⏎)" : "揭晓并发奖 (⏎)"),
-                        systemImage: isShield ? "bolt.fill" : "paperplane.fill"
-                    )
+                    let submitTitle: String = {
+                        if isShield {
+                            return willFinishBar ? "揭晓并碎盾 (⏎)" : (willBreak ? "揭晓推进 +\(roundGain) (⏎)" : "揭晓结算 (⏎)")
+                        }
+                        if isPostBattle {
+                            if willFinishBar { return isRevive ? "揭晓并复活 (⏎)" : "揭晓领大奖 (⏎)" }
+                            return willBreak ? "揭晓推进 +\(roundGain) (⏎)" : "揭晓结算 (⏎)"
+                        }
+                        if case .miniGame = context {
+                            return "揭晓并推进 (⏎)"
+                        }
+                        return "揭晓并发奖 (⏎)"
+                    }()
+                    Label(submitTitle, systemImage: isShield ? "bolt.fill" : (isRevive ? "heart.fill" : "paperplane.fill"))
                 }
-                .buttonStyle(GlassIconButtonStyle(tint: isShield && willBreak ? .green : GameTheme.primary, prominent: true))
+                .buttonStyle(GlassIconButtonStyle(tint: ((isShield || isPostBattle) && willFinishBar) ? .green : GameTheme.primary, prominent: true))
                 .disabled(answeredCount == 0 && !autoChess.quizRevealing)
             }
         }

@@ -1,3 +1,10 @@
+## 战后复活/加奖答题 + 破盾累计积分与 10s 自定义倒计时（2026-12-31，基于 `c9ff9bc`，同步自 `exp/voxel-3d` 第 3、4 项，纯净 HD2D 版，未改版本号、未存档）
+
+响应用户要求，将第 3、4 项新功能同步至主分支 `claude/meadowjourney-visual-refactor-kh0zpr` 纯净 HD2D 版（零引入任何 3D 体素 / `StorybookUI` / 旋转飞入代码）：
+- **共享核心 `GameCore`**（`AutoChessModels.swift`、`AutoChessEngine.swift`、`AutoChessTests.swift`）：与 `exp/voxel-3d` 保持完全一致；新增 `shieldQuizTargetScore`/`postBattleQuizTargetScore`/`quizQuestionSeconds`（默认 `12 / 12 / 10`，快捷预设档位及旧存档 `decodeIfPresent` 兼容）；`AutoChessPrepEvent` 增补结构化掉落字段并符合 `Sendable`；破盾改为累计多题积分（`shieldQuizScore`/`shieldQuizTarget`、部分裂盾与团灭判负）；新增战后复活/加奖 challenge（`AutoChessPostBattleChallenge`、`resolvePostBattleQuiz`、`abandonFailedBattle` 与 `.revive`/`.bonusReward` 奖励恢复）；补齐 `AutoChessTests` 用例 23–26（2 条旧单题破盾用例显式指定目标分 `6`/`9`）。
+- **纯净 HD2D 战后进度条、破盾进度条与 10s 倒计时 UI**（`AutoChessCoordinator.swift`、`AutoChessBattleChoreographer.swift`、`AutoChessSetupSheet.swift`、`AutoChessStageView.swift`、`MeadowTeacherCoordinator.swift`、`MeadowPublicOutput.swift`、`Views.swift`）：新增 `AutoChessQuizProgressSnapshot`、`.postBattle` 语境、`triggerQuizShieldCrack`/`triggerSquadReviveBanner` 与开局设置/教师控制条快捷档位及步进器（破盾与战后目标 `6/12/18/24`，单题倒计时 `5/10/15/20/30s`）；`bossVitalsBadge` 与 `AutoChessQuizTVCard` 显示 `破盾 cur/target`；自动抽题启用倒计时并在答对切换下一题时重置；手动选题（`manual: true`）严格不启动计时器并显示 `手动选题 · 不计时`；结算卡支持败北复活（`.revive`）与胜利加奖（`.bonusReward`）双模式进度条。
+- **验证与纯净隔离检查**：源码 diff 零包含 `Voxel`/`StorybookUI`/`AutoChessLootFlyItem`；`validate_xcode_project.py` PASS（107 Swift 源码）；`scripts/local-build.sh test` 全绿（`ProbeCore` 11/11、`GameCore` 73/73）；Mac Catalyst Release 与 `generic/platform=iOS` Release 均构建通过；已同步并严格签名 `artifacts/ClassroomProbe.app`，`nm` 校验 `HD2D_VOXEL_SYMS=0`。**未实测边界**：尚未在可见桌面窗口或 iPad 真机实际交互点击验证多轮破盾累计、败北复活续战、战后加奖与手动/自动倒计时切换观感及双屏投屏布局。
+
 ## 答题速度顺序（首答加分加资源 / 共答统一归类）与报告去年度命名（2026-12-23，基于 `897dbe6`，已同步实验分枝 `exp/voxel-3d`，未改版本号、未存档）
 
 响应用户要求（「点按学生或者输入的顺序是他们整体来说答题的快慢速度的体现，尤其是第一名答对学生要多给积分资源和在学习报告里面体现出来，标出这个学生第一个答出的问题有哪些，并在后面标记出次数，其余答对但不是第一的或者说按了全选进行选择的，统一归纳为跟答以及齐答的分类，不要搞成两类了；学习报告的输出格式换成故事名称+答题报告加日期，不要加上年份」）：

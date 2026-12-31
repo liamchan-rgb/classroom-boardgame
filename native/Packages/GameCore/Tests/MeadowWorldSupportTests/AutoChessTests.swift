@@ -270,7 +270,7 @@ final class AutoChessTests: XCTestCase {
         let catalog = try makeCatalog()
         let students = makeStudents(count: 6)
         var engine = try AutoChessEngine.newCampaign(
-            config: .preset(.standard2h, teamCount: 1, seed: 11),
+            config: .preset(.standard2h, teamCount: 1, seed: 11, shieldQuizTargetScore: 6),
             students: students,
             catalog: catalog
         )
@@ -1101,7 +1101,7 @@ final class AutoChessTests: XCTestCase {
     // 22. Per-Hero Battle Telemetry (Damage, Minion Damage, Tanking, Shield Break & Quiz Counts) + Legacy Decode
     func testPerHeroBattleStatsAccumulateDamageTankHealAndQuizBreak() throws {
         let catalog = try GameCatalog.initial()
-        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 88)
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 88, shieldQuizTargetScore: 9)
         var engine = try AutoChessEngine.newCampaign(
             config: config,
             students: makeStudents(count: 4, teamCount: 1),
@@ -1200,5 +1200,169 @@ final class AutoChessTests: XCTestCase {
         let decodedHero = try JSONDecoder().decode(AutoChessHero.self, from: try JSONSerialization.data(withJSONObject: obj))
         XCTAssertNil(decodedHero.firstCorrectCount)
         XCTAssertNil(decodedHero.firstCorrectPrompts)
+    }
+
+    // 23. Cumulative Boss Shield-Break Quiz Density (multiple questions required to fill target bar).
+    func testShieldBreakRequiresCumulativeTargetScoreAcrossMultipleQuestions() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 101, shieldQuizTargetScore: 12)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 2, teamCount: 1),
+            catalog: catalog
+        )
+        _ = engine.beginBattle(stage: 1, catalog: catalog)
+        for _ in 0..<180 {
+            let step = engine.stepBattle(dt: 0.4, catalog: catalog)
+            if !step.waitingForQuizLanes.isEmpty { break }
+        }
+        let lane0 = try XCTUnwrap(engine.state.activeBattle?.lanes[0])
+        XCTAssertTrue(lane0.shieldActive)
+        XCTAssertEqual(lane0.shieldQuizScore, 0)
+        XCTAssertEqual(lane0.shieldQuizTarget, 12)
+
+        // First round: 2 students x ★★ (+3 each) = +6 / 12 -> passes question, cracks shield, does NOT shatter or rebound!
+        let r1 = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", true), ("s2", true)],
+            stars: 2,
+            catalog: catalog
+        )
+        XCTAssertTrue(r1.questionPassed)
+        XCTAssertFalse(r1.shieldBroken)
+        XCTAssertFalse(r1.rebound)
+        XCTAssertEqual(r1.gainedShieldScore, 6)
+        XCTAssertEqual(r1.shieldQuizScore, 6)
+        XCTAssertTrue(engine.state.activeBattle!.lanes[0].shieldActive)
+        XCTAssertLessThan(engine.state.activeBattle!.lanes[0].shieldHP, lane0.shieldMaxHP)
+
+        // Wrong round keeps cumulative progress intact!
+        let rWrong = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", false), ("s2", false)],
+            stars: 2,
+            catalog: catalog
+        )
+        XCTAssertTrue(rWrong.rebound)
+        XCTAssertEqual(engine.state.activeBattle!.lanes[0].shieldQuizScore, 6)
+
+        // Second correct round: +6 -> 12 / 12 -> shatters Boss shield!
+        let r2 = try engine.resolveShieldQuiz(
+            laneIndex: 0,
+            answers: [("s1", true), ("s2", true)],
+            stars: 2,
+            catalog: catalog
+        )
+        XCTAssertTrue(r2.questionPassed)
+        XCTAssertTrue(r2.shieldBroken)
+        XCTAssertGreaterThan(r2.totalBurstDamage, 0)
+        XCTAssertFalse(engine.state.activeBattle!.lanes[0].shieldActive)
+        XCTAssertEqual(r2.shieldQuizScore, 12)
+
+        // Live target customization updates config and active lanes cleanly.
+        engine.setShieldQuizTarget(18)
+        XCTAssertEqual(engine.state.config.resolvedShieldQuizTargetScore, 18)
+    }
+
+    // 24. Post-battle Victory Bonus-Reward Quiz Bar & Tiered Structured Prep Events.
+    func testPostBattleVictoryBonusQuizProgressAndTieredRewards() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 102, shieldQuizTargetScore: 6, postBattleQuizTargetScore: 12)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 2, teamCount: 1),
+            catalog: catalog
+        )
+        for s in engine.state.heroes {
+            for _ in 0..<6 { engine.recordAnswer(studentID: s.id, kind: .bookHighlight, catalog: catalog) }
+        }
+        _ = engine.beginBattle(stage: 1, catalog: catalog)
+        for _ in 0..<180 {
+            guard let b = engine.state.activeBattle, !b.finished else { break }
+            if b.lanes[0].shieldActive {
+                _ = try engine.resolveShieldQuiz(laneIndex: 0, answers: [("s1", true), ("s2", true)], stars: 2, catalog: catalog)
+            } else {
+                _ = engine.stepBattle(dt: 0.5, catalog: catalog)
+            }
+        }
+        let finished = try XCTUnwrap(engine.state.activeBattle)
+        XCTAssertTrue(finished.finished)
+        XCTAssertFalse(finished.defeated)
+        XCTAssertEqual(finished.postBattleChallenge?.mode, .bonusReward)
+        XCTAssertEqual(finished.postBattleChallenge?.targetScore, 12)
+
+        let p1 = try engine.resolvePostBattleQuiz(answers: [("s1", true), ("s2", true)], stars: 2, catalog: catalog)
+        XCTAssertFalse(p1.thresholdReached)
+        XCTAssertEqual(p1.accumulatedScore, 6)
+
+        let p2 = try engine.resolvePostBattleQuiz(answers: [("s1", true), ("s2", true)], stars: 2, catalog: catalog)
+        XCTAssertTrue(p2.thresholdReached)
+        XCTAssertFalse(p2.revived)
+        XCTAssertEqual(engine.state.activeBattle?.postBattleChallenge?.completed, true)
+        XCTAssertTrue(p2.bonusEvents.contains { $0.itemID != nil && $0.slot != nil })
+        XCTAssertTrue(p2.bonusEvents.contains { $0.species != nil && $0.minionIndex != nil })
+    }
+
+    // 25. Post-battle Defeat Revival Quiz Bar (timeout & squad wipe restore battle without advancing stage prematurely).
+    func testPostBattleDefeatReviveQuizRestoresBattleAndHeroes() throws {
+        let catalog = try GameCatalog.initial()
+        let config = AutoChessConfig.preset(.standard2h, teamCount: 1, totalStages: 6, seed: 103, postBattleQuizTargetScore: 10)
+        var engine = try AutoChessEngine.newCampaign(
+            config: config,
+            students: makeStudents(count: 2, teamCount: 1),
+            catalog: catalog
+        )
+        _ = engine.beginBattle(stage: 2, catalog: catalog)
+        // Force timeout defeat cleanly via stepBattle
+        for _ in 0..<260 {
+            guard let b = engine.state.activeBattle, !b.finished else { break }
+            if b.lanes[0].shieldActive {
+                // Wipe squad by failing shield quiz repeatedly until lane fails
+                _ = try engine.resolveShieldQuiz(laneIndex: 0, answers: [("s1", false), ("s2", false)], stars: 2, catalog: catalog)
+            } else {
+                _ = engine.stepBattle(dt: 0.5, catalog: catalog)
+            }
+        }
+        let defeatedBattle = try XCTUnwrap(engine.state.activeBattle)
+        XCTAssertTrue(defeatedBattle.finished)
+        XCTAssertTrue(defeatedBattle.defeated)
+        XCTAssertEqual(defeatedBattle.clearGrade, "F")
+        XCTAssertEqual(defeatedBattle.postBattleChallenge?.mode, .revive)
+        XCTAssertEqual(engine.state.clearedStages, 0, "Defeat must not advance cleared stages before revival or retry")
+
+        // Customize threshold down to 6 and answer ★★ for both students (+6) -> triggers full squad revival!
+        engine.setPostBattleQuizTarget(6)
+        let revivedOut = try engine.resolvePostBattleQuiz(answers: [("s1", true), ("s2", true)], stars: 2, catalog: catalog)
+        XCTAssertTrue(revivedOut.thresholdReached)
+        XCTAssertTrue(revivedOut.revived)
+        let activeAgain = try XCTUnwrap(engine.state.activeBattle)
+        XCTAssertFalse(activeAgain.finished)
+        XCTAssertFalse(activeAgain.defeated)
+        XCTAssertGreaterThanOrEqual(activeAgain.timeRemaining, 35.0)
+        for (_, v) in activeAgain.lanes[0].heroVitals {
+            XCTAssertTrue(v.alive)
+            XCTAssertEqual(v.hp, v.maxHP)
+            XCTAssertFalse(v.rageMark)
+        }
+    }
+
+    // 26. Legacy JSON decoding compatibility for all newly added quiz/prep/challenge fields.
+    func testLegacyAutoChessSaveDecodesNewQuizAndPrepFieldsWithDefaults() throws {
+        let cfg = AutoChessConfig(mode: .soloTarget(goalScore: 200, perStudentGoal: 35), totalStages: 6)
+        var cfgObj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(cfg)) as? [String: Any])
+        cfgObj.removeValue(forKey: "shieldQuizTargetScore")
+        cfgObj.removeValue(forKey: "postBattleQuizTargetScore")
+        cfgObj.removeValue(forKey: "quizQuestionSeconds")
+        let decodedCfg = try JSONDecoder().decode(AutoChessConfig.self, from: JSONSerialization.data(withJSONObject: cfgObj))
+        XCTAssertEqual(decodedCfg.resolvedShieldQuizTargetScore, 12)
+        XCTAssertEqual(decodedCfg.resolvedPostBattleQuizTargetScore, 12)
+        XCTAssertEqual(decodedCfg.resolvedQuizQuestionSeconds, 10)
+
+        let ev = AutoChessPrepEvent(phase: .drop, studentID: "s1", teamIndex: 0, kind: .minionDropped, summary: "legacy")
+        var evObj = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ev)) as? [String: Any])
+        for k in ["itemID", "slot", "species", "star", "minionIndex", "amount"] { evObj.removeValue(forKey: k) }
+        let decodedEv = try JSONDecoder().decode(AutoChessPrepEvent.self, from: JSONSerialization.data(withJSONObject: evObj))
+        XCTAssertNil(decodedEv.itemID)
+        XCTAssertNil(decodedEv.species)
     }
 }
