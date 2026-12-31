@@ -55,7 +55,7 @@ private struct VoxelDynamicGPU {
 
 final class VoxelLabRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
-    let shadowSize = 2048
+    let shadowSize = 1024
 
     // Public interactive settings
     var preset: VoxelDemoPreset = .meadow {

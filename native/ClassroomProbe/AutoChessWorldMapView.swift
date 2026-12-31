@@ -589,7 +589,7 @@ final class AutoChessWorldMapController: UIViewController {
             mtk.framebufferOnly = true
             mtk.enableSetNeedsDisplay = false
             mtk.isPaused = true
-            mtk.preferredFramesPerSecond = 60
+            mtk.preferredFramesPerSecond = 30
             mtk.contentScaleFactor = 1
             mtk.drawableSize = CGSize(width: 1280, height: 720)
             mtk.isUserInteractionEnabled = false
@@ -1059,14 +1059,18 @@ struct AutoChessWorldMapView: View {
 
                         if autoChess.marchActive {
                             HStack(spacing: 8) {
-                                Text("⚔️")
+                                Image(systemName: "flag.fill")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .foregroundStyle(MiniGamePalette.goldBright)
                                 Text("第 \(state.currentStage) 关")
                                     .font(.system(size: 22, weight: .black, design: .rounded))
+                                    .foregroundStyle(StorybookUI.parchmentTop)
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 20).padding(.vertical, 7)
-                            .background(.black.opacity(0.78), in: Capsule())
-                            .overlay(Capsule().stroke(MiniGamePalette.goldBright, lineWidth: 2))
+                            .padding(.horizontal, 22).padding(.vertical, 8)
+                            .background(StorybookUI.woodSurface, in: Capsule())
+                            .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 2))
+                            .overlay(Capsule().inset(by: 2.2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
+                            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
                             .padding(.top, 78)
                             .transition(.scale.combined(with: .opacity))
                         }
@@ -1082,30 +1086,37 @@ struct AutoChessWorldMapView: View {
                             let age = now.timeIntervalSince(rolledAt)
                             let tColor = state.config.mode.isTeamMode ? AutoChessTeamTheme.color(for: autoChess.mapDiceTeamIndex) : GameTheme.primary
                             HStack(spacing: 8) {
-                                Circle().fill(tColor).frame(width: 9, height: 9)
+                                StorybookTeamCrest(teamIndex: state.config.mode.isTeamMode ? autoChess.mapDiceTeamIndex : 0, size: 17)
                                 Text(face.badge)
-                                    .font(.system(size: 14, weight: .black, design: .rounded))
+                                    .font(.system(size: 13.5, weight: .black, design: .rounded))
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 9).padding(.vertical, 3.5)
                                     .background(tColor, in: Capsule())
+                                    .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.7), lineWidth: 0.9))
                                 if let sum = state.mapBoard?.lastRollSummary {
-                                    Text(sum)
-                                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                                        .foregroundStyle(Color(red: 0.12, green: 0.24, blue: 0.30))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: 440, alignment: .leading)
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundStyle(Color(red: 0.72, green: 0.44, blue: 0.12))
+                                        Text(StorybookUI.stripLeadingEmoji(sum))
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(StorybookUI.ink)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: 460, alignment: .leading)
                                 }
                             }
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Color(red: 0.96, green: 0.98, blue: 0.98).opacity(0.95), in: Capsule())
-                            .overlay(Capsule().stroke(Color(red: 0.88, green: 0.68, blue: 0.22), lineWidth: 1.8))
-                            .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+                            .padding(.horizontal, 13).padding(.vertical, 6.5)
+                            .background(StorybookUI.parchmentSurface, in: Capsule())
+                            .overlay(Capsule().stroke(StorybookUI.parchmentRim, lineWidth: 1.9))
+                            .overlay(Capsule().inset(by: 2).stroke(StorybookUI.bronzeSoft, lineWidth: 0.7))
+                            .shadow(color: .black.opacity(0.36), radius: 8, y: 3)
                             .scaleEffect(age < 0.25 ? (0.86 + CGFloat(age / 0.25) * 0.14) : 1.0)
                             .opacity(age > 2.8 ? max(0, 1.0 - (age - 2.8) / 0.6) : 1.0)
                         }
 
                         if !autoChess.marchActive {
-                            AutoChessHeroRosterStrip(engine: eng, catalog: autoChess.catalog)
+                            AutoChessHeroRosterStrip(engine: eng, catalog: autoChess.catalog, recentSlotLandings: autoChess.recentSlotLandings, now: now)
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 8)
                         }
@@ -1127,6 +1138,16 @@ private struct AutoChessExpeditionNodeBadges: View {
     var body: some View {
         let allVisited = Set(board.teamProgress.values.flatMap(\.visitedNodeIDs))
         let forkChoices = board.teamProgress.values.first(where: { $0.pendingBranchChoices.count >= 2 })?.pendingBranchChoices ?? []
+        let nodeByID = Dictionary(uniqueKeysWithValues: board.nodes.map { ($0.id, $0) })
+        let reachableNextIDs: Set<Int> = {
+            var next = Set<Int>()
+            for prog in board.teamProgress.values {
+                if let cur = nodeByID[prog.currentNodeID] {
+                    next.formUnion(cur.nextIDs)
+                }
+            }
+            return next
+        }()
         let pulse = 0.5 + 0.5 * sin(time * 5.2)
         let choiceBadges = ["①", "②", "③"]
         let choiceTints: [Color] = [.teal, .indigo, .orange]
@@ -1137,25 +1158,26 @@ private struct AutoChessExpeditionNodeBadges: View {
                     let pt = camera.worldToScreen(wp)
                     if pt.x >= -36 && pt.x <= 1316 && pt.y >= -36 && pt.y <= 756 {
                         let visited = allVisited.contains(node.id)
+                        let isReachable = !visited && reachableNextIDs.contains(node.id)
                         let forkIdx = forkChoices.firstIndex(of: node.id)
                         if let forkIdx {
                             let tint = choiceTints[forkIdx % choiceTints.count]
                             let num = forkIdx < choiceBadges.count ? choiceBadges[forkIdx] : "•"
                             let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, 3.8))
                             Circle()
-                                .stroke(Color.yellow.opacity(0.70 + 0.30 * pulse), lineWidth: 4)
+                                .stroke(MiniGamePalette.goldBright.opacity(0.70 + 0.30 * pulse), lineWidth: 4)
                                 .frame(width: 66 + CGFloat(pulse * 8), height: 66 + CGFloat(pulse * 8))
                                 .position(x: pt.x, y: pt.y - 6)
                             HStack(spacing: 4) {
                                 Text(num)
                                     .font(.system(size: 13, weight: .black, design: .rounded))
-                                    .foregroundStyle(.yellow)
+                                    .foregroundStyle(MiniGamePalette.goldBright)
                                 Text(node.kind.icon)
                                     .font(.system(size: 13))
                             }
                             .padding(.horizontal, 9).padding(.vertical, 4)
                             .background(tint.opacity(0.94), in: Capsule())
-                            .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.6))
+                            .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.6))
                             .shadow(color: .black.opacity(0.38), radius: 5, y: 2)
                             .position(x: badgePt.x, y: badgePt.y)
                         } else if node.kind != .camp {
@@ -1163,31 +1185,52 @@ private struct AutoChessExpeditionNodeBadges: View {
                             let isOutpost = node.kind == .battleGate
                             let liftZ: Float = isSanctum ? 6.2 : (isOutpost ? 5.2 : 3.6)
                             let badgePt = camera.worldToScreen(wp + SIMD3<Float>(0, 2.35, liftZ))
-                            if badgePt.x >= -24 && badgePt.x <= 1304 && badgePt.y >= -24 && badgePt.y <= 744 {
-                                Text(visited ? "✓" : node.kind.icon)
-                                    .font(.system(size: visited ? 11 : 12.5, weight: .black))
-                                    .foregroundStyle(visited ? Color.white.opacity(0.72) : .white)
-                                    .frame(width: 24, height: 24)
+                            // Smooth safe-margin fade prevents clipped half-badges at top edge or behind hero roster!
+                            let topFade = max(0.0, min(1.0, (badgePt.y - 68.0) / 18.0))
+                            let botFade = max(0.0, min(1.0, (612.0 - badgePt.y) / 16.0))
+                            let sideFade = max(0.0, min(1.0, min(badgePt.x - 16.0, 1264.0 - badgePt.x) / 14.0))
+                            let edgeOpacity = topFade * botFade * sideFade
+                            if edgeOpacity > 0.02 {
+                                ZStack {
+                                    if isReachable {
+                                        Circle()
+                                            .stroke(MiniGamePalette.goldBright.opacity(0.42 + 0.45 * pulse), lineWidth: 2.2)
+                                            .frame(width: 30 + CGFloat(pulse * 7), height: 30 + CGFloat(pulse * 7))
+                                    }
+                                    Group {
+                                        if visited {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 11, weight: .black))
+                                                .foregroundStyle(StorybookUI.parchmentTop.opacity(0.76))
+                                        } else {
+                                            Text(node.kind.icon)
+                                                .font(.system(size: 12.5, weight: .black))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                    .frame(width: 26, height: 26)
                                     .background(
                                         visited
-                                            ? Color.black.opacity(0.48)
+                                            ? StorybookUI.woodBottom.opacity(0.56)
                                             : (isSanctum
-                                                ? Color(red: 0.52, green: 0.20, blue: 0.68).opacity(0.90)
+                                                ? Color(red: 0.46, green: 0.18, blue: 0.62).opacity(0.92)
                                                 : (isOutpost
-                                                    ? Color(red: 0.76, green: 0.22, blue: 0.20).opacity(0.88)
-                                                    : Color(red: 0.14, green: 0.22, blue: 0.26).opacity(0.84))),
+                                                    ? Color(red: 0.72, green: 0.22, blue: 0.16).opacity(0.92)
+                                                    : StorybookUI.woodTop.opacity(0.90))),
                                         in: Circle()
                                     )
                                     .overlay(
                                         Circle().stroke(
                                             visited
-                                                ? Color.white.opacity(0.26)
-                                                : ((isSanctum || isOutpost) ? Color(red: 1.0, green: 0.86, blue: 0.42) : Color(red: 0.96, green: 0.84, blue: 0.48).opacity(0.85)),
-                                            lineWidth: 1.2
+                                                ? Color.white.opacity(0.28)
+                                                : (isReachable ? MiniGamePalette.goldBright : StorybookUI.bronzeRim),
+                                            lineWidth: isReachable ? 1.8 : 1.5
                                         )
                                     )
-                                    .shadow(color: .black.opacity(0.30), radius: 3, y: 1)
-                                    .position(x: badgePt.x, y: badgePt.y)
+                                    .shadow(color: .black.opacity(0.36), radius: 3.5, y: 1.5)
+                                }
+                                .opacity(Double(edgeOpacity))
+                                .position(x: badgePt.x, y: badgePt.y)
                             }
                         }
                     }
@@ -1212,63 +1255,85 @@ private struct AutoChessExpeditionMilestoneStrip: View {
         HStack(spacing: 8) {
             // Shared Combined Roll Counter -> Triggers All-Team Battle!
             HStack(spacing: 6) {
-                Text(battleReady ? "⚔️ \(rollsNow)/\(rollsGoal)" : "🎲 \(rollsNow)/\(rollsGoal)")
-                    .font(.system(size: 11.5, weight: .black, design: .rounded))
+                Image(systemName: battleReady ? "flame.fill" : "die.face.5.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(battleReady ? StorybookUI.ink : MiniGamePalette.goldBright)
+                Text("\(rollsNow)/\(rollsGoal)")
+                    .font(.system(size: 12, weight: .black, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(battleReady ? .black : Color(red: 1.0, green: 0.88, blue: 0.44))
+                    .foregroundStyle(battleReady ? StorybookUI.ink : StorybookUI.parchmentTop)
                 HStack(spacing: 3) {
                     ForEach(0..<rollsGoal, id: \.self) { idx in
                         Circle()
                             .fill(idx < rollsNow
-                                  ? (battleReady ? Color.black : Color(red: 1.0, green: 0.44, blue: 0.24))
+                                  ? (battleReady ? StorybookUI.ink : Color(red: 0.98, green: 0.56, blue: 0.22))
                                   : Color.white.opacity(0.24))
                             .frame(width: 6.5, height: 6.5)
                     }
                 }
             }
-            .padding(.horizontal, 10).padding(.vertical, 4.5)
-            .background(
-                (battleReady ? Color(red: 1.0, green: 0.82, blue: 0.24) : Color(red: 0.16, green: 0.08, blue: 0.10).opacity(0.78)),
-                in: Capsule()
-            )
-            .overlay(Capsule().stroke(battleReady ? Color.white : Color(red: 1.0, green: 0.56, blue: 0.26).opacity(0.85), lineWidth: 1.4))
+            .padding(.horizontal, 11).padding(.vertical, 5)
+            .background {
+                if battleReady {
+                    Capsule().fill(Color(red: 0.98, green: 0.80, blue: 0.28))
+                } else {
+                    Capsule().fill(StorybookUI.woodSurface)
+                }
+            }
+            .overlay(Capsule().stroke(battleReady ? Color.white : StorybookUI.bronzeRim, lineWidth: 1.4))
+            .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
 
-            // Per-Team Action Points + Distance Milestone Pills (icon-first!)
+            // Per-Team Action Points + Distance Milestone Pills (SF Symbols + heraldic crest!)
             ForEach(engine.activeTeamIndices, id: \.self) { tIdx in
                 if let prog = board.teamProgress[tIdx] {
                     let isTeam = engine.state.config.mode.isTeamMode
-                    let tint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : GameTheme.primary
+                    let tint = isTeam ? AutoChessTeamTheme.color(for: tIdx) : StorybookUI.bronzeRim
                     let stepsIntoMilestone = prog.totalSteps % 4
                     HStack(spacing: 6) {
-                        Circle().fill(tint).frame(width: 9, height: 9)
-                        Text("🦶\(prog.actionPoints)")
-                            .font(.system(size: 11.5, weight: .black, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(prog.actionPoints > 0 ? Color(red: 0.46, green: 0.96, blue: 0.72) : Color.white.opacity(0.45))
-                        Text("🏅\(prog.totalSteps)/\(prog.nextMilestoneSteps)")
-                            .font(.system(size: 10.5, weight: .heavy, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.44))
-                        HStack(spacing: 2) {
+                        if isTeam {
+                            StorybookTeamCrest(teamIndex: tIdx, size: 13)
+                        } else {
+                            Circle().fill(tint).frame(width: 8, height: 8)
+                        }
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "figure.walk")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("\(prog.actionPoints)")
+                                .font(.system(size: 11.5, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(prog.actionPoints > 0 ? Color(red: 0.48, green: 0.94, blue: 0.72) : Color.white.opacity(0.45))
+
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "rosette")
+                                .font(.system(size: 10.5, weight: .bold))
+                            Text("\(prog.totalSteps)/\(prog.nextMilestoneSteps)")
+                                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(MiniGamePalette.goldBright)
+
+                        HStack(spacing: 2.5) {
                             ForEach(0..<4, id: \.self) { dot in
                                 Circle()
-                                    .fill(dot < stepsIntoMilestone ? Color(red: 1.0, green: 0.84, blue: 0.30) : Color.white.opacity(0.24))
+                                    .fill(dot < stepsIntoMilestone ? MiniGamePalette.goldBright : Color.white.opacity(0.24))
                                     .frame(width: 5, height: 5)
                             }
                         }
                         if prog.pendingOpeningMorale {
-                            Text("🔥").font(.system(size: 10.5))
+                            Image(systemName: "flame.fill").font(.system(size: 10.5)).foregroundStyle(.orange)
                         }
                         if prog.pendingOpeningFreeze {
-                            Text("🧊").font(.system(size: 10.5))
+                            Image(systemName: "snowflake").font(.system(size: 10.5)).foregroundStyle(StorybookUI.auroraCyan)
                         }
                         if prog.pendingOpeningBonusMob {
-                            Text("🌀").font(.system(size: 10.5))
+                            Image(systemName: "tornado").font(.system(size: 10.5)).foregroundStyle(Color(red: 0.86, green: 0.66, blue: 1.0))
                         }
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 4.5)
-                    .background(Color.black.opacity(0.70), in: Capsule())
-                    .overlay(Capsule().stroke(tint.opacity(prog.actionPoints > 0 ? 0.90 : 0.38), lineWidth: 1.3))
+                    .padding(.horizontal, 11).padding(.vertical, 5)
+                    .background(StorybookUI.woodSurface, in: Capsule())
+                    .overlay(Capsule().stroke(prog.actionPoints > 0 ? tint.opacity(0.95) : StorybookUI.bronzeSoft, lineWidth: 1.3))
+                    .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
                 }
             }
         }
@@ -1449,13 +1514,19 @@ private struct AutoChessMapWalkTrail: View {
             for pt in points.dropFirst() { full.addLine(to: pt) }
             ctx.stroke(
                 full,
-                with: .color(tint.opacity(0.32 * fade)),
-                style: StrokeStyle(lineWidth: 10, lineCap: .round, lineJoin: .round)
+                with: .color(tint.opacity(0.28 * fade)),
+                style: StrokeStyle(lineWidth: 11, lineCap: .round, lineJoin: .round)
+            )
+            // Dark espresso casing keeps the dashed gold trail crisp over sunlit foliage!
+            ctx.stroke(
+                full,
+                with: .color(Color(red: 0.14, green: 0.09, blue: 0.06).opacity(0.62 * fade)),
+                style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round, dash: [8, 7])
             )
             ctx.stroke(
                 full,
-                with: .color(Color(red: 1.0, green: 0.94, blue: 0.60).opacity(0.88 * fade)),
-                style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round, dash: [8, 7])
+                with: .color(Color(red: 1.0, green: 0.94, blue: 0.60).opacity(0.92 * fade)),
+                style: StrokeStyle(lineWidth: 3.4, lineCap: .round, lineJoin: .round, dash: [8, 7])
             )
             if let dest = points.last {
                 let r: CGFloat = 14 + CGFloat(progress) * 4
@@ -1468,11 +1539,21 @@ private struct AutoChessMapWalkTrail: View {
     }
 }
 
+/// PreferenceKey reporting exact 1280×720 stage coordinates of roster cards, equipment slots, and minion slots.
+struct AutoChessSlotFramesKey: PreferenceKey {
+    static var defaultValue: [AutoChessSlotAnchorKey: CGRect] = [:]
+    static func reduce(value: inout [AutoChessSlotAnchorKey: CGRect], nextValue: () -> [AutoChessSlotAnchorKey: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// Persistent bottom roster bar on the World Map showing every student's live Star-Up XP progress,
 /// Egg-Hatch progress, real 3-slot Equipment icons (+forge), and real 3-slot Minion pixel sprites (+star/enhance).
 private struct AutoChessHeroRosterStrip: View {
     let engine: AutoChessEngine
     let catalog: GameCatalog
+    var recentSlotLandings: [AutoChessSlotAnchorKey: Date] = [:]
+    var now: Date = Date()
 
     var body: some View {
         let state = engine.state
@@ -1491,7 +1572,6 @@ private struct AutoChessHeroRosterStrip: View {
         let teamColor = state.config.mode.isTeamMode
             ? AutoChessTeamTheme.color(for: hero.teamIndex)
             : MiniGamePalette.side(index)
-        let faction = AutoChessEngine.faction(forClass: hero.classID)
         let thresholds = engine.starThresholds
         let xpInfo: (label: String, fraction: CGFloat, isResonance: Bool) = {
             if hero.star < 5 {
@@ -1512,143 +1592,165 @@ private struct AutoChessHeroRosterStrip: View {
         let eggFrac = CGFloat(min(1, max(0, hero.eggProgress / Double(eggSpan))))
         let mergeTargetStar = nextMergeTargetStar(minions: hero.minions)
 
-        VStack(alignment: .leading, spacing: 5) {
-            // Row 1: Identity + Score + 3-Pip Energy Gauge
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(teamColor)
-                    .frame(width: 8, height: 8)
-                Text(faction.icon)
-                    .font(.system(size: 10.5))
-                Text(hero.name)
-                    .font(.system(size: compact ? 11.5 : 12.5, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                if !compact {
-                    let power = engine.heroCombatStats(for: hero, catalog: catalog).attack
-                    Text("⚔\(power)")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.white.opacity(0.70))
-                }
-                Spacer(minLength: 2)
-                Text("⭐\(hero.personalScore)")
-                    .font(.system(size: compact ? 11 : 12, weight: .black, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(Color(red: 1.0, green: 0.88, blue: 0.36))
-                // 3-pip Shield Energy meter
-                HStack(spacing: 2) {
-                    Text("⚡")
-                        .font(.system(size: 9))
-                    ForEach(0..<3, id: \.self) { pip in
-                        Circle()
-                            .fill(pip < hero.batteries ? Color(red: 0.38, green: 0.90, blue: 1.0) : Color.white.opacity(0.20))
-                            .frame(width: 5.5, height: 5.5)
-                    }
-                }
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(Color.white.opacity(0.08), in: Capsule())
-            }
+        let heroStyle = VoxelHeroStyle.from(hero: hero, index: index, isTeamMode: state.config.mode.isTeamMode)
 
-            // Row 2: Live Star-Up XP Bar + Live Egg-Hatch Bar
-            HStack(spacing: 6) {
-                // Star-Up XP bar
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(xpInfo.label)
-                        .font(.system(size: 9.2, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(xpInfo.isResonance ? Color(red: 0.86, green: 0.66, blue: 1.0) : Color(red: 1.0, green: 0.88, blue: 0.45))
+        HStack(alignment: .center, spacing: compact ? 6 : 9) {
+            // Baked 3D Hero Bust Avatar for instant classroom recognition!
+            StorybookHeroAvatar(style: heroStyle, teamColor: teamColor, size: compact ? 36 : 48)
+
+            VStack(alignment: .leading, spacing: compact ? 3.5 : 4.5) {
+                // Row 1: Enlarged Name + Star Badge + Score + 3-Pip Energy Gauge
+                HStack(spacing: 5) {
+                    Text(hero.name)
+                        .font(.system(size: compact ? 13 : 15.5, weight: .heavy, design: .rounded))
+                        .foregroundStyle(StorybookUI.parchmentTop)
                         .lineLimit(1)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.16))
-                            Capsule()
-                                .fill(
-                                    xpInfo.isResonance
-                                    ? LinearGradient(colors: [.purple, Color(red: 0.92, green: 0.56, blue: 1.0)], startPoint: .leading, endPoint: .trailing)
-                                    : LinearGradient(colors: [Color(red: 1.0, green: 0.68, blue: 0.16), Color(red: 1.0, green: 0.92, blue: 0.42)], startPoint: .leading, endPoint: .trailing)
-                                )
-                                .frame(width: max(4, geo.size.width * xpInfo.fraction))
-                        }
-                    }
-                    .frame(height: 5)
-                }
-
-                // Egg-Hatch bar
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("🥚 \(eggCur)/\(eggSpan)")
-                        .font(.system(size: 9.2, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(red: 0.62, green: 0.96, blue: 0.74))
-                        .lineLimit(1)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.16))
-                            Capsule()
-                                .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.78, blue: 0.48), Color(red: 0.56, green: 0.96, blue: 0.66)], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: max(3, geo.size.width * eggFrac))
-                        }
-                    }
-                    .frame(height: 5)
-                }
-                .frame(width: compact ? 54 : 66)
-            }
-
-            // Row 3: Real 3-Slot Equipment Icons + Real 3-Slot Minion Sprites
-            HStack(spacing: compact ? 5 : 7) {
-                // 3 Equipment Slots (Weapon / Armor / Accessory)
-                HStack(spacing: 3) {
-                    ForEach([ItemSlot.weapon, .armor, .accessory], id: \.self) { slot in
-                        equipmentSlotView(hero: hero, slot: slot, size: compact ? 24 : 28)
-                    }
-                }
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.18))
-                    .frame(width: 1, height: compact ? 22 : 26)
-
-                // 3 Minion Slots (actual pixel sprites + star + enhance!)
-                HStack(spacing: 3) {
-                    ForEach(0..<3, id: \.self) { mIdx in
-                        let minion = mIdx < hero.minions.count ? hero.minions[mIdx] : nil
-                        minionSlotView(minion: minion, size: compact ? 26 : 30)
-                    }
-                }
-
-                if !compact {
+                    Text("\(hero.star)★")
+                        .font(.system(size: compact ? 9.5 : 10.5, weight: .black, design: .rounded))
+                        .foregroundStyle(StorybookUI.ink)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(MiniGamePalette.goldBright, in: Capsule())
                     Spacer(minLength: 2)
-                    VStack(alignment: .trailing, spacing: 1.5) {
+                    HStack(spacing: 2.5) {
+                        StorybookVoxelGlyph(kind: .star, size: compact ? 12 : 14, fallbackSymbol: "star.fill")
+                        Text("\(hero.personalScore)")
+                            .font(.system(size: compact ? 13 : 15, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                    }
+                    // 3-pip Shield Energy meter
+                    HStack(spacing: 2) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+                            .foregroundStyle(StorybookUI.auroraCyan)
+                        ForEach(0..<3, id: \.self) { pip in
+                            Circle()
+                                .fill(pip < hero.batteries ? StorybookUI.auroraCyan : Color.white.opacity(0.20))
+                                .frame(width: compact ? 4.8 : 5.5, height: compact ? 4.8 : 5.5)
+                        }
+                    }
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Color.black.opacity(0.28), in: Capsule())
+                }
+
+                // Row 2: Live Star-Up XP Bar + Live Egg-Hatch Bar
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        Text(xpInfo.label)
+                            .font(.system(size: compact ? 8.8 : 9.5, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(xpInfo.isResonance ? Color(red: 0.86, green: 0.66, blue: 1.0) : MiniGamePalette.goldBright)
+                            .lineLimit(1)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.black.opacity(0.42))
+                                Capsule()
+                                    .fill(
+                                        xpInfo.isResonance
+                                        ? LinearGradient(colors: [.purple, Color(red: 0.92, green: 0.56, blue: 1.0)], startPoint: .leading, endPoint: .trailing)
+                                        : LinearGradient(colors: [Color(red: 0.96, green: 0.64, blue: 0.16), MiniGamePalette.goldBright], startPoint: .leading, endPoint: .trailing)
+                                    )
+                                    .frame(width: max(4, geo.size.width * xpInfo.fraction))
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "oval.fill")
+                                .font(.system(size: 7.5))
+                            Text("\(eggCur)/\(eggSpan)")
+                                .font(.system(size: compact ? 8.8 : 9.5, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(Color(red: 0.58, green: 0.94, blue: 0.72))
+                        .lineLimit(1)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.black.opacity(0.42))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [Color(red: 0.22, green: 0.74, blue: 0.46), Color(red: 0.54, green: 0.94, blue: 0.66)], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(3, geo.size.width * eggFrac))
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                    .frame(width: compact ? 48 : 58)
+                }
+
+                // Row 3: Real 3-Slot Equipment Icons + Real 3-Slot Minion Sprites
+                HStack(spacing: compact ? 3.5 : 5) {
+                    HStack(spacing: compact ? 2.5 : 2.5) {
+                        ForEach([ItemSlot.weapon, .armor, .accessory], id: \.self) { slot in
+                            equipmentSlotView(hero: hero, slot: slot, size: compact ? 21 : 24)
+                        }
+                    }
+
+                    Rectangle()
+                        .fill(StorybookUI.bronzeSoft)
+                        .frame(width: 1, height: compact ? 18 : 22)
+
+                    HStack(spacing: 2.5) {
+                        ForEach(0..<3, id: \.self) { mIdx in
+                            let minion = mIdx < hero.minions.count ? hero.minions[mIdx] : nil
+                            minionSlotView(minion: minion, size: compact ? 23 : 26, heroID: hero.id, slotIndex: mIdx)
+                        }
+                    }
+
+                    if !compact {
+                        Spacer(minLength: 2)
                         HStack(spacing: 2.5) {
                             Image(systemName: "pawprint.fill")
                                 .font(.system(size: 8.5, weight: .bold))
                             Text("\(hero.minions.count)/3")
-                                .font(.system(size: 9.8, weight: .black, design: .rounded))
+                                .font(.system(size: 10.0, weight: .black, design: .rounded))
                                 .monospacedDigit()
                         }
-                        .foregroundStyle(Color(red: 0.72, green: 0.96, blue: 0.80))
-                        if let mergeTargetStar {
-                            Text("✨→\(mergeTargetStar)★")
-                                .font(.system(size: 8.5, weight: .black, design: .rounded))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 4.5).padding(.vertical, 0.5)
-                                .background(Color(red: 1.0, green: 0.86, blue: 0.28), in: Capsule())
-                        }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(Color(red: 0.68, green: 0.94, blue: 0.78))
                     }
                 }
             }
         }
-        .padding(.horizontal, compact ? 7 : 9)
-        .padding(.vertical, 6.5)
+        .padding(.horizontal, compact ? 7 : 10)
+        .padding(.vertical, compact ? 6 : 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(red: 0.08, green: 0.11, blue: 0.16).opacity(0.86))
+        .background(StorybookUI.woodSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(teamColor.opacity(0.85), lineWidth: 1.6)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(teamColor.opacity(0.75), lineWidth: 1.4)
+            RoundedRectangle(cornerRadius: 12.2, style: .continuous)
+                .inset(by: 1.8)
+                .stroke(StorybookUI.bronzeRim.opacity(0.32), lineWidth: 0.7)
         )
-        .shadow(color: .black.opacity(0.38), radius: 6, y: 3)
+        .overlay(alignment: .topTrailing) {
+            if let mergeTargetStar {
+                HStack(spacing: 2) {
+                    Image(systemName: "sparkles").font(.system(size: 8, weight: .bold))
+                    Text("→\(mergeTargetStar)★")
+                        .font(.system(size: 9.2, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(StorybookUI.ink)
+                .padding(.horizontal, 6.5).padding(.vertical, 2)
+                .background(MiniGamePalette.goldBright, in: Capsule())
+                .overlay(Capsule().stroke(StorybookUI.ink.opacity(0.28), lineWidth: 0.9))
+                .shadow(color: .black.opacity(0.32), radius: 3, y: 1.5)
+                .offset(x: -10, y: -9)
+            }
+        }
+        .shadow(color: .black.opacity(0.45), radius: 7, y: 3)
+        .background(
+            GeometryReader { g in
+                Color.clear.preference(key: AutoChessSlotFramesKey.self, value: [.heroCard(hero.id): g.frame(in: .named("autoChessStage"))])
+            }
+        )
     }
 
     @ViewBuilder
@@ -1657,6 +1759,8 @@ private struct AutoChessHeroRosterStrip: View {
         let itemDef = itemID.flatMap { try? catalog.item($0) }
         let forge = hero.forgeLevels[slot, default: 0]
         let rank = itemID.map { AutoChessEngine.equipmentTierRank($0, catalog: catalog) } ?? 0
+        let landAge = recentSlotLandings[.equipment(hero.id, slot)].map { now.timeIntervalSince($0) }
+        let landingPulse: CGFloat = (landAge != nil && landAge! >= 0 && landAge! < 0.65) ? CGFloat(sin((landAge! / 0.65) * .pi)) : 0
         let borderColor: Color = {
             switch rank {
             case 5: return Color(red: 0.36, green: 0.94, blue: 1.0)
@@ -1670,8 +1774,10 @@ private struct AutoChessHeroRosterStrip: View {
 
         ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(itemID == nil ? Color.white.opacity(0.05) : borderColor.opacity(0.16))
+                .fill(itemID == nil ? StorybookUI.woodBottom.opacity(0.70) : borderColor.opacity(0.32))
             if let itemID, let itemDef {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(RadialGradient(colors: [Color.white.opacity(0.28), Color.clear], center: .center, startRadius: 1, endRadius: size * 0.55))
                 Image(uiImage: MeadowItemIcon.image(itemID, item: itemDef, side: max(48, (size - 4) * 2)))
                     .interpolation(.high)
                     .resizable()
@@ -1695,12 +1801,21 @@ private struct AutoChessHeroRosterStrip: View {
         .frame(width: size, height: size)
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(borderColor, lineWidth: itemID == nil ? 0.8 : 1.3)
+                .stroke(landingPulse > 0.05 ? MiniGamePalette.goldBright : borderColor, lineWidth: itemID == nil ? 0.8 : (1.3 + landingPulse * 1.4))
+        )
+        .scaleEffect(1.0 + landingPulse * 0.24)
+        .shadow(color: landingPulse > 0.05 ? MiniGamePalette.goldBright.opacity(Double(landingPulse) * 0.75) : .clear, radius: 7)
+        .background(
+            GeometryReader { g in
+                Color.clear.preference(key: AutoChessSlotFramesKey.self, value: [.equipment(hero.id, slot): g.frame(in: .named("autoChessStage"))])
+            }
         )
     }
 
     @ViewBuilder
-    private func minionSlotView(minion: AutoChessMinion?, size: CGFloat) -> some View {
+    private func minionSlotView(minion: AutoChessMinion?, size: CGFloat, heroID: String, slotIndex: Int) -> some View {
+        let landAge = recentSlotLandings[.minion(heroID, slotIndex)].map { now.timeIntervalSince($0) }
+        let landingPulse: CGFloat = (landAge != nil && landAge! >= 0 && landAge! < 0.65) ? CGFloat(sin((landAge! / 0.65) * .pi)) : 0
         let borderColor: Color = {
             guard let m = minion else { return Color.white.opacity(0.14) }
             switch m.star {
@@ -1711,7 +1826,7 @@ private struct AutoChessHeroRosterStrip: View {
         }()
         ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(minion == nil ? Color.white.opacity(0.04) : borderColor.opacity(0.16))
+                .fill(minion == nil ? StorybookUI.woodBottom.opacity(0.70) : borderColor.opacity(0.18))
             if let m = minion {
                 if let img = VoxelSpriteBaker.shared.monsterImage(species: m.species, isBoss: false, pose: .ready, mirrored: false) {
                     Image(uiImage: img)
@@ -1750,7 +1865,14 @@ private struct AutoChessHeroRosterStrip: View {
         .frame(width: size, height: size)
         .overlay(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(borderColor, style: StrokeStyle(lineWidth: minion == nil ? 0.8 : 1.3, dash: minion == nil ? [3, 2] : []))
+                .stroke(landingPulse > 0.05 ? MiniGamePalette.goldBright : borderColor, style: StrokeStyle(lineWidth: minion == nil ? 0.8 : (1.3 + landingPulse * 1.4), dash: (minion == nil && landingPulse <= 0.05) ? [3, 2] : []))
+        )
+        .scaleEffect(1.0 + landingPulse * 0.24)
+        .shadow(color: landingPulse > 0.05 ? MiniGamePalette.goldBright.opacity(Double(landingPulse) * 0.75) : .clear, radius: 7)
+        .background(
+            GeometryReader { g in
+                Color.clear.preference(key: AutoChessSlotFramesKey.self, value: [.minion(heroID, slotIndex): g.frame(in: .named("autoChessStage"))])
+            }
         )
     }
 
@@ -2165,7 +2287,7 @@ enum AutoChessVisualAudit {
         }
         savePNG(renderStageImage(), name: "08_combat_final_boss_tug.png")
 
-        // 9. Post-Battle Victory & Per-Student Damage / Tanking / MVP Telemetry Settlement Popup!
+        // 9. Post-Battle Victory & Per-Student Damage / Tanking / MVP Telemetry Settlement Popup (with Bonus Quiz Bar!)
         coord.pendingBattleSummary = AutoChessBattleSummary(
             stage: 2,
             totalStages: 6,
@@ -2183,7 +2305,9 @@ enum AutoChessVisualAudit {
                 "r2": AutoChessHeroBattleStats(studentID: "r2", heroDamage: 382, minionDamage: 196, shieldBreakDamage: 138, damageTaken: 62, shieldAbsorbed: 12, healingDone: 0, chargeHits: 0, quizCorrect: 2, quizAnswered: 2),
                 "b1": AutoChessHeroBattleStats(studentID: "b1", heroDamage: 214, minionDamage: 98, shieldBreakDamage: 88, damageTaken: 274, shieldAbsorbed: 60, healingDone: 42, chargeHits: 1, quizCorrect: 1, quizAnswered: 2),
                 "b2": AutoChessHeroBattleStats(studentID: "b2", heroDamage: 305, minionDamage: 128, shieldBreakDamage: 95, damageTaken: 84, shieldAbsorbed: 18, healingDone: 0, chargeHits: 0, quizCorrect: 2, quizAnswered: 2)
-            ]
+            ],
+            defeated: false,
+            postBattleChallenge: AutoChessPostBattleChallenge(mode: .bonusReward, accumulatedScore: 6, targetScore: 12, completed: false, questionsAnswered: 1)
         )
         savePNG(renderStageImage(), name: "09_battle_victory_summary.png")
         coord.pendingBattleSummary = nil
@@ -2527,6 +2651,72 @@ enum AutoChessVisualAudit {
         bestiaryRenderer.scale = 1.0
         bestiaryRenderer.isOpaque = true
         savePNG(bestiaryRenderer.uiImage, name: "20_bestiary_all_22_monsters.png")
+
+        // 21. Rotating 3D Loot-Fly Showcase (equipment spin + minion fly into exact roster slots!)
+        startOrLog(config: cfg1, students: soloStudents)
+        if var eng = coord.engine {
+            _ = try? eng.equipOrForge(studentID: "s1", itemID: "dragonFangSword", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s2", itemID: "galeLongbow", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s3", itemID: "astralCodex", catalog: catalog)
+            _ = try? eng.equipOrForge(studentID: "s4", itemID: "aegisArmor", catalog: catalog)
+            eng.grantMinion(to: "s2", species: "stoneGuardian", star: 2)
+            coord.replaceEngineForAudit(eng)
+        }
+        warmSync()
+        let lootSnap = waitMetalSnapshot(topology: topo1, cleared: 0, current: 1)
+        let lootNow = Date()
+        coord.mapDiceDisplayFace = nil
+        coord.mapDiceRollAt = nil
+        coord.activeLootFlies = [
+            AutoChessLootFlyItem(studentID: "s1", heroName: "小明", teamIndex: 0, kind: .equipment(itemID: "dragonFangSword", slot: .weapon, name: "龙牙剑", forgeLevel: 1, rarityRank: 4), createdAt: lootNow.addingTimeInterval(-0.42), delay: 0),
+            AutoChessLootFlyItem(studentID: "s2", heroName: "小红", teamIndex: 0, kind: .minion(species: "stoneGuardian", star: 2, slotIndex: 0, name: "岩石守卫", isMerge: false), createdAt: lootNow.addingTimeInterval(-1.42), delay: 0)
+        ]
+        savePNG(renderStageImage(staticBackdrop: lootSnap), name: "21_loot_fly_showcase.png")
+        coord.activeLootFlies.removeAll()
+
+        // 22. Defeat Revival Progress Card & 23. Shield-Break Quiz Card with 10s Timer + Progress Bar!
+        coord.pendingBattleSummary = AutoChessBattleSummary(
+            stage: 3, totalStages: 8, kind: .standardWave, clearGrade: "F",
+            timeRemaining: 0, timeLimit: 60, timedOut: true, winningTeamIndex: nil,
+            timeBonusPoints: [:], interTeamEvents: [], isFinalStage: false,
+            heroStats: [
+                "s1": AutoChessHeroBattleStats(studentID: "s1", heroDamage: 180, minionDamage: 60, shieldBreakDamage: 0, damageTaken: 240, shieldAbsorbed: 30, healingDone: 0, chargeHits: 1, quizCorrect: 1, quizAnswered: 2),
+                "s2": AutoChessHeroBattleStats(studentID: "s2", heroDamage: 220, minionDamage: 85, shieldBreakDamage: 0, damageTaken: 90, shieldAbsorbed: 10, healingDone: 0, chargeHits: 0, quizCorrect: 1, quizAnswered: 2)
+            ],
+            defeated: true,
+            postBattleChallenge: AutoChessPostBattleChallenge(mode: .revive, accumulatedScore: 6, targetScore: 12, completed: false, questionsAnswered: 1)
+        )
+        savePNG(renderStageImage(staticBackdrop: lootSnap), name: "22_defeat_revive_summary.png")
+        coord.pendingBattleSummary = nil
+
+        if var eng = coord.engine {
+            _ = eng.beginBattle(stage: 3, catalog: catalog)
+            var st = eng.state
+            if var b = st.activeBattle {
+                b.lanes[0].mobHP = 0
+                b.lanes[0].shieldActive = true
+                b.lanes[0].shieldQuizScore = 6
+                b.lanes[0].shieldQuizTarget = 12
+                st.activeBattle = b
+            }
+            let updated = AutoChessEngine(state: st)
+            coord.replaceEngineForAudit(updated)
+            coord.choreographer.syncBattleSetup(engine: updated, catalog: catalog)
+        }
+        coord.quizContext = .bossShield(laneIndex: 0)
+        coord.quizStars = 2
+        coord.quizShowAnswer = false
+        coord.quizQuestionDuration = 10
+        coord.quizTimerEnabled = true
+        coord.quizTimerStartedAt = Date().addingTimeInterval(-3.0)
+        coord.activeBankQuestion = QuizQuestion(
+            prompt: "Choose the correct word: The knight raised his ___ shield.",
+            options: ["golden", "sleepy", "melted", "broken"],
+            answer: 0,
+            difficulty: 2
+        )
+        savePNG(renderStageImage(), name: "23_shield_quiz_timer_bar.png")
+        coord.clearQuizFields(closeHostDock: false)
 
         try? FileManager.default.removeItem(at: tempStoreDir)
         exit(0)

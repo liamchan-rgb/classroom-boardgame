@@ -171,8 +171,10 @@ private struct MiniVoxelTerrainUniforms {
 private struct MiniVoxelGPUMesh {
     let opaqueBuffer: MTLBuffer?
     let opaqueCount: Int
+    let opaqueIndexed: Bool
     let translucentBuffer: MTLBuffer?
     let translucentCount: Int
+    let translucentIndexed: Bool
 }
 
 private struct MiniVoxelProp {
@@ -221,21 +223,49 @@ private struct MiniVoxelCreature {
 
 final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
-    let shadowSize = 2048
+    let shadowSize = 1024
+    private let renderScale: Float = 0.75
 
     private let queue: MTLCommandQueue
     private let postProcess: MeadowPostProcess
+    private let hybridGI: VoxelHybridGIPass
     private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
+    private let shadowInstancedPipeline: MTLRenderPipelineState
     private let terrainPipeline: MTLRenderPipelineState
     private let waterPipeline: MTLRenderPipelineState
     private let opaquePipeline: MTLRenderPipelineState
+    private let opaqueInstancedPipeline: MTLRenderPipelineState
     private let translucentPipeline: MTLRenderPipelineState
+    private let translucentInstancedPipeline: MTLRenderPipelineState
     private let depthStateWrite: MTLDepthStencilState
     private let depthStateReadOnly: MTLDepthStencilState
     private let depthStateNone: MTLDepthStencilState
     private let shadowMap: MTLTexture
+    private let staticShadowMap: MTLTexture
+    private var staticShadowValid = false
+    private var staticShadowLightVP = matrix_identity_float4x4
+    private var lastStaticShadowRebuilt = false
     private var mainDepthTexture: MTLTexture?
+    private var maxQuadCount = 0
+    private var sharedQuadIndexBuf: MTLBuffer?
+
+    private struct StaticMiniBatch {
+        let gpu: MiniVoxelGPUMesh
+        let opaqueBuffer: MTLBuffer?
+        let opaqueCount: Int
+        let shadowBuffer: MTLBuffer?
+        let shadowCount: Int
+        let translucentBuffer: MTLBuffer?
+        let translucentCount: Int
+    }
+    private var staticBatches: [StaticMiniBatch] = []
+    private var dynamicCloudProps: [MiniVoxelProp] = []
+    private var waterfallSplashAnchors: [SIMD3<Float>] = []
+    private var fxStagingBuffers: [MTLBuffer?] = [nil, nil]
+    private var fxStagingCaps: [Int] = [0, 0]
+    private var fxStagingSlot: Int = 0
+    private var lastPerfLogSummary = ""
 
     private var meshLibrary: [String: MiniVoxelGPUMesh] = [:]
     private var heroMeshCache: [VoxelHeroStyle: MiniVoxelGPUMesh] = [:]
@@ -283,29 +313,32 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         }
         self.queue = q
         self.postProcess = try MeadowPostProcess(device: device, library: lib)
+        self.hybridGI = try VoxelHybridGIPass(device: device, library: lib)
 
-        func makePipe(_ v: String, _ f: String?, blend: Bool = false) throws -> MTLRenderPipelineState {
+        func makePipe(_ v: String, _ f: String?, blend: Bool = false, mrt: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = lib.makeFunction(name: v)
             d.fragmentFunction = f.flatMap { lib.makeFunction(name: $0) }
-            if f != nil { d.colorAttachments[0].pixelFormat = .bgra8Unorm }
-            d.depthAttachmentPixelFormat = .depth32Float
-            if blend, let ca = d.colorAttachments[0] {
-                ca.isBlendingEnabled = true
-                ca.sourceRGBBlendFactor = .sourceAlpha
-                ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
-                ca.sourceAlphaBlendFactor = .one
-                ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            if mrt {
+                VoxelHybridGIPass.configureMRTPipeline(d)
+            } else if blend && f != nil {
+                VoxelHybridGIPass.configureTranslucentHDRPipeline(d)
+            } else {
+                if f != nil { d.colorAttachments[0].pixelFormat = .bgra8Unorm }
+                d.depthAttachmentPixelFormat = .depth32Float
             }
             return try device.makeRenderPipelineState(descriptor: d)
         }
 
-        skyPipeline = try makePipe("voxelSkyVertex", "voxelSkyFragment")
+        skyPipeline = try makePipe("voxelSkyVertex", "voxelSkyFragmentHDR", mrt: true)
         shadowPipeline = try makePipe("voxelShadowVertex", nil)
-        terrainPipeline = try makePipe("voxelTerrainVertex", "voxelTerrainFragment")
-        waterPipeline = try makePipe("voxelTerrainVertex", "voxelWaterFragment", blend: true)
-        opaquePipeline = try makePipe("voxelMainVertex", "voxelMainFragment")
-        translucentPipeline = try makePipe("voxelMainVertex", "voxelMainFragment", blend: true)
+        shadowInstancedPipeline = try makePipe("voxelShadowInstancedVertex", nil)
+        terrainPipeline = try makePipe("voxelTerrainVertex", "voxelTerrainFragmentHDR", mrt: true)
+        waterPipeline = try makePipe("voxelTerrainVertex", "voxelWaterFragmentHDR", blend: true)
+        opaquePipeline = try makePipe("voxelMainVertex", "voxelMainFragmentHDR", mrt: true)
+        opaqueInstancedPipeline = try makePipe("voxelMainInstancedVertex", "voxelMainInstancedFragmentHDR", mrt: true)
+        translucentPipeline = try makePipe("voxelMainVertex", "voxelTranslucentFragmentHDR", blend: true)
+        translucentInstancedPipeline = try makePipe("voxelMainInstancedVertex", "voxelTranslucentInstancedFragmentHDR", blend: true)
 
         let dW = MTLDepthStencilDescriptor()
         dW.depthCompareFunction = .lessEqual
@@ -328,34 +361,69 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         let shDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: shadowSize, height: shadowSize, mipmapped: false)
         shDesc.storageMode = .private
         shDesc.usage = [.renderTarget, .shaderRead]
-        guard let sMap = device.makeTexture(descriptor: shDesc) else {
+        guard let sMap = device.makeTexture(descriptor: shDesc),
+              let sStatic = device.makeTexture(descriptor: shDesc) else {
             throw ShadowLabError.setup("无法创建 Mini-Game 阴影贴图")
         }
         shadowMap = sMap
+        staticShadowMap = sStatic
 
         super.init()
         preloadMeshes()
     }
 
     private func makeGPU(_ data: VoxelMeshData) -> MiniVoxelGPUMesh {
-        let opBuf: MTLBuffer? = data.opaqueVertices.isEmpty ? nil : data.opaqueVertices.withUnsafeBytes {
+        let opPacked = VoxelQuadPacker.pack(data.opaqueVertices)
+        let trPacked = VoxelQuadPacker.pack(data.translucentVertices)
+        let opBuf: MTLBuffer? = opPacked.verts.isEmpty ? nil : opPacked.verts.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
-        let trBuf: MTLBuffer? = data.translucentVertices.isEmpty ? nil : data.translucentVertices.withUnsafeBytes {
+        let trBuf: MTLBuffer? = trPacked.verts.isEmpty ? nil : trPacked.verts.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
-        return MiniVoxelGPUMesh(opaqueBuffer: opBuf, opaqueCount: data.opaqueVertices.count,
-                                translucentBuffer: trBuf, translucentCount: data.translucentVertices.count)
+        let quads = max(opPacked.isIndexed ? opPacked.indexCount / 6 : 0, trPacked.isIndexed ? trPacked.indexCount / 6 : 0)
+        if quads > maxQuadCount {
+            maxQuadCount = quads
+            sharedQuadIndexBuf = VoxelQuadIndexPool.sharedBuffer(device: device, quadCount: quads)
+        }
+        return MiniVoxelGPUMesh(opaqueBuffer: opBuf, opaqueCount: opPacked.indexCount, opaqueIndexed: opPacked.isIndexed,
+                                translucentBuffer: trBuf, translucentCount: trPacked.indexCount, translucentIndexed: trPacked.isIndexed)
+    }
+
+    @inline(__always)
+    private func drawMesh(
+        _ enc: MTLRenderCommandEncoder,
+        vertexCount: Int,
+        indexed: Bool,
+        indexBuffer: MTLBuffer?,
+        instanceCount: Int = 1
+    ) {
+        if indexed, let idx = indexBuffer {
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: vertexCount, indexType: .uint32, indexBuffer: idx, indexBufferOffset: 0, instanceCount: instanceCount)
+        } else {
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount, instanceCount: instanceCount)
+        }
+    }
+
+    private static func lightMatricesDiffer(_ a: simd_float4x4, _ b: simd_float4x4) -> Bool {
+        let eps: Float = 1e-4
+        return simd_length_squared(a.columns.0 - b.columns.0) > eps
+            || simd_length_squared(a.columns.1 - b.columns.1) > eps
+            || simd_length_squared(a.columns.2 - b.columns.2) > eps
+            || simd_length_squared(a.columns.3 - b.columns.3) > eps
     }
 
     private func preloadMeshes() {
-        for kind in [VoxelTreeKind.ancientOak, .oak, .birch, .autumnMaple, .blossom, .alpinePine, .cypress, .skyGold, .skySakura] {
+        for kind in VoxelTreeKind.allCases {
             meshLibrary["tree:\(kind)"] = makeGPU(VoxelSculptedLibrary.buildTree(kind: kind))
         }
-        for flora in [VoxelFloraKind.floweringShrub, .autumnShrub, .berryBush, .fernCluster, .wildflowerBed, .cattailReeds, .riverBoulders] {
+        for flora in VoxelFloraKind.allCases {
             meshLibrary["flora:\(flora)"] = makeGPU(VoxelSculptedLibrary.buildFlora(kind: flora))
         }
         meshLibrary["cliffMeadow"] = makeGPU(VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: false))
+        meshLibrary["cliffSky"] = makeGPU(VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: true))
+        meshLibrary["waterfallGorge"] = makeGPU(VoxelSculptedLibrary.buildWaterfallGorge())
+        meshLibrary["terraceStairsMeadow"] = makeGPU(VoxelSculptedLibrary.buildStoneTerraceStairs(isSky: false))
         meshLibrary["woodBridge"] = makeGPU(VoxelSculptedLibrary.buildWoodArchBridge())
         meshLibrary["skyBridge"] = makeGPU(VoxelSculptedLibrary.buildSkyMarbleBridge())
         meshLibrary["campTent"] = makeGPU(VoxelSculptedLibrary.buildLandmark(asset: "CampTent", role: .camp, theme: .meadow))
@@ -377,6 +445,10 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         meshLibrary["islandBase"] = makeGPU(VoxelSculptedLibrary.buildFloatingIslandBase())
         meshLibrary["skyWaterfall"] = makeGPU(VoxelSculptedLibrary.buildSkyWaterfallRibbon())
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
+        meshLibrary["obsidianSpire"] = makeGPU(VoxelSculptedLibrary.buildObsidianSpireCluster())
+        meshLibrary["ruinedPillar"] = makeGPU(VoxelSculptedLibrary.buildRuinedStonePillar())
+        for v in 0...5 { meshLibrary["tuft:\(v)"] = makeGPU(VoxelSculptedLibrary.buildLushGrassFlowerTuft(variant: v)) }
+        for st in 0...3 { meshLibrary["paver:\(st)"] = makeGPU(VoxelSculptedLibrary.buildSteppingPaverCluster(style: st)) }
         meshLibrary["cloud"] = makeGPU(VoxelSculptedLibrary.buildCloudCluster())
         meshLibrary["lantern"] = makeGPU(VoxelSculptedLibrary.buildLanternPost(cyan: false))
         meshLibrary["lanternCyan"] = makeGPU(VoxelSculptedLibrary.buildLanternPost(cyan: true))
@@ -402,10 +474,18 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         meshLibrary["crown"] = makeGPU(VoxelSculptedLibrary.buildIconCrown())
         meshLibrary["shieldShell"] = makeGPU(VoxelSculptedLibrary.buildCombatShieldShell())
         meshLibrary["shieldRing"] = makeGPU(VoxelSculptedLibrary.buildCombatShieldRing())
+        meshLibrary["contactShadow"] = makeGPU(VoxelSculptedLibrary.buildContactShadowDisc())
         // 3D VFX
         meshLibrary["fxBolt"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXBolt())
         meshLibrary["fxOrb"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXOrb())
         meshLibrary["fxSpark"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXSparkCube())
+        meshLibrary["fxShard"] = makeGPU(VoxelSculptedLibrary.buildFXCrystalShard())
+        meshLibrary["fxFlameWisp"] = makeGPU(VoxelSculptedLibrary.buildFXFlameWisp())
+        meshLibrary["fxFrostPlume"] = makeGPU(VoxelSculptedLibrary.buildFXFrostPlume())
+        meshLibrary["fxStarCross"] = makeGPU(VoxelSculptedLibrary.buildFXStarCross())
+        meshLibrary["fxRuneRing"] = makeGPU(VoxelSculptedLibrary.buildFXRuneRing())
+        meshLibrary["fxPetalLeaf"] = makeGPU(VoxelSculptedLibrary.buildFXPetalLeaf())
+        meshLibrary["fxPrismShard"] = makeGPU(VoxelSculptedLibrary.buildFXPrismShard())
         meshLibrary["fxShockRing"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXShockRing())
         meshLibrary["fxPillar"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXPillar())
         meshLibrary["fxSlashArc"] = makeGPU(VoxelSculptedLibrary.buildVoxelFXSlashArc())
@@ -469,6 +549,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         let data = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
         let gpu = makeGPU(data)
         stateLock.lock()
+        if heroMeshCache.count > 48 { heroMeshCache.removeAll() }
         heroMeshCache[style] = gpu
         stateLock.unlock()
         return gpu
@@ -545,6 +626,112 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             }
         }
 
+        func terrainZ(_ wx: Float, _ wy: Float) -> Float {
+            self.arenaTerrainHeight(wx, wy)
+        }
+        func populateTerracedWoodland(
+            palette: [String],
+            floraPalette: [String],
+            seed: Int,
+            isSky: Bool,
+            isVolcanic: Bool,
+            skipFrontLeftCamp: Bool = false
+        ) {
+            if isSky {
+                let islets: [(Float, Float, Float, Float, String)] = [
+                    (-34.0, 12.0, 2.2, 0.56, palette[0 % palette.count]),
+                    (34.0, 11.5, 3.2, 0.58, palette[1 % palette.count]),
+                    (-22.0, 23.0, 4.0, 0.52, "tree:wisteria"),
+                    (22.0, 23.5, 3.6, 0.54, palette[0 % palette.count]),
+                    (-35.0, -5.0, -1.6, 0.44, palette[1 % palette.count]),
+                    (35.0, -4.5, 1.8, 0.46, "tree:wisteria")
+                ]
+                for (i, iso) in islets.enumerated() {
+                    addProp("islandBase", SIMD3(iso.0, iso.1, iso.2 - 0.18), yaw: 0, s: iso.3, emissive: 0, shadow: false)
+                    addProp(iso.4, SIMD3(iso.0, iso.1 + 0.4, iso.2), yaw: Float(i) * 1.3, s: 0.36 + iso.3 * 0.10, emissive: 0, shadow: true)
+                    addProp(i % 2 == 0 ? "flora:lupineSpires" : "flora:hedgerowMound", SIMD3(iso.0 - 1.4, iso.1 - 1.2, iso.2), yaw: Float(i), s: 0.30, emissive: 0, shadow: false)
+                    addProp("flora:hangingVines", SIMD3(iso.0, iso.1 - iso.3 * 9.0, iso.2), yaw: 0, s: 0.38, emissive: 0, shadow: false)
+                    if i % 2 == 0 {
+                        addProp("skyWaterfall", SIMD3(iso.0 + 1.2, iso.1 - iso.3 * 8.6, iso.2), yaw: 0, s: 0.34, emissive: 0.28, shadow: false)
+                    }
+                    if i < 2 {
+                        addProp("skyCrystal", SIMD3(iso.0 + (i == 0 ? 1.8 : -1.8), iso.1 + 1.2, iso.2), yaw: 0, s: 0.36, emissive: 0.65, shadow: true)
+                    }
+                }
+                for (vx, vy, sc) in [(-18, -11.8, 0.38), (-9, -12.2, 0.40), (9, -12.2, 0.40), (18, -11.8, 0.38)] as [(Float, Float, Float)] {
+                    addProp("flora:hangingVines", SIMD3(vx, vy, 0.0), yaw: 0, s: sc, emissive: 0, shadow: false)
+                }
+                return
+            }
+            if isVolcanic {
+                let crags: [(Float, Float, Float)] = [
+                    (-34.0, 14.5, 0.68), (-31.5, 22.5, 0.78), (-19.0, 26.0, 0.74), (19.0, 26.0, 0.76), (31.5, 22.5, 0.78), (34.0, 14.5, 0.68)
+                ]
+                for (i, c) in crags.enumerated() {
+                    addProp("obsidianSpire", SIMD3(c.0, c.1, terrainZ(c.0, c.1) - 0.5), yaw: Float(i) * 1.15, s: c.2, emissive: 0.72, shadow: true)
+                }
+                for (px, py, sc) in [(-26.5, 19.0, 0.46), (26.5, 19.0, 0.46), (-32.5, 2.5, 0.40), (32.5, 2.5, 0.40)] as [(Float, Float, Float)] {
+                    addProp("ruinedPillar", SIMD3(px, py, terrainZ(px, py) - 0.1), yaw: px * 0.1, s: sc, emissive: 0, shadow: true)
+                }
+                return
+            }
+            // Non-sky, non-volcanic meadow/garden/woodland: stepped forested cliffs + lush midground border + 38 overlapping trees!
+            let bluffs: [(Float, Float, Float)] = [
+                (-34.5, 13.5, 0.56), (-29.5, 18.8, 0.54), (-16.5, 19.2, 0.52), (-2.0, 18.5, 0.50),
+                (14.5, 18.8, 0.54), (29.5, 18.2, 0.54), (34.5, 13.5, 0.56)
+            ]
+            for (i, bf) in bluffs.enumerated() {
+                if skipFrontLeftCamp && bf.0 < -14.0 && bf.1 < 20.5 { continue }
+                let bz = terrainZ(bf.0, bf.1)
+                addProp("cliffMeadow", SIMD3(bf.0, bf.1, bz - 1.0), yaw: Float(i) * 1.15, s: bf.2, emissive: 0, shadow: true)
+                addProp("flora:hangingVines", SIMD3(bf.0, bf.1 - 2.8 * bf.2, bz + 8.0 * bf.2), yaw: 0, s: 0.32, emissive: 0, shadow: false)
+                // Crown bluff top with tree + hedgerow so zero bald green mesas appear!
+                let topZ = bz - 1.0 + 13.2 * bf.2
+                addProp(palette[(i + seed + 1) % palette.count], SIMD3(bf.0, bf.1 + 0.3, topZ), yaw: Float(i) * 1.9, s: 0.32, emissive: 0, shadow: true)
+                addProp(i % 2 == 0 ? "flora:hedgerowMound" : "flora:lupineSpires", SIMD3(bf.0 + 1.0, bf.1 - 1.2, topZ - 0.1), yaw: Float(i), s: 0.28, emissive: 0, shadow: false)
+            }
+            let groves: [(Float, Float, Float)] = [
+                // Closer mid-ground crisp framing row filling the void between road & rear ridge!
+                (-22.8, 15.2, 0.36), (-13.5, 15.0, 0.34), (-4.5, 15.8, 0.38), (5.5, 15.5, 0.35), (14.8, 14.8, 0.36), (24.5, 15.2, 0.38),
+                // Mid-rear terraced row
+                (-36.0, 15.5, 0.44), (-30.8, 17.8, 0.36), (-25.0, 19.2, 0.40), (-18.8, 19.5, 0.34),
+                (-12.2, 20.0, 0.40), (-5.8, 20.2, 0.35), (5.8, 20.2, 0.40), (12.4, 19.8, 0.34),
+                (19.0, 19.4, 0.42), (25.2, 18.8, 0.36), (31.0, 17.4, 0.42), (36.2, 14.8, 0.38),
+                // Towering upper ridge canopy row
+                (-40.0, 23.0, 0.54), (-33.5, 24.5, 0.52), (-26.5, 25.8, 0.48), (-19.5, 26.8, 0.56),
+                (-12.5, 27.2, 0.50), (-5.0, 27.0, 0.54), (4.5, 27.0, 0.52), (12.2, 27.0, 0.56),
+                (19.8, 26.2, 0.48), (27.0, 25.4, 0.54), (33.8, 24.0, 0.50), (40.2, 22.0, 0.52),
+                // Flanking side groves + corner overhang framing trees
+                (-34.2, 8.2, 0.42), (-32.0, 3.6, 0.36), (-35.2, -1.8, 0.44), (-33.2, -8.8, 0.40),
+                (34.2, 8.2, 0.42), (32.0, 3.6, 0.36), (35.2, -1.8, 0.44), (33.2, -8.8, 0.40)
+            ]
+            for (i, tr) in groves.enumerated() {
+                if skipFrontLeftCamp && tr.0 < -12.5 && tr.1 < 20.5 && tr.1 > 8.5 { continue }
+                let k = palette[(i + seed) % palette.count]
+                addProp(k, SIMD3(tr.0, tr.1, terrainZ(tr.0, tr.1) - 0.1), yaw: Float(i) * 1.37, s: tr.2, emissive: 0, shadow: true)
+            }
+            let borders: [(Float, Float, String, Float)] = [
+                (-30.0, -9.8, "flora:lupineSpires", 0.36), (-26.0, -11.0, "flora:hedgerowMound", 0.32),
+                (-21.2, -11.8, "flora:lupineSpires", 0.29), (-16.0, -12.4, "flora:hedgerowMound", 0.27),
+                (-10.0, -12.6, "flora:lupineSpires", 0.26), (10.0, -12.6, "flora:lupineSpires", 0.26),
+                (16.0, -12.4, "flora:hedgerowMound", 0.27), (21.2, -11.8, "flora:lupineSpires", 0.29),
+                (26.0, -11.0, "flora:hedgerowMound", 0.32), (30.0, -9.8, "flora:lupineSpires", 0.36),
+                (-28.8, -4.5, "flora:hedgerowMound", 0.32), (-27.0, 4.2, "flora:lupineSpires", 0.30),
+                (28.8, -4.5, "flora:hedgerowMound", 0.32), (27.0, 4.2, "flora:lupineSpires", 0.30),
+                // Rich mid-ground botanical belt filling between the road & rear terrace!
+                (-18.5, 11.8, "flora:hedgerowMound", 0.32), (-9.0, 12.2, "flora:lupineSpires", 0.30),
+                (0.0, 12.4, "flora:hedgerowMound", 0.32), (9.0, 12.2, "flora:lupineSpires", 0.30), (18.5, 11.8, "flora:hedgerowMound", 0.32),
+                (-12.5, 14.2, "flora:floweringShrub", 0.30), (-4.0, 14.0, "flora:wildflowerBed", 0.28),
+                (3.5, 14.4, "flora:mossyLogMushroom", 0.30), (11.5, 14.0, "flora:hedgerowMound", 0.32),
+                (19.5, 14.2, "flora:lupineSpires", 0.32), (26.0, 13.8, "flora:floweringShrub", 0.30)
+            ]
+            for (i, fl) in borders.enumerated() {
+                if skipFrontLeftCamp && fl.0 < -14.0 && fl.1 > 4.0 && fl.1 < 14.0 { continue }
+                let k = (i % 3 == 2 && !floraPalette.isEmpty) ? floraPalette[(i + seed) % floraPalette.count] : fl.2
+                addProp(k, SIMD3(fl.0, fl.1, terrainZ(fl.0, fl.1)), yaw: Float(i) * 1.15, s: fl.3, emissive: 0, shadow: false)
+            }
+        }
+
         switch preset {
         case .bossSanctum:
             lightingMood = 2.0 // Moonlit twilight sanctum
@@ -554,18 +741,20 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             isFinalRingStyle = true
             biomeBias = SIMD4(0.05, 0.0, 0.85, 2.0)
             terrainTint = SIMD4(0.24, 0.25, 0.33, 0.48)
-            addProp("bossSanctum", SIMD3(12, 22, 0), yaw: -0.22, s: 0.72, emissive: 0.65)
-            addProp("archFinal", SIMD3(-4, 15.5, 0), yaw: 0.12, s: 0.52, emissive: 0.35)
-            addProp("parapetFinal", SIMD3(-17, 13.5, 0), yaw: 0.24, s: 0.42, emissive: 0.25)
-            addProp("parapetFinal", SIMD3(22, 13.5, 0), yaw: -0.26, s: 0.42, emissive: 0.25)
-            addProp("bannerViolet", SIMD3(-14, 12.2, 0), s: 0.44, emissive: 0.28, animMode: 9, animPhase: 0.4)
-            addProp("bannerCrimson", SIMD3(19, 12.2, 0), s: 0.44, emissive: 0.28, animMode: 9, animPhase: 1.7)
-            for (tx, ty) in [(-28, 18), (-22, 22), (28, 20), (32, 14)] as [(Float, Float)] {
-                addProp("tree:cypress", SIMD3(tx, ty, 0), yaw: tx * 0.1, s: 0.46)
-            }
+            addProp("bossSanctum", SIMD3(12, 22, terrainZ(12, 22) - 0.3), yaw: -0.22, s: 0.72, emissive: 0.65)
+            addProp("archFinal", SIMD3(-4, 15.5, terrainZ(-4, 15.5)), yaw: 0.12, s: 0.52, emissive: 0.35)
+            addProp("parapetFinal", SIMD3(-17, 13.5, terrainZ(-17, 13.5)), yaw: 0.24, s: 0.42, emissive: 0.25)
+            addProp("parapetFinal", SIMD3(22, 13.5, terrainZ(22, 13.5)), yaw: -0.26, s: 0.42, emissive: 0.25)
+            addProp("obsidianSpire", SIMD3(-28, 16, terrainZ(-28, 16)), yaw: 0.4, s: 0.62, emissive: 0.65)
+            addProp("obsidianSpire", SIMD3(29, 15.5, terrainZ(29, 15.5)), yaw: -0.4, s: 0.62, emissive: 0.65)
+            addProp("ruinedPillar", SIMD3(-29, -9.5, terrainZ(-29, -9.5)), yaw: 0.3, s: 0.40)
+            addProp("ruinedPillar", SIMD3(29, -9.5, terrainZ(29, -9.5)), yaw: -0.3, s: 0.40)
+            addProp("bannerViolet", SIMD3(-14, 12.2, terrainZ(-14, 12.2)), s: 0.44, emissive: 0.28, animMode: 9, animPhase: 0.4)
+            addProp("bannerCrimson", SIMD3(19, 12.2, terrainZ(19, 12.2)), s: 0.44, emissive: 0.28, animMode: 9, animPhase: 1.7)
+            populateTerracedWoodland(palette: [], floraPalette: [], seed: 1, isSky: false, isVolcanic: true)
             addBrazier(screenX: 708, screenY: 484, flame: SIMD3(1.0, 0.56, 0.18), scale: 0.36)
             addBrazier(screenX: 1172, screenY: 500, flame: SIMD3(0.84, 0.46, 1.0), scale: 0.36)
-            seedParticles(.ember, count: 22, tint: SIMD4(0.86, 0.56, 1.0, 1.0), size: 0.16)
+            seedParticles(.ember, count: 28, tint: SIMD4(0.86, 0.56, 1.0, 1.0), size: 0.16)
             creatures.append(MiniVoxelCreature(motion: .glowDrift, meshKey: "fireflyCyan", anchor: SIMD3(0, 6, 4.0), radiusX: 18, radiusY: 6, bobAmp: 1.1, speed: 0.42, phase: 0.2, scale: 0.22, emissive: 1.3))
 
         case .campDefense:
@@ -574,45 +763,48 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             skyHorizon = SIMD3(0.86, 0.92, 0.82)
             biomeBias = SIMD4(0.08, 0.08, 0.0, 0.0)
             hasWater = false
-            // Fortified timber palisade wall + camp tent + watchtower + campfire on left
-            addProp("campPalisade", SIMD3(-22.5, 11.5, 0), yaw: 0.35, s: 0.58)
-            addProp("watchtower", SIMD3(-27.0, 16.5, 0), yaw: 0.48, s: 0.56, emissive: 0.42)
-            addProp("campTent", SIMD3(-17.5, 13.5, 0), yaw: 0.52, s: 0.42)
+            // Fortified timber palisade wall + camp tent + watchtower elevated on left bluff!
+            addProp("campPalisade", SIMD3(-22.5, 11.5, terrainZ(-22.5, 11.5)), yaw: 0.35, s: 0.58)
+            addProp("watchtower", SIMD3(-27.0, 16.5, terrainZ(-27.0, 16.5)), yaw: 0.48, s: 0.56, emissive: 0.42)
+            addProp("campTent", SIMD3(-17.5, 13.5, terrainZ(-17.5, 13.5)), yaw: 0.52, s: 0.42)
             addProp("campfire", SIMD3(-16.5, 4.5, 0), s: 0.38, emissive: 0.95)
             addProp("weaponRack", SIMD3(-20.2, 6.2, 0), yaw: 0.6, s: 0.36)
-            addProp("bannerRed", SIMD3(-12.2, 10.6, 0), s: 0.42, animMode: 9, animPhase: 0.6)
-            // 6 carved 3D stepping stones along the packed-earth road (exact HUD alignment!)
+            addProp("bannerRed", SIMD3(-12.2, 10.6, terrainZ(-12.2, 10.6)), s: 0.42, animMode: 9, animPhase: 0.6)
+            addProp("terraceStairsMeadow", SIMD3(-11.0, 14.5, terrainZ(-11.0, 14.5) - 0.3), yaw: -0.25, s: 0.58)
+            addProp("waterfallGorge", SIMD3(18.5, 22.8, terrainZ(18.5, 22.8) - 0.6), s: 0.46, emissive: 0.30)
+            // 6 carved 3D stepping stones along the packed-earth road (exact HUD alignment at z = 0!)
             for step in 1...6 {
                 let cx = CGFloat(420 + (step - 1) * 132 + 66)
                 let wp = AutoChessCombatProjection.screenToWorld(CGPoint(x: cx, y: 532), z: 0)
                 steppingStoneWorlds.append(wp)
             }
-            for (tx, ty, k) in [(-4, 17.5, "ancientOak"), (8, 19.5, "oak"), (19, 17.0, "birch"), (27, 14.5, "alpinePine"), (31, 9.0, "oak")] as [(Float, Float, String)] {
-                addProp("tree:\(k)", SIMD3(tx, ty, 0), yaw: tx * 0.2, s: 0.46)
-            }
-            for (fx, fy, k) in [(-9, 14, "floweringShrub"), (2, 14.5, "wildflowerBed"), (14, 13.5, "berryBush"), (23, 12.5, "fernCluster")] as [(Float, Float, String)] {
-                addProp("flora:\(k)", SIMD3(fx, fy, 0), s: 0.36)
-            }
-            seedParticles(.petal, count: 16, tint: SIMD4(1.0, 0.94, 0.80, 1.0), size: 0.14)
+            populateTerracedWoodland(
+                palette: ["tree:ancientOak", "tree:wisteria", "tree:oak", "tree:birch", "tree:blossom", "tree:alpinePine"],
+                floraPalette: ["flora:floweringShrub", "flora:wildflowerBed", "flora:berryBush", "flora:fernCluster"],
+                seed: 2, isSky: false, isVolcanic: false, skipFrontLeftCamp: true
+            )
+            seedParticles(.petal, count: 24, tint: SIMD4(1.0, 0.94, 0.80, 1.0), size: 0.14)
             creatures.append(MiniVoxelCreature(motion: .soar, meshKey: "birdMeadow", anchor: SIMD3(4, 14, 11.5), radiusX: 16, radiusY: 5, bobAmp: 0.8, speed: 0.52, phase: 0.1, scale: 0.20, emissive: 0.15))
-            creatures.append(MiniVoxelCreature(motion: .hop, meshKey: "bunny", anchor: SIMD3(6, 12, 0), radiusX: 3.5, radiusY: 1.5, bobAmp: 0.45, speed: 0.65, phase: 1.2, scale: 0.22, emissive: 0.12))
+            creatures.append(MiniVoxelCreature(motion: .hop, meshKey: "bunny", anchor: SIMD3(6, 12, terrainZ(6, 12)), radiusX: 3.5, radiusY: 1.5, bobAmp: 0.45, speed: 0.65, phase: 1.2, scale: 0.22, emissive: 0.12))
 
         case .festivalRace(let finishX):
             lightingMood = 1.0
             skyTop = SIMD3(0.24, 0.60, 0.92)
             skyHorizon = SIMD3(0.86, 0.94, 0.84)
             biomeBias = SIMD4(0.06, 0.32, 0.0, 0.0)
-            // Sculpted wooden festival finish arch aligned above the finish column (fully inside frame!)
+            // Sculpted wooden festival finish arch aligned above the finish column (fully inside frame, z = 0!)
             let archWP = AutoChessCombatProjection.screenToWorld(CGPoint(x: CGFloat(min(1100, finishX)), y: 295), z: 0)
             addProp("raceFinishArch", SIMD3(archWP.x, archWP.y + 1.5, 0), s: 0.48, emissive: 0.34)
-            addProp("bannerRed", SIMD3(-22, 13.5, 0), s: 0.44, animMode: 9, animPhase: 0.2)
-            addProp("bannerBlue", SIMD3(-8, 15.0, 0), s: 0.44, animMode: 9, animPhase: 1.4)
-            addProp("bannerGold", SIMD3(6, 15.0, 0), s: 0.44, animMode: 9, animPhase: 2.3)
-            addProp("bannerRed", SIMD3(28, 13.5, 0), s: 0.44, animMode: 9, animPhase: 0.9)
-            for (tx, ty, k) in [(-29, 17, "blossom"), (-18, 21, "ancientOak"), (-2, 22, "oak"), (14, 21, "blossom"), (28, 18, "birch")] as [(Float, Float, String)] {
-                addProp("tree:\(k)", SIMD3(tx, ty, 0), yaw: tx * 0.15, s: 0.48)
-            }
-            seedParticles(.petal, count: 22, tint: SIMD4(1.0, 0.84, 0.90, 1.0), size: 0.15)
+            addProp("bannerRed", SIMD3(-22, 13.5, terrainZ(-22, 13.5)), s: 0.44, animMode: 9, animPhase: 0.2)
+            addProp("bannerBlue", SIMD3(-8, 15.0, terrainZ(-8, 15.0)), s: 0.44, animMode: 9, animPhase: 1.4)
+            addProp("bannerGold", SIMD3(6, 15.0, terrainZ(6, 15.0)), s: 0.44, animMode: 9, animPhase: 2.3)
+            addProp("bannerRed", SIMD3(28, 13.5, terrainZ(28, 13.5)), s: 0.44, animMode: 9, animPhase: 0.9)
+            populateTerracedWoodland(
+                palette: ["tree:blossom", "tree:wisteria", "tree:ancientOak", "tree:oak", "tree:birch"],
+                floraPalette: ["flora:floweringShrub", "flora:wildflowerBed", "flora:fernCluster"],
+                seed: 3, isSky: false, isVolcanic: false
+            )
+            seedParticles(.petal, count: 28, tint: SIMD4(1.0, 0.84, 0.90, 1.0), size: 0.15)
             creatures.append(MiniVoxelCreature(motion: .flutter, meshKey: "butterflyGold", anchor: SIMD3(-10, 12, 4.2), radiusX: 8, radiusY: 3, bobAmp: 0.9, speed: 0.95, phase: 0.4, scale: 0.20, emissive: 0.45))
             creatures.append(MiniVoxelCreature(motion: .flutter, meshKey: "butterflyPink", anchor: SIMD3(10, 12, 4.5), radiusX: 9, radiusY: 3, bobAmp: 0.8, speed: 0.85, phase: 2.1, scale: 0.20, emissive: 0.45))
 
@@ -622,24 +814,25 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             skyHorizon = SIMD3(0.96, 0.84, 0.66)
             biomeBias = SIMD4(0.18, 0.62, 0.0, 0.0)
             terrainTint = SIMD4(0.36, 0.30, 0.24, 0.22)
-            addProp("shrine", SIMD3(-25, 16, 0), yaw: 0.42, s: 0.50, emissive: 0.45)
-            addProp("crateOpen", SIMD3(23, 14, 0), yaw: -0.45, s: 0.46, emissive: 0.85)
+            addProp("shrine", SIMD3(-25, 16, terrainZ(-25, 16)), yaw: 0.42, s: 0.50, emissive: 0.45)
+            addProp("crateOpen", SIMD3(23, 14, terrainZ(23, 14)), yaw: -0.45, s: 0.46, emissive: 0.85)
             addProp("lantern", SIMD3(-22, 6, 0), s: 0.38, emissive: 1.05)
             addProp("lantern", SIMD3(24, 6, 0), s: 0.38, emissive: 1.05)
-            addProp("tree:blossom", SIMD3(-28, 12, 0), s: 0.50)
-            addProp("tree:blossom", SIMD3(29, 12, 0), s: 0.50)
-            addProp("tree:autumnMaple", SIMD3(14, 21, 0), s: 0.46)
-            addProp("tree:ancientOak", SIMD3(-12, 21, 0), s: 0.48)
-            seedParticles(.petal, count: 18, tint: SIMD4(1.0, 0.88, 0.74, 1.0), size: 0.14)
+            addProp("terraceStairsMeadow", SIMD3(0, 12.2, terrainZ(0, 12.2) - 0.3), s: 0.62)
+            populateTerracedWoodland(
+                palette: ["tree:blossom", "tree:wisteria", "tree:autumnMaple", "tree:ancientOak", "tree:birch"],
+                floraPalette: ["flora:floweringShrub", "flora:autumnShrub", "flora:wildflowerBed"],
+                seed: 4, isSky: false, isVolcanic: false
+            )
+            seedParticles(.petal, count: 26, tint: SIMD4(1.0, 0.88, 0.74, 1.0), size: 0.14)
             creatures.append(MiniVoxelCreature(motion: .glowDrift, meshKey: "fireflyWarm", anchor: SIMD3(0, 8, 5.2), radiusX: 20, radiusY: 5, bobAmp: 0.8, speed: 0.36, phase: 0.5, scale: 0.20, emissive: 1.25))
 
         case .arenaTournament:
             isSkyScene = true
-            lightingMood = 1.0
+            lightingMood = 8.0 // Sky Celestial Radiant!
             skyTop = SIMD3(0.18, 0.48, 0.86)
             skyHorizon = SIMD3(0.84, 0.92, 0.99)
             fogDensity = 0.0028
-            // Grand circular white-marble & gold PvP tournament dais replacing 2D MiniGameArenaRing!
             let daisWP = AutoChessCombatProjection.screenToWorld(CGPoint(x: 640, y: 492), z: 0)
             addProp("arenaDais", SIMD3(daisWP.x, daisWP.y, -0.25), s: 0.68, emissive: 0.42, shadow: true)
             addProp("archSky", SIMD3(0, 14.8, 0), s: 0.56, emissive: 0.40)
@@ -654,104 +847,298 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             addProp("islandBase", SIMD3(0, -1, -5.8), s: 1.15, shadow: false)
             addProp("cloud", SIMD3(-32, 16, -2.5), s: 1.1, shadow: false, cloud: true, animPhase: 0.2)
             addProp("cloud", SIMD3(34, 18, -3.2), s: 1.2, shadow: false, cloud: true, animPhase: 2.4)
+            populateTerracedWoodland(palette: ["tree:skySakura", "tree:skyGold"], floraPalette: ["flora:lupineSpires"], seed: 5, isSky: true, isVolcanic: false)
             creatures.append(MiniVoxelCreature(motion: .soar, meshKey: "birdSky", anchor: SIMD3(0, 12, 11.8), radiusX: 18, radiusY: 5, bobAmp: 0.9, speed: 0.46, phase: 0.7, scale: 0.20, emissive: 0.18))
-            seedParticles(.petal, count: 16, tint: SIMD4(1.0, 0.94, 0.68, 1.0), size: 0.14)
+            seedParticles(.petal, count: 22, tint: SIMD4(1.0, 0.94, 0.68, 1.0), size: 0.14)
 
         case .trialTower(let biome):
-            rebuildTrialTowerBiome(biome, addProp: addProp, addBrazier: addBrazier, seedParticles: seedParticles)
+            rebuildTrialTowerBiome(biome, addProp: addProp, addBrazier: addBrazier, seedParticles: seedParticles, populateWoodland: populateTerracedWoodland)
 
         case .brawlColosseum:
             hasTerrain = false
             lightingMood = 3.0 // Dramatic volcanic chasm uplight
-            skyTop = SIMD3(0.14, 0.08, 0.14)
-            skyHorizon = SIMD3(0.62, 0.24, 0.12)
+            skyTop = SIMD3(0.14, 0.06, 0.10)
+            skyHorizon = SIMD3(0.64, 0.22, 0.10)
             fogDensity = 0.0052
-            // Flanking obsidian cliffs holding real lit 3D braziers seated cleanly on top!
-            addProp("cliffMeadow", SIMD3(-28, 12, -5.8), yaw: 0.4, s: 0.72, shadow: false)
-            addProp("cliffMeadow", SIMD3(28, 12, -5.8), yaw: -0.4, s: 0.72, shadow: false)
-            addProp("brazier", SIMD3(-25.5, 11.2, 0.2), s: 0.40, emissive: 0.85, shadow: false)
-            braziers.append(MiniVoxelBrazier(worldPos: SIMD3(-25.5, 11.2, 0.2), flameColor: SIMD3(1.0, 0.56, 0.16), scale: 0.40))
-            addProp("brazier", SIMD3(25.5, 11.2, 0.2), s: 0.40, emissive: 0.85, shadow: false)
-            braziers.append(MiniVoxelBrazier(worldPos: SIMD3(25.5, 11.2, 0.2), flameColor: SIMD3(1.0, 0.56, 0.16), scale: 0.40))
-            addProp("cloud", SIMD3(-28, 20, -10.5), s: 1.4, shadow: false, cloud: true, animPhase: 0.1, tint: SIMD4(0.68, 0.34, 0.24, 1))
-            addProp("cloud", SIMD3(26, 22, -12.0), s: 1.6, shadow: false, cloud: true, animPhase: 1.9, tint: SIMD4(0.62, 0.28, 0.22, 1))
-            seedParticles(.ember, count: 28, tint: SIMD4(1.0, 0.58, 0.20, 1.0), size: 0.18)
+            // Flanking obsidian cliffs & jagged volcanic spires framing the floating basalt pit!
+            addProp("cliffMeadow", SIMD3(-30, 14, -6.2), yaw: 0.4, s: 0.78, shadow: false)
+            addProp("cliffMeadow", SIMD3(30, 14, -6.2), yaw: -0.4, s: 0.78, shadow: false)
+            addProp("obsidianSpire", SIMD3(-27.5, 16.5, -1.8), yaw: 0.5, s: 0.74, emissive: 0.82, shadow: false)
+            addProp("obsidianSpire", SIMD3(27.5, 16.5, -1.8), yaw: -0.5, s: 0.74, emissive: 0.82, shadow: false)
+            addProp("obsidianSpire", SIMD3(-15.5, 22.0, -3.5), yaw: 1.1, s: 0.68, emissive: 0.72, shadow: false)
+            addProp("obsidianSpire", SIMD3(15.5, 22.0, -3.5), yaw: -1.1, s: 0.68, emissive: 0.72, shadow: false)
+            addProp("brazier", SIMD3(-25.5, 11.2, 0.2), s: 0.42, emissive: 0.95, shadow: false)
+            braziers.append(MiniVoxelBrazier(worldPos: SIMD3(-25.5, 11.2, 0.2), flameColor: SIMD3(1.0, 0.56, 0.16), scale: 0.42))
+            addProp("brazier", SIMD3(25.5, 11.2, 0.2), s: 0.42, emissive: 0.95, shadow: false)
+            braziers.append(MiniVoxelBrazier(worldPos: SIMD3(25.5, 11.2, 0.2), flameColor: SIMD3(1.0, 0.56, 0.16), scale: 0.42))
+            addProp("cloud", SIMD3(-28, 20, -10.5), s: 1.5, shadow: false, cloud: true, animPhase: 0.1, tint: SIMD4(0.66, 0.28, 0.18, 1))
+            addProp("cloud", SIMD3(26, 22, -12.0), s: 1.6, shadow: false, cloud: true, animPhase: 1.9, tint: SIMD4(0.58, 0.22, 0.18, 1))
+            addProp("cloud", SIMD3(0, 26, -13.0), s: 1.8, shadow: false, cloud: true, animPhase: 3.1, tint: SIMD4(0.50, 0.18, 0.16, 1))
+            seedParticles(.ember, count: 34, tint: SIMD4(1.0, 0.58, 0.20, 1.0), size: 0.18)
         }
 
         if hasTerrain {
             buildArenaTerrainAndMask()
         }
+
+        // Dense variegated 3D grass/flower carpets & stepping pavers across non-volcanic mini-games & tower floors!
+        let tuftVariants: [Int] = {
+            switch preset {
+            case .campDefense, .trialTower(.sunlitMeadow): return [0, 1, 5]
+            case .festivalRace, .memoryGarden, .trialTower(.woodlandTrail): return [1, 0, 4]
+            case .trialTower(.duskArena): return [2, 0, 5]
+            case .trialTower(.deepWoods), .trialTower(.emeraldAbyss): return [5, 3, 0]
+            case .arenaTournament, .trialTower(.sunlitArena): return [4, 1, 0]
+            default: return []
+            }
+        }()
+        let paverStyle: Int = {
+            switch preset {
+            case .bossSanctum, .trialTower(.moonlitRuins), .trialTower(.emberSanctum), .trialTower(.astralSanctum): return 2
+            case .arenaTournament, .trialTower(.sunlitArena), .trialTower(.frostSanctum): return 3
+            case .trialTower(.deepWoods), .trialTower(.emeraldAbyss): return 1
+            default: return 0
+            }
+        }()
+        if !tuftVariants.isEmpty {
+            for i in 0..<30 {
+                let fx = -34.0 + Float(i) * (68.0 / 29.0) + sin(Float(i) * 3.3) * 0.8
+                let fy: Float = -10.4 - Float((i * 5) % 4) * 0.72
+                if isSkyScene && hypot(fx / 30.0, (fy + 0.5) / 15.0) > 0.90 { continue }
+                let tKey = "tuft:\(tuftVariants[i % tuftVariants.count])"
+                addProp(tKey, SIMD3(fx, fy, terrainZ(fx, fy)), yaw: Float(i) * 1.37, s: 0.32 + Float(i % 4) * 0.04, emissive: 0, shadow: false)
+            }
+            for i in 0..<24 {
+                let side: Float = i % 2 == 0 ? -1.0 : 1.0
+                let fx = side * (23.8 + Float((i * 3) % 8) * 1.2)
+                let fy = -6.5 + Float((i / 2) % 10) * 2.0
+                if isSkyScene && hypot(fx / 30.0, (fy + 0.5) / 15.0) > 0.90 { continue }
+                let tKey = "tuft:\(tuftVariants[(i + 1) % tuftVariants.count])"
+                addProp(tKey, SIMD3(fx, fy, terrainZ(fx, fy)), yaw: Float(i) * 1.81, s: 0.32 + Float(i % 3) * 0.045, emissive: 0, shadow: false)
+            }
+            for i in 0..<22 {
+                let fx = -28.0 + Float(i) * (56.0 / 21.0)
+                let fy: Float = 10.6 + Float((i * 7) % 3) * 0.9
+                if isSkyScene && hypot(fx / 30.0, (fy + 0.5) / 15.0) > 0.88 { continue }
+                let tKey = "tuft:\(tuftVariants[(i + 2) % tuftVariants.count])"
+                addProp(tKey, SIMD3(fx, fy, terrainZ(fx, fy)), yaw: Float(i) * 2.13, s: 0.30 + Float(i % 4) * 0.04, emissive: 0, shadow: false)
+            }
+        }
+        if hasTerrain {
+            for (px, py, sc) in [(-24.0, -9.2, 0.34), (-12.0, -10.2, 0.32), (12.0, -10.2, 0.32), (24.0, -9.2, 0.34), (-22.0, 9.8, 0.32), (22.0, 9.8, 0.32)] as [(Float, Float, Float)] {
+                if isSkyScene && hypot(px / 30.0, (py + 0.5) / 15.0) > 0.90 { continue }
+                addProp("paver:\(paverStyle)", SIMD3(px, py, terrainZ(px, py)), yaw: px * 0.25, s: sc, emissive: paverStyle == 2 ? 0.55 : 0, shadow: false)
+            }
+        }
+
+        // Apply painterly warm-GI post-process while keeping crisp tilt-shift DOF across every mini-game & tower biome!
+        let shaftCol: SIMD3<Float>
+        let shaftInt: Float
+        let bloomThr: Float
+        let bloomSm: Float
+        let bloomLg: Float
+        let hazeAlpha: Float
+        if lightingMood < 1.5 {
+            shaftCol = SIMD3(1.0, 0.90, 0.68); shaftInt = 0.14
+            bloomThr = 0.68; bloomSm = 0.32; bloomLg = 0.20; hazeAlpha = 0.14
+        } else if lightingMood > 7.5 {
+            shaftCol = SIMD3(1.0, 0.96, 0.84); shaftInt = 0.10
+            bloomThr = 0.80; bloomSm = 0.22; bloomLg = 0.12; hazeAlpha = 0.12
+        } else if lightingMood > 4.5 && lightingMood < 5.5 {
+            shaftCol = SIMD3(1.0, 0.78, 0.44); shaftInt = 0.15
+            bloomThr = 0.68; bloomSm = 0.32; bloomLg = 0.20; hazeAlpha = 0.15
+        } else if lightingMood > 2.5 && lightingMood < 3.5 {
+            shaftCol = SIMD3(1.0, 0.54, 0.26); shaftInt = 0.10
+            bloomThr = 0.62; bloomSm = 0.36; bloomLg = 0.24; hazeAlpha = 0.15
+        } else if lightingMood > 3.5 && lightingMood < 4.5 {
+            shaftCol = SIMD3(0.76, 0.92, 1.0); shaftInt = 0.10
+            bloomThr = 0.78; bloomSm = 0.22; bloomLg = 0.12; hazeAlpha = 0.13
+        } else if lightingMood > 6.5 && lightingMood < 7.5 {
+            shaftCol = SIMD3(0.56, 0.94, 0.76); shaftInt = 0.11
+            bloomThr = 0.64; bloomSm = 0.34; bloomLg = 0.22; hazeAlpha = 0.14
+        } else {
+            shaftCol = SIMD3(0.78, 0.70, 1.0); shaftInt = 0.10
+            bloomThr = 0.62; bloomSm = 0.36; bloomLg = 0.24; hazeAlpha = 0.15
+        }
+        postProcess.settings = MeadowPostProcess.Settings.voxelPainterly(
+            haze: SIMD4(skyHorizon.x, skyHorizon.y, skyHorizon.z, hazeAlpha),
+            shaftColor: shaftCol,
+            shaftIntensity: shaftInt,
+            focus: 0.54,
+            clearHalfBand: 0.21,
+            bloomThreshold: bloomThr,
+            bloomSmall: bloomSm,
+            bloomLarge: bloomLg
+        )
+
+        // Pre-build static GPU instanced batches once per mini-game / tower floor load!
+        var opGroups: [String: [MiniVoxelDrawUniforms]] = [:]
+        var shGroups: [String: [MiniVoxelDrawUniforms]] = [:]
+        var trGroups: [String: [MiniVoxelDrawUniforms]] = [:]
+        var clouds: [MiniVoxelProp] = []
+        var wfAnchors: [SIMD3<Float>] = []
+        for p in props {
+            if p.meshKey == "waterfallGorge" {
+                let c = p.model.columns.3
+                wfAnchors.append(SIMD3(c.x, c.y - 1.2, max(0.2, c.z + 0.5)))
+            } else if p.meshKey == "skyWaterfall" {
+                let c = p.model.columns.3
+                let sy = simd_length(SIMD3(p.model.columns.1.x, p.model.columns.1.y, p.model.columns.1.z))
+                wfAnchors.append(SIMD3(c.x, c.y, c.z - sy * 15.0))
+            }
+            if p.isCloud { clouds.append(p); continue }
+            guard let gpu = meshLibrary[p.meshKey] else { continue }
+            let du = MiniVoxelDrawUniforms(
+                model: p.model, normalMatrix: p.model, tint: p.tint,
+                params: SIMD4(p.emissiveBoost, 1, 0, p.animPhase),
+                animParams: SIMD4(p.animMode, 0, 0, 0)
+            )
+            if gpu.opaqueBuffer != nil && gpu.opaqueCount > 0 {
+                opGroups[p.meshKey, default: []].append(du)
+                if p.castsShadow { shGroups[p.meshKey, default: []].append(du) }
+            }
+            if gpu.translucentBuffer != nil && gpu.translucentCount > 0 {
+                trGroups[p.meshKey, default: []].append(du)
+            }
+        }
+        func makeBuf(_ arr: [MiniVoxelDrawUniforms]?) -> (MTLBuffer?, Int) {
+            guard let arr, !arr.isEmpty else { return (nil, 0) }
+            let b = arr.withUnsafeBytes { raw in
+                device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+            }
+            return (b, arr.count)
+        }
+        let allKeys = Set(opGroups.keys).union(trGroups.keys)
+        var builtBatches: [StaticMiniBatch] = []
+        builtBatches.reserveCapacity(allKeys.count)
+        for key in allKeys {
+            guard let gpu = meshLibrary[key] else { continue }
+            let (ob, oc) = makeBuf(opGroups[key])
+            let (sb, sc) = makeBuf(shGroups[key])
+            let (tb, tc) = makeBuf(trGroups[key])
+            builtBatches.append(StaticMiniBatch(gpu: gpu, opaqueBuffer: ob, opaqueCount: oc, shadowBuffer: sb, shadowCount: sc, translucentBuffer: tb, translucentCount: tc))
+        }
+        staticBatches = builtBatches
+        staticShadowValid = false
+        dynamicCloudProps = clouds
+        waterfallSplashAnchors = wfAnchors
     }
 
     private func rebuildTrialTowerBiome(
         _ biome: TrialTowerBiome,
         addProp: (String, SIMD3<Float>, Float, Float, Float, Bool, Bool, Float, Float, SIMD4<Float>) -> Void,
         addBrazier: (CGFloat, CGFloat, SIMD3<Float>, Float) -> Void,
-        seedParticles: (MiniVoxelParticle.Kind, Int, SIMD4<Float>, Float) -> Void
+        seedParticles: (MiniVoxelParticle.Kind, Int, SIMD4<Float>, Float) -> Void,
+        populateWoodland: ([String], [String], Int, Bool, Bool, Bool) -> Void
     ) {
         let p = addProp
         func place(_ key: String, _ pos: SIMD3<Float>, yaw: Float = 0, s: Float = 0.46, em: Float = 0.28, sh: Bool = true, cloud: Bool = false, anim: Float = 0, phase: Float = 0) {
-            p(key, pos, yaw, s, em, sh, cloud, anim, phase, SIMD4(1, 1, 1, 1))
+            let z = pos.z == 0 ? arenaTerrainHeight(pos.x, pos.y) : pos.z
+            p(key, SIMD3(pos.x, pos.y, z), yaw, s, em, sh, cloud, anim, phase, SIMD4(1, 1, 1, 1))
         }
         switch biome {
         case .sunlitMeadow:
-            lightingMood = 1.0; skyTop = SIMD3(0.28, 0.62, 0.90); skyHorizon = SIMD3(0.86, 0.92, 0.80)
+            lightingMood = 1.0; skyTop = SIMD3(0.42, 0.64, 0.84); skyHorizon = SIMD3(0.92, 0.89, 0.78)
             biomeBias = SIMD4(0.05, 0.10, 0, 0)
-            place("woodBridge", SIMD3(0, 15.5, 0), s: 0.56); place("tree:ancientOak", SIMD3(-22, 17, 0), s: 0.48); place("tree:oak", SIMD3(22, 17, 0), s: 0.46)
-            seedParticles(.petal, 16, SIMD4(1, 0.95, 0.82, 1), 0.14)
+            place("woodBridge", SIMD3(0, 15.5, 0), s: 0.56)
+            place("campPalisade", SIMD3(-25, 10.5, 0), yaw: 0.3, s: 0.42)
+            place("bannerRed", SIMD3(-15, 12.0, 0), s: 0.40, anim: 9, phase: 0.3)
+            populateWoodland(["tree:ancientOak", "tree:wisteria", "tree:oak", "tree:birch", "tree:blossom"], ["flora:floweringShrub", "flora:wildflowerBed", "flora:berryBush"], 10, false, false, false)
+            seedParticles(.petal, 24, SIMD4(1, 0.95, 0.82, 1), 0.14)
         case .woodlandTrail:
-            lightingMood = 1.0; skyTop = SIMD3(0.26, 0.56, 0.86); skyHorizon = SIMD3(0.88, 0.88, 0.82)
+            lightingMood = 1.0; skyTop = SIMD3(0.26, 0.56, 0.86); skyHorizon = SIMD3(0.92, 0.86, 0.88)
             biomeBias = SIMD4(0.08, 0.72, 0, 0)
-            place("waystone", SIMD3(0, 16.5, 0), s: 0.52, em: 0.65); place("tree:blossom", SIMD3(-20, 16, 0), s: 0.48); place("tree:birch", SIMD3(21, 16, 0), s: 0.46)
-            seedParticles(.petal, 20, SIMD4(1, 0.80, 0.88, 1), 0.15)
+            place("waystone", SIMD3(0, 16.5, 0), s: 0.54, em: 0.65)
+            for (lx, ly) in [(-12, 12.0), (12, 12.0), (-26, -8.8), (26, -8.8)] as [(Float, Float)] {
+                place("lantern", SIMD3(lx, ly, 0), s: 0.36, em: 0.90)
+            }
+            populateWoodland(["tree:blossom", "tree:wisteria", "tree:willow", "tree:birch", "tree:skySakura"], ["flora:wildflowerBed", "flora:floweringShrub", "flora:mossyLogMushroom"], 11, false, false, false)
+            seedParticles(.petal, 30, SIMD4(1, 0.80, 0.88, 1), 0.15)
         case .deepWoods:
-            lightingMood = 7.0; skyTop = SIMD3(0.05, 0.18, 0.16); skyHorizon = SIMD3(0.14, 0.36, 0.32)
-            terrainTint = SIMD4(0.16, 0.34, 0.28, 0.45)
-            place("archMeadow", SIMD3(4, 15.5, 0), s: 0.52); place("tree:cypress", SIMD3(-22, 16, 0), s: 0.52); place("tree:alpinePine", SIMD3(24, 16, 0), s: 0.52)
-            seedParticles(.ember, 18, SIMD4(0.56, 1.0, 0.76, 1), 0.15)
+            lightingMood = 7.0; skyTop = SIMD3(0.11, 0.23, 0.22); skyHorizon = SIMD3(0.24, 0.42, 0.38)
+            terrainTint = SIMD4(0.12, 0.28, 0.22, 0.52)
+            place("archMeadow", SIMD3(4, 15.5, 0), s: 0.54)
+            place("ruinedPillar", SIMD3(-14, 13.5, 0), yaw: 0.3, s: 0.48)
+            place("ruinedPillar", SIMD3(18, 12.8, 0), yaw: -0.4, s: 0.44)
+            place("ruinedPillar", SIMD3(-28, -9.2, 0), yaw: 0.5, s: 0.42)
+            place("ruinedPillar", SIMD3(28, -9.2, 0), yaw: -0.5, s: 0.42)
+            populateWoodland(["tree:cypress", "tree:alpinePine", "tree:ancientOak", "tree:willow", "tree:wisteria"], ["flora:fernCluster", "flora:mossyLogMushroom"], 12, false, false, false)
+            seedParticles(.ember, 28, SIMD4(0.56, 1.0, 0.76, 1), 0.16)
         case .sunlitArena:
-            isSkyScene = true; lightingMood = 1.0; skyTop = SIMD3(0.20, 0.52, 0.88); skyHorizon = SIMD3(0.82, 0.92, 0.99)
-            place("arenaDais", SIMD3(0, 0, -0.35), s: 0.66); place("archSky", SIMD3(0, 15, 0), s: 0.54); place("islandBase", SIMD3(0, -1, -5.6), s: 1.15, sh: false)
-            place("cloud", SIMD3(-30, 16, -2.5), s: 1.1, sh: false, cloud: true, phase: 0.3)
-            seedParticles(.petal, 14, SIMD4(1, 0.94, 0.72, 1), 0.14)
+            isSkyScene = true; lightingMood = 8.0; skyTop = SIMD3(0.32, 0.56, 0.82); skyHorizon = SIMD3(0.84, 0.90, 0.95)
+            place("arenaDais", SIMD3(0, 0, -0.35), s: 0.66); place("archSky", SIMD3(0, 15, 0), s: 0.54)
+            place("pillarSky", SIMD3(-16, 11.5, 0), s: 0.52); place("pillarSky", SIMD3(16, 11.5, 0), s: 0.52)
+            place("skyCrystal", SIMD3(-22, 13.5, 0), s: 0.44, em: 0.85); place("skyCrystal", SIMD3(22, 13.5, 0), s: 0.44, em: 0.85)
+            place("islandBase", SIMD3(0, -1, -5.6), s: 1.15, sh: false)
+            place("cloud", SIMD3(-30, 16, -2.5), s: 1.15, sh: false, cloud: true, phase: 0.3)
+            place("cloud", SIMD3(32, 18, -3.0), s: 1.25, sh: false, cloud: true, phase: 2.1)
+            populateWoodland(["tree:skySakura", "tree:skyGold"], ["flora:lupineSpires"], 13, true, false, false)
+            seedParticles(.petal, 22, SIMD4(1, 0.94, 0.72, 1), 0.14)
         case .duskArena:
-            lightingMood = 5.0; skyTop = SIMD3(0.36, 0.22, 0.38); skyHorizon = SIMD3(0.95, 0.56, 0.28)
+            lightingMood = 5.0; skyTop = SIMD3(0.40, 0.30, 0.46); skyHorizon = SIMD3(0.90, 0.68, 0.50)
             biomeBias = SIMD4(0.86, 0.02, 0, 1.0)
             place("watchtower", SIMD3(-18, 16, 0), yaw: 0.35, s: 0.54); place("watchtower", SIMD3(20, 16, 0), yaw: -0.35, s: 0.54)
-            place("tree:autumnMaple", SIMD3(-26, 14, 0), s: 0.48); place("bannerRed", SIMD3(-8, 13.5, 0), s: 0.44, anim: 9, phase: 0.5)
-            seedParticles(.petal, 18, SIMD4(1, 0.68, 0.28, 1), 0.15)
+            place("campPalisade", SIMD3(-5, 13.8, 0), s: 0.50); place("campPalisade", SIMD3(7, 13.8, 0), s: 0.50)
+            place("bannerRed", SIMD3(-11, 12.5, 0), s: 0.44, anim: 9, phase: 0.5)
+            place("bannerGold", SIMD3(13, 12.5, 0), s: 0.44, anim: 9, phase: 1.8)
+            populateWoodland(["tree:autumnMaple", "tree:autumnOak", "tree:birch", "tree:wisteria"], ["flora:autumnShrub", "flora:riverBoulders"], 14, false, false, false)
+            seedParticles(.petal, 28, SIMD4(1, 0.68, 0.28, 1), 0.15)
         case .moonlitRuins:
-            lightingMood = 2.0; skyTop = SIMD3(0.08, 0.11, 0.26); skyHorizon = SIMD3(0.24, 0.28, 0.46)
-            isFinalRingStyle = true; terrainTint = SIMD4(0.24, 0.25, 0.34, 0.42)
+            lightingMood = 2.0; skyTop = SIMD3(0.14, 0.17, 0.34); skyHorizon = SIMD3(0.28, 0.30, 0.48)
+            isFinalRingStyle = true; terrainTint = SIMD4(0.18, 0.20, 0.30, 0.48)
             place("archFinal", SIMD3(0, 15.5, 0), s: 0.54); place("bossSanctum", SIMD3(14, 21, 0), yaw: -0.2, s: 0.62, em: 0.55)
+            place("ruinedPillar", SIMD3(-18, 13.5, 0), s: 0.48); place("ruinedPillar", SIMD3(24, 13.5, 0), s: 0.46)
+            place("obsidianSpire", SIMD3(-27, 15.5, 0), s: 0.58, em: 0.65); place("obsidianSpire", SIMD3(28, 16, 0), s: 0.58, em: 0.65)
+            populateWoodland([], [], 15, false, true, false)
             addBrazier(688, 484, SIMD3(0.76, 0.56, 1.0), 0.34); addBrazier(1180, 500, SIMD3(0.76, 0.56, 1.0), 0.34)
-            seedParticles(.star, 20, SIMD4(0.82, 0.78, 1.0, 1), 0.15)
+            seedParticles(.star, 28, SIMD4(0.82, 0.78, 1.0, 1), 0.15)
         case .emeraldAbyss:
-            lightingMood = 7.0; skyTop = SIMD3(0.04, 0.20, 0.16); skyHorizon = SIMD3(0.16, 0.44, 0.36)
-            isFinalRingStyle = true; terrainTint = SIMD4(0.14, 0.36, 0.28, 0.52)
+            lightingMood = 7.0; skyTop = SIMD3(0.10, 0.24, 0.22); skyHorizon = SIMD3(0.26, 0.46, 0.40)
+            isFinalRingStyle = true; terrainTint = SIMD4(0.12, 0.32, 0.24, 0.54)
             place("shrine", SIMD3(12, 18, 0), s: 0.60, em: 0.55); place("archMeadow", SIMD3(-6, 15, 0), s: 0.52)
+            place("ruinedPillar", SIMD3(-20, 13.5, 0), s: 0.48); place("ruinedPillar", SIMD3(24, 13.5, 0), s: 0.46)
+            populateWoodland([], [], 16, false, true, false)
             addBrazier(688, 484, SIMD3(0.32, 1.0, 0.72), 0.34); addBrazier(1180, 500, SIMD3(0.32, 1.0, 0.72), 0.34)
-            seedParticles(.ember, 22, SIMD4(0.42, 1.0, 0.76, 1), 0.16)
+            seedParticles(.ember, 28, SIMD4(0.42, 1.0, 0.76, 1), 0.16)
         case .emberSanctum:
-            lightingMood = 3.0; skyTop = SIMD3(0.24, 0.08, 0.08); skyHorizon = SIMD3(0.76, 0.28, 0.12)
-            isFinalRingStyle = true; biomeBias = SIMD4(0.2, 0, 0.35, 2.0); terrainTint = SIMD4(0.28, 0.14, 0.12, 0.58)
+            lightingMood = 3.0; skyTop = SIMD3(0.20, 0.13, 0.18); skyHorizon = SIMD3(0.56, 0.32, 0.26)
+            isFinalRingStyle = true; biomeBias = SIMD4(0.2, 0, 0.35, 2.0); terrainTint = SIMD4(0.22, 0.12, 0.12, 0.58)
             place("bossSanctum", SIMD3(12, 21, 0), yaw: -0.2, s: 0.70, em: 0.85); place("parapetFinal", SIMD3(-16, 13.5, 0), s: 0.42)
+            place("obsidianSpire", SIMD3(-27, 15, 0), s: 0.68, em: 0.85); place("obsidianSpire", SIMD3(28, 15.5, 0), s: 0.68, em: 0.85)
+            populateWoodland([], [], 17, false, true, false)
             addBrazier(688, 484, SIMD3(1.0, 0.48, 0.12), 0.38); addBrazier(1180, 500, SIMD3(1.0, 0.48, 0.12), 0.38)
-            seedParticles(.ember, 30, SIMD4(1.0, 0.56, 0.18, 1), 0.18)
+            seedParticles(.ember, 36, SIMD4(1.0, 0.56, 0.18, 1), 0.18)
         case .frostSanctum:
-            isSkyScene = true; lightingMood = 4.0; skyTop = SIMD3(0.16, 0.34, 0.62); skyHorizon = SIMD3(0.76, 0.88, 0.98)
-            terrainTint = SIMD4(0.56, 0.70, 0.86, 0.56)
-            place("skyBastion", SIMD3(12, 21, 0), yaw: -0.2, s: 0.64, em: 0.65); place("skyCrystal", SIMD3(-18, 14, 0), s: 0.52, em: 0.95)
-            place("skyCrystal", SIMD3(22, 14, 0), s: 0.48, em: 0.95); place("islandBase", SIMD3(0, -1, -5.6), s: 1.15, sh: false)
+            isSkyScene = true; lightingMood = 4.0; skyTop = SIMD3(0.26, 0.42, 0.62); skyHorizon = SIMD3(0.76, 0.85, 0.93)
+            terrainTint = SIMD4(0.56, 0.70, 0.86, 0.52)
+            place("skyBastion", SIMD3(12, 21, 0), yaw: -0.2, s: 0.64, em: 0.65); place("skyCrystal", SIMD3(-18, 14, 0), s: 0.56, em: 0.95)
+            place("skyCrystal", SIMD3(22, 14, 0), s: 0.52, em: 0.95); place("islandBase", SIMD3(0, -1, -5.6), s: 1.15, sh: false)
+            place("cloud", SIMD3(-32, 18, -3.0), s: 1.2, sh: false, cloud: true, phase: 0.5)
+            populateWoodland(["tree:skySakura", "tree:skyGold"], ["flora:lupineSpires"], 18, true, false, false)
             addBrazier(688, 484, SIMD3(0.45, 0.92, 1.0), 0.34); addBrazier(1180, 500, SIMD3(0.45, 0.92, 1.0), 0.34)
-            seedParticles(.snow, 38, SIMD4(0.92, 0.98, 1.0, 1), 0.16)
+            seedParticles(.snow, 44, SIMD4(0.92, 0.98, 1.0, 1), 0.16)
         case .astralSanctum:
-            lightingMood = 6.0; skyTop = SIMD3(0.08, 0.04, 0.24); skyHorizon = SIMD3(0.32, 0.16, 0.56)
-            isFinalRingStyle = true; terrainTint = SIMD4(0.22, 0.16, 0.38, 0.60)
+            lightingMood = 6.0; skyTop = SIMD3(0.14, 0.10, 0.30); skyHorizon = SIMD3(0.36, 0.28, 0.54)
+            isFinalRingStyle = true; terrainTint = SIMD4(0.20, 0.14, 0.36, 0.60)
             place("skyBossSanctum", SIMD3(12, 21, 0), yaw: -0.2, s: 0.68, em: 0.90); place("bannerViolet", SIMD3(-12, 12.5, 0), s: 0.44, anim: 9, phase: 0.8)
+            place("obsidianSpire", SIMD3(-26, 15, 0), s: 0.64, em: 0.85); place("obsidianSpire", SIMD3(27, 15, 0), s: 0.64, em: 0.85)
+            populateWoodland([], [], 19, false, true, false)
             addBrazier(688, 484, SIMD3(0.88, 0.48, 1.0), 0.36); addBrazier(1180, 500, SIMD3(1.0, 0.84, 0.42), 0.36)
-            seedParticles(.star, 32, SIMD4(0.92, 0.82, 1.0, 1), 0.18)
+            seedParticles(.star, 38, SIMD4(0.92, 0.82, 1.0, 1), 0.18)
         }
+    }
+
+    /// Stepped terraced amphitheater heightfield (strictly z = 0 on playable center |wx|<=21.5, wy in [-8.0, 8.5]!).
+    private func arenaTerrainHeight(_ wx: Float, _ wy: Float) -> Float {
+        if isSkyScene { return 0.0 }
+        if abs(wx) <= 21.5 && wy >= -8.0 && wy <= 8.5 { return 0.0 }
+        let roadEase: Float = 1.0 - Self.smoothstep(7.0, 3.0, abs(wy + 1.8)) * 0.82
+        let tier1Rear = Self.smoothstep(10.2, 12.4, wy) * 2.8
+        let tier2Rear = Self.smoothstep(19.0, 22.5, wy) * 3.4
+        let wave = sin(wx * 0.10 + 0.5) * 0.45 * Self.smoothstep(12.0, 17.5, wy)
+        let sideTier1 = Self.smoothstep(23.0, 26.5, abs(wx)) * 2.2 * roadEase
+        let sideTier2 = Self.smoothstep(31.5, 35.0, abs(wx)) * 2.0 * roadEase
+        return tier1Rear + tier2Rear + wave + max(0, sideTier1 + sideTier2 - tier1Rear * 0.30)
     }
 
     private func buildArenaTerrainAndMask() {
@@ -850,7 +1237,9 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             maskTexture = tex
         }
 
-        let gx = 44, gy = 30
+        let gx = 72, gy = 48
+        let dx: Float = spanX / Float(gx)
+        let dy: Float = spanY / Float(gy)
         var verts: [MiniVoxelTerrainVertex] = []
         verts.reserveCapacity(gx * gy * 6)
         func pt(_ ix: Int, _ iy: Int) -> MiniVoxelTerrainVertex {
@@ -858,8 +1247,13 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let v = Float(iy) / Float(gy)
             let wx = minX + u * spanX
             let wy = minY + v * spanY
-            let z: Float = isSkyScene ? 0.0 : (max(0, wy - 20.0) * 0.14)
-            return MiniVoxelTerrainVertex(position: SIMD4(wx, wy, z, 0), normalExtra: SIMD4(0, 0, 1, 0), uvExtra: SIMD4(u, v, wx, wy))
+            let z = arenaTerrainHeight(wx, wy)
+            let zl = arenaTerrainHeight(wx - dx, wy)
+            let zr = arenaTerrainHeight(wx + dx, wy)
+            let zd = arenaTerrainHeight(wx, wy - dy)
+            let zu = arenaTerrainHeight(wx, wy + dy)
+            let n = simd_normalize(SIMD3<Float>(-(zr - zl) / max(0.01, dx * 2.0), -(zu - zd) / max(0.01, dy * 2.0), 1.0))
+            return MiniVoxelTerrainVertex(position: SIMD4(wx, wy, z, 0), normalExtra: SIMD4(n.x, n.y, n.z, 0), uvExtra: SIMD4(u, v, wx, wy))
         }
         for iy in 0..<gy {
             for ix in 0..<gx {
@@ -874,7 +1268,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
     private func ensureMainDepth(width: Int, height: Int) throws -> MTLTexture {
         if let tex = mainDepthTexture, tex.width == width && tex.height == height { return tex }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: width, height: height, mipmapped: false)
-        d.usage = [.renderTarget]
+        d.usage = [.renderTarget, .shaderRead]
         d.storageMode = .private
         guard let tex = device.makeTexture(descriptor: d) else {
             throw ShadowLabError.setup("无法创建 Mini-Game 主深度缓冲")
@@ -908,6 +1302,18 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         }
     }
 
+    private func ensureFXStagingBuffer(slot: Int, neededCount: Int) -> MTLBuffer? {
+        let cap = max(neededCount, 256)
+        if let existing = fxStagingBuffers[slot], fxStagingCaps[slot] >= cap {
+            return existing
+        }
+        let allocCap = max(cap, fxStagingCaps[slot] * 2)
+        let buf = device.makeBuffer(length: allocCap * MemoryLayout<MiniVoxelDrawUniforms>.stride, options: .storageModeShared)
+        fxStagingBuffers[slot] = buf
+        fxStagingCaps[slot] = allocCap
+        return buf
+    }
+
     // MARK: - Main Frame Encoding
 
     func encodeFrame(command: MTLCommandBuffer, finalPass: MTLRenderPassDescriptor, width: Int, height: Int, time: Float, dt: Float = 1.0 / 30.0, useSmoothing: Bool = true) throws {
@@ -937,12 +1343,24 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
 
         var opaqueDraws: [(MiniVoxelGPUMesh, MiniVoxelDrawUniforms, Bool)] = []
         var transDraws: [(MiniVoxelGPUMesh, MiniVoxelDrawUniforms)] = []
+        var dynOpaqueGroups: [String: [MiniVoxelDrawUniforms]] = [:]
+        var dynTransGroups: [String: [MiniVoxelDrawUniforms]] = [:]
+        func addDynFX(_ key: String, _ u: MiniVoxelDrawUniforms, opaque: Bool = true, translucent: Bool = true, transParamsY: Float? = nil) {
+            guard let gpu = meshLibrary[key] else { return }
+            if opaque && gpu.opaqueCount > 0 {
+                dynOpaqueGroups[key, default: []].append(u)
+            }
+            if translucent && gpu.translucentCount > 0 {
+                var tu = u
+                if let py = transParamsY { tu.params.y = py }
+                dynTransGroups[key, default: []].append(tu)
+            }
+        }
 
-        // Static preset props
-        for p in props {
+        // Dynamic cloud props only (all static props drawn via pre-built instanced batches!)
+        for p in dynamicCloudProps {
             guard let gpu = meshLibrary[p.meshKey] else { continue }
-            var m = p.model
-            if p.isCloud { m = Self.translation(SIMD3(sin(time * 0.35 + p.cloudPhase) * 1.8, 0, cos(time * 0.28 + p.cloudPhase) * 0.3)) * m }
+            let m = Self.translation(SIMD3(sin(time * 0.35 + p.cloudPhase) * 1.8, 0, cos(time * 0.28 + p.cloudPhase) * 0.3)) * p.model
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(
                 model: m, normalMatrix: m, tint: p.tint,
                 params: SIMD4(p.emissiveBoost, 1, 0, p.animPhase),
@@ -955,7 +1373,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let r = max(0.32, snap.brawlRing)
             let im = Self.translation(SIMD3(0, -1.6, snap.brawlFloatZ - 0.15)) * Self.scale3(r * 1.38, r * 0.94, 0.72)
             opaqueDraws.append((islandGPU, MiniVoxelDrawUniforms(model: im, normalMatrix: im, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.32, 0, 0, 0)), true))
-            if r < 0.995, let spGPU = meshLibrary["fxSpark"] {
+            if r < 0.995 {
                 // Crumbling glowing rubble chunks around shrinking edge
                 for i in 0..<12 {
                     let seed = Float(i) * 2.13
@@ -964,9 +1382,9 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
                     let x = cos(ang) * r * 28.0
                     let y = -1.6 + sin(ang) * r * 19.0
                     let z = snap.brawlFloatZ - cycle * cycle * 12.0
-                    let cm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(time * 4.0 + seed) * Self.rotationX(cycle * 5.0) * Self.scale(0.38 * (1.0 - cycle * 0.4))
+                    let cm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(time * 4.0 + seed) * Self.rotationX(cycle * 5.0) * Self.scale(0.42 * (1.0 - cycle * 0.4))
                     let col: SIMD4<Float> = cycle < 0.35 ? SIMD4(1.0, 0.56, 0.16, 1) : SIMD4(0.55, 0.42, 0.34, 1)
-                    opaqueDraws.append((spGPU, MiniVoxelDrawUniforms(model: cm, normalMatrix: cm, tint: col, params: SIMD4(0.95, 0, 0, 0)), false))
+                    addDynFX(cycle < 0.35 ? "fxFlameWisp" : "fxPrismShard", MiniVoxelDrawUniforms(model: cm, normalMatrix: cm, tint: col, params: SIMD4(cycle < 0.35 ? 1.15 : 0.45, 0, 0, 0)), transParamsY: -2.0)
                 }
             }
         }
@@ -985,47 +1403,78 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // Live 3D Brazier Flames (aligned directly above each 3D brazier!)
-        if let sparkGPU = meshLibrary["fxSpark"] {
-            for (bi, br) in braziers.enumerated() {
-                for f in 0..<5 {
-                    let seed = Float(bi * 7 + f) * 1.9
-                    let age = (time * (1.8 + Float(f % 3) * 0.4) + seed).truncatingRemainder(dividingBy: 1.0)
-                    let fx = br.worldPos.x + sin(age * 9.0 + seed) * 0.45
-                    let fy = br.worldPos.y + cos(age * 7.0 + seed) * 0.35
-                    let fz = br.worldPos.z + br.scale * 11.0 + age * 2.9
-                    let sc = (1.0 - age * 0.75) * br.scale * 1.25
-                    let fm = Self.translation(SIMD3(fx, fy, fz)) * Self.rotationZ(time * 4.5 + seed) * Self.scale(sc)
-                    let col: SIMD3<Float> = age < 0.35 ? SIMD3(1.0, 0.96, 0.76) : br.flameColor
-                    opaqueDraws.append((sparkGPU, MiniVoxelDrawUniforms(model: fm, normalMatrix: fm, tint: SIMD4(col, 1.0 - age * 0.6), params: SIMD4(1.55, 0, 0, 0)), false))
-                }
+        // Live 3D Brazier Flame Tongues (real sculpted flame wisps above every brazier!)
+        for (bi, br) in braziers.enumerated() {
+            for f in 0..<4 {
+                let seed = Float(bi * 7 + f) * 1.9
+                let age = (time * (1.6 + Float(f % 3) * 0.35) + seed).truncatingRemainder(dividingBy: 1.0)
+                let fx = br.worldPos.x + sin(age * 9.0 + seed) * 0.38
+                let fy = br.worldPos.y + cos(age * 7.0 + seed) * 0.28
+                let fz = br.worldPos.z + br.scale * 10.6 + age * 2.1
+                let sc = (1.15 - age * 0.65) * br.scale * 2.4
+                let fm = Self.translation(SIMD3(fx, fy, fz)) * Self.rotationZ(time * 3.5 + seed) * Self.scale(sc)
+                let col: SIMD3<Float> = age < 0.35 ? SIMD3(1.0, 0.94, 0.72) : br.flameColor
+                addDynFX("fxFlameWisp", MiniVoxelDrawUniforms(model: fm, normalMatrix: fm, tint: SIMD4(col, 1.0 - age * 0.5), params: SIMD4(1.30, 0, 0, 0)), transParamsY: -2.0)
             }
-            // Ambient 3D floating petals / snowflakes / embers / stardust
-            for pt in particles {
-                let x: Float, y: Float, z: Float
-                switch pt.kind {
-                case .snow:
-                    let cycle = (time * pt.speed * 2.6 + pt.phase).truncatingRemainder(dividingBy: 18.0)
-                    x = pt.basePos.x + sin(time * 0.9 + pt.phase) * 2.4
-                    y = pt.basePos.y
-                    z = 17.5 - cycle
-                case .ember:
-                    let cycle = (time * pt.speed * 2.8 + pt.phase).truncatingRemainder(dividingBy: 16.0)
-                    x = pt.basePos.x + sin(time * 1.2 + pt.phase) * 1.8
-                    y = pt.basePos.y
-                    z = 0.5 + cycle
-                case .petal:
-                    let cycle = (time * pt.speed * 3.4 + pt.phase).truncatingRemainder(dividingBy: 56.0)
-                    x = -28.0 + cycle
-                    y = pt.basePos.y + sin(time * 1.5 + pt.phase) * 2.0
-                    z = pt.basePos.z + sin(time * 2.2 + pt.phase) * 0.8
-                case .star:
-                    x = pt.basePos.x + sin(time * 0.6 + pt.phase) * 1.4
-                    y = pt.basePos.y
-                    z = pt.basePos.z + cos(time * 1.1 + pt.phase) * 0.9
-                }
-                let pm = Self.translation(SIMD3(x, y, z)) * Self.rotationZ(time * 2.0 + pt.phase) * Self.scale(pt.size)
-                opaqueDraws.append((sparkGPU, MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: pt.tint, params: SIMD4(1.35, 0, 0, 0)), false))
+        }
+        // Theme-matched sculpted ambient particles (snowflakes/ice feathers, embers, curled petals, stardust!)
+        for (pi, pt) in particles.enumerated() {
+            let x: Float, y: Float, z: Float
+            let pKey: String
+            let pEm: Float
+            let pScale: Float
+            let pRot: simd_float4x4
+            switch pt.kind {
+            case .snow:
+                let cycle = (time * pt.speed * 2.6 + pt.phase).truncatingRemainder(dividingBy: 18.0)
+                x = pt.basePos.x + sin(time * 0.9 + pt.phase) * 2.4
+                y = pt.basePos.y
+                z = 17.5 - cycle
+                pKey = (pi % 3 == 0) ? "fxFrostPlume" : "fxStarCross"
+                pEm = 0.95
+                pScale = pt.size * 2.1
+                pRot = Self.rotationZ(time * 1.4 + pt.phase) * Self.rotationX(sin(time * 1.8 + pt.phase) * 0.5)
+            case .ember:
+                let cycle = (time * pt.speed * 2.8 + pt.phase).truncatingRemainder(dividingBy: 16.0)
+                x = pt.basePos.x + sin(time * 1.2 + pt.phase) * 1.8
+                y = pt.basePos.y
+                z = 0.5 + cycle
+                pKey = "fxFlameWisp"
+                pEm = 1.15
+                pScale = pt.size * 2.2
+                pRot = Self.rotationZ(time * 2.0 + pt.phase)
+            case .petal:
+                let cycle = (time * pt.speed * 3.4 + pt.phase).truncatingRemainder(dividingBy: 56.0)
+                x = -28.0 + cycle
+                y = pt.basePos.y + sin(time * 1.5 + pt.phase) * 2.0
+                z = pt.basePos.z + sin(time * 2.2 + pt.phase) * 0.8
+                pKey = "fxPetalLeaf"
+                pEm = 0.15
+                pScale = pt.size * 2.6
+                pRot = Self.rotationZ(time * 1.8 + pt.phase) * Self.rotationX(time * 1.4 + pt.phase) * Self.rotationY(sin(time * 2.2 + pt.phase) * 0.8)
+            case .star:
+                x = pt.basePos.x + sin(time * 0.6 + pt.phase) * 1.4
+                y = pt.basePos.y
+                z = pt.basePos.z + cos(time * 1.1 + pt.phase) * 0.9
+                pKey = "fxStarCross"
+                pEm = 1.05
+                pScale = pt.size * 2.2
+                pRot = Self.rotationZ(time * 1.8 + pt.phase)
+            }
+            let pm = Self.translation(SIMD3(x, y, z)) * pRot * Self.scale(pScale)
+            addDynFX(pKey, MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: pt.tint, params: SIMD4(pEm, 0, 0, 0)), transParamsY: -2.0)
+        }
+        // Waterfall splash & mist droplets
+        for (wi, anc) in waterfallSplashAnchors.enumerated() {
+            for di in 0..<5 {
+                let ph = Float(wi * 5 + di) * 1.37
+                let cyc = (time * (0.95 + Float(di % 3) * 0.22) + ph).truncatingRemainder(dividingBy: 1.0)
+                let spreadX = sin(ph * 3.1) * (1.2 + cyc * 1.8)
+                let spreadY = -0.35 - cyc * 1.4
+                let dz = sin(cyc * Float.pi) * (1.3 + Float(di % 2) * 0.5)
+                let envA = sin(cyc * Float.pi)
+                let sm = Self.translation(SIMD3(anc.x + spreadX, anc.y + spreadY, anc.z + dz)) * Self.rotationZ(time * 2.2 + ph) * Self.scale(0.28 + envA * 0.16)
+                addDynFX("fxStarCross", MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(0.86, 0.98, 1.0, 0.72 * envA), params: SIMD4(0.85, 0, 0, 0)), opaque: false, translucent: true, transParamsY: -2.0)
             }
         }
 
@@ -1111,14 +1560,64 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
                 params: SIMD4(0.18, 1.0, h.flashWhite, h.animPhase),
                 animParams: SIMD4(2, atkSpeed, h.actionProgress, h.moveIntensity)
             ), h.alive))
+            if h.alive {
+                // Soft dark contact shadow grounding hero boots
+                let csScale = h.scale * 1.45 * max(0.55, 1.0 - h.hopOffset * 0.12)
+                let csm = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.scale3(csScale, csScale * 0.85, 1.0)
+                addDynFX("contactShadow", MiniVoxelDrawUniforms(model: csm, normalMatrix: csm, tint: SIMD4(0.14, 0.18, 0.28, 0.85), params: SIMD4(0.0, -1.0, 0, 0)), opaque: false, translucent: true, transParamsY: -1.0)
+
+                if (h.style.archetype == .knight || h.style.archetype == .paladin) && h.actionProgress > 0.24 && h.actionProgress < 0.58 {
+                    let hasNearSlash = snap.effects.contains { fx in
+                        if case .slashArc = fx.style {
+                            let fwp = AutoChessCombatProjection.screenToWorld(fx.screenPos, z: 0)
+                            return simd_distance(fwp, wp) < 6.0
+                        }
+                        return false
+                    }
+                    if !hasNearSlash {
+                        let sk = (h.actionProgress - 0.24) / 0.34
+                        let fadeS = sin(sk * Float.pi)
+                        let fDir = SIMD2<Float>(sin(yaw), -cos(yaw))
+                        let sm = Self.translation(SIMD3(wp.x + fDir.x * 2.2, wp.y + fDir.y * 2.2, h.hopOffset + 1.8))
+                            * Self.rotationZ(yaw - Float.pi * 0.5 + (sk - 0.5) * 1.25)
+                            * Self.rotationX(0.30)
+                            * Self.scale(h.scale * 1.25)
+                        let sTint: SIMD3<Float> = (h.style.archetype == .paladin) ? SIMD3(1.0, 0.90, 0.52) : SIMD3(0.76, 0.94, 1.0)
+                        addDynFX("fxSlashArc", MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(sTint, fadeS * 0.58), params: SIMD4(0.90, -2.0, 0, 0)), transParamsY: -2.0)
+                    }
+                }
+                let hwAura = VoxelHeroWeaponAura.particles(style: h.style, time: time, phase: h.animPhase, actionProgress: h.actionProgress)
+                if !hwAura.isEmpty {
+                    let heroBase = Self.translation(SIMD3(wp.x, wp.y, h.hopOffset)) * Self.rotationZ(yaw) * Self.rotationX(h.tiltAngle)
+                    for p in hwAura {
+                        let fxKey: String
+                        switch p.shape {
+                        case .flameWisp: fxKey = "fxFlameWisp"
+                        case .frostPlume: fxKey = "fxFrostPlume"
+                        case .starCross: fxKey = "fxStarCross"
+                        case .runeRing: fxKey = "fxRuneRing"
+                        case .petalLeaf: fxKey = "fxPetalLeaf"
+                        case .prismShard: fxKey = "fxPrismShard"
+                        }
+                        let pm = heroBase
+                            * Self.translation(p.localOffset * h.scale)
+                            * Self.rotationZ(p.rotEuler.z)
+                            * Self.rotationY(p.rotEuler.y)
+                            * Self.rotationX(p.rotEuler.x)
+                            * Self.scale3(p.scale.x * h.scale, p.scale.y * h.scale, p.scale.z * h.scale)
+                        let u = MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: p.tint, params: SIMD4(p.emissive, 0, 0, 0))
+                        addDynFX(fxKey, u, opaque: true, translucent: p.translucent, transParamsY: -2.0)
+                    }
+                }
+            }
             if h.hasCrown, let crownGPU = meshLibrary["crown"] {
                 let cz = h.hopOffset + h.scale * 24.5 + sin(time * 3.4) * 0.25
                 let cm = Self.translation(SIMD3(wp.x, wp.y, cz)) * Self.rotationZ(time * 1.4) * Self.scale(h.scale * 0.72)
                 opaqueDraws.append((crownGPU, MiniVoxelDrawUniforms(model: cm, normalMatrix: cm, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.75, 0, 0, 0)), false))
             }
-            if let rc = h.ringColor, let ringGPU = meshLibrary["fxShockRing"] {
-                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.08)) * Self.scale3(h.scale * 0.85, h.scale * 0.85, 0.22)
-                transDraws.append((ringGPU, MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: rc, params: SIMD4(0.95, 0, 0, 0))))
+            if let rc = h.ringColor {
+                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.08)) * Self.scale3(h.scale * 0.85, h.scale * 0.85, 0.26)
+                addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: rc, params: SIMD4(0.95, -2.0, 0, 0)), transParamsY: -2.0)
             }
         }
 
@@ -1157,25 +1656,52 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
                 animParams: animP
             ), true))
 
-            if mon.auraKind > 0, let ringGPU = meshLibrary["fxShockRing"] {
+            // Soft dark contact shadow grounding monster/boss
+            let isHovering = (mon.species == "frostPhoenix" || mon.species == "stingWasp" || mon.species == "shadowOwl")
+            let csScale = effectiveScale * (mon.isBoss ? 2.45 : 1.50) * (isHovering ? 0.65 : 1.0) * max(0.50, 1.0 - mon.hopOffset * 0.08)
+            let csAlpha: Float = isHovering ? 0.55 : 0.85
+            let csm = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.scale3(csScale, csScale * 0.85, 1.0)
+            addDynFX("contactShadow", MiniVoxelDrawUniforms(model: csm, normalMatrix: csm, tint: SIMD4(0.14, 0.18, 0.28, csAlpha), params: SIMD4(0.0, -1.0, 0, 0)), opaque: false, translucent: true, transParamsY: -1.0)
+
+            let auraParticles = VoxelCreatureAura.particles(for: mon.species, isBoss: mon.isBoss, time: time, phase: mon.animPhase)
+            if !auraParticles.isEmpty {
+                let actorBase = Self.translation(SIMD3(wp.x, wp.y, mon.hopOffset)) * Self.rotationZ(yaw)
+                for p in auraParticles {
+                    let fxKey: String
+                    switch p.shape {
+                    case .flameWisp: fxKey = "fxFlameWisp"
+                    case .frostPlume: fxKey = "fxFrostPlume"
+                    case .starCross: fxKey = "fxStarCross"
+                    case .runeRing: fxKey = "fxRuneRing"
+                    case .petalLeaf: fxKey = "fxPetalLeaf"
+                    case .prismShard: fxKey = "fxPrismShard"
+                    }
+                    let pm = actorBase
+                        * Self.translation(p.localOffset * effectiveScale)
+                        * Self.rotationZ(p.rotEuler.z)
+                        * Self.rotationY(p.rotEuler.y)
+                        * Self.rotationX(p.rotEuler.x)
+                        * Self.scale3(p.scale.x * effectiveScale, p.scale.y * effectiveScale, p.scale.z * effectiveScale)
+                    let u = MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: p.tint, params: SIMD4(p.emissive, 0, 0, 0))
+                    addDynFX(fxKey, u, opaque: true, translucent: p.translucent, transParamsY: -2.0)
+                }
+            }
+
+            if mon.auraKind > 0 {
                 let col: SIMD4<Float> = mon.auraKind == 1 ? SIMD4(0.76, 0.42, 1.0, 0.85) : (mon.auraKind == 2 ? SIMD4(1.0, 0.36, 0.16, 0.90) : SIMD4(0.32, 0.95, 1.0, 0.88))
-                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.12)) * Self.rotationZ(time * 2.4 + mon.animPhase) * Self.scale3(effectiveScale * 1.15, effectiveScale * 1.15, 0.30)
-                transDraws.append((ringGPU, MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: col, params: SIMD4(1.25, 0, 0, 0))))
+                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.12)) * Self.rotationZ(time * 2.4 + mon.animPhase) * Self.scale3(effectiveScale * 1.15, effectiveScale * 1.15, 0.32)
+                addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: col, params: SIMD4(1.25, -2.0, 0, 0)), transParamsY: -2.0)
             }
 
             if mon.shieldActive {
-                let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + effectiveScale * (profile.heightVoxels * 0.48))
-                let sScale = mon.shieldScale
-                if let shell = meshLibrary["shieldShell"] {
-                    let sm = Self.translation(shieldCenter) * Self.scale(sScale)
-                    transDraws.append((shell, MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: mon.shieldTint, params: SIMD4(0.32, 0, mon.shieldFlash, 0))))
-                }
-                if let ring = meshLibrary["shieldRing"] {
-                    let r1 = Self.translation(shieldCenter) * Self.rotationX(0.46) * Self.rotationZ(time * 0.85) * Self.scale(sScale * 0.94)
-                    let r2 = Self.translation(shieldCenter) * Self.rotationY(0.58) * Self.rotationZ(-time * 0.65 + 1.2) * Self.scale(sScale * 1.00)
-                    opaqueDraws.append((ring, MiniVoxelDrawUniforms(model: r1, normalMatrix: r1, tint: mon.shieldTint, params: SIMD4(0.80, 0, mon.shieldFlash, 0)), false))
-                    opaqueDraws.append((ring, MiniVoxelDrawUniforms(model: r2, normalMatrix: r2, tint: SIMD4(1.0, 0.95, 0.72, 1.0), params: SIMD4(0.70, 0, mon.shieldFlash, 0)), false))
-                }
+                let shieldCenter = SIMD3<Float>(wp.x, wp.y, mon.hopOffset + effectiveScale * (profile.heightVoxels * 0.50))
+                let sScale = mon.shieldScale * (mon.isBoss ? profile.bossShieldMultiplier : 1.0)
+                let sm = Self.translation(shieldCenter) * Self.scale(sScale)
+                addDynFX("shieldShell", MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: mon.shieldTint, params: SIMD4(0.32, 0, mon.shieldFlash, 0)), opaque: false, translucent: true)
+                let r1 = Self.translation(shieldCenter) * Self.rotationX(0.46) * Self.rotationZ(time * 0.85) * Self.scale(sScale * 0.94)
+                let r2 = Self.translation(shieldCenter) * Self.rotationY(0.58) * Self.rotationZ(-time * 0.65 + 1.2) * Self.scale(sScale * 1.00)
+                addDynFX("shieldRing", MiniVoxelDrawUniforms(model: r1, normalMatrix: r1, tint: mon.shieldTint, params: SIMD4(0.80, 0, mon.shieldFlash, 0)), opaque: true, translucent: true, transParamsY: -2.0)
+                addDynFX("shieldRing", MiniVoxelDrawUniforms(model: r2, normalMatrix: r2, tint: SIMD4(1.0, 0.95, 0.72, 1.0), params: SIMD4(0.70, 0, mon.shieldFlash, 0)), opaque: true, translucent: true, transParamsY: -2.0)
             }
         }
 
@@ -1185,10 +1711,8 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let wp = AutoChessCombatProjection.screenToWorld(it.screenPos, z: 0)
             let im = Self.translation(SIMD3(wp.x, wp.y, 1.8 + it.bobOffset)) * Self.rotationZ(time * 2.2) * Self.scale(0.24 * it.popScale)
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(model: im, normalMatrix: im, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.55, 0, 0, 0)), true))
-            if let ringGPU = meshLibrary["fxShockRing"] {
-                let rm = Self.translation(SIMD3(wp.x, wp.y, 0.14)) * Self.scale3(0.22 * it.popScale, 0.22 * it.popScale, 0.2)
-                transDraws.append((ringGPU, MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: SIMD4(it.tint, 0.78), params: SIMD4(1.2, 0, 0, 0))))
-            }
+            let rm = Self.translation(SIMD3(wp.x, wp.y, 0.14)) * Self.scale3(0.24 * it.popScale, 0.24 * it.popScale, 0.24)
+            addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: rm, normalMatrix: rm, tint: SIMD4(it.tint, 0.78), params: SIMD4(1.2, -2.0, 0, 0)), transParamsY: -2.0)
         }
 
         // Monster Brawl Plunging 3D Flaming Meteors + Danger Reticles
@@ -1214,7 +1738,6 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         }
 
         // 3D Flying Ring-Out Monsters
-        let sparkGPU = meshLibrary["fxSpark"]
         for fm in snap.flyingMobs {
             let gpu = monsterGPU(fm.species, isBoss: false)
             let wpFrom = AutoChessCombatProjection.screenToWorld(fm.from, z: 0)
@@ -1223,14 +1746,12 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let curZ = sin(fm.progress * Float.pi) * fm.arcWorldZ + 0.6
             let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(fm.spinAngle * 0.7) * Self.rotationY(fm.spinAngle) * Self.scale(fm.scale)
             opaqueDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.28, 0, 0.22 * sin(fm.progress * Float.pi), 0)), false))
-            if let sparkGPU {
-                for step in 1...4 {
-                    let st = max(0, fm.progress - Float(step) * 0.055)
-                    let tXY = wpFrom + (wpTo - wpFrom) * st
-                    let tZ = sin(st * Float.pi) * fm.arcWorldZ + 0.6
-                    let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.scale(0.32 - Float(step) * 0.05)
-                    opaqueDraws.append((sparkGPU, MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(1.0, 0.80, 0.26, 1), params: SIMD4(1.25, 0, 0, 0)), false))
-                }
+            for step in 1...4 {
+                let st = max(0, fm.progress - Float(step) * 0.055)
+                let tXY = wpFrom + (wpTo - wpFrom) * st
+                let tZ = sin(st * Float.pi) * fm.arcWorldZ + 0.6
+                let sm = Self.translation(SIMD3(tXY.x, tXY.y, tZ)) * Self.scale(0.42 - Float(step) * 0.06)
+                addDynFX(step % 2 == 0 ? "fxStarCross" : "fxSpark", MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(1.0, 0.80, 0.26, 1), params: SIMD4(1.25, 0, 0, 0)), transParamsY: -2.0)
             }
         }
 
@@ -1242,76 +1763,62 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             let curZ = 1.9 + sin(pj.progress * Float.pi) * pj.arcWorldZ
             let yaw = atan2(wpTo.y - wpFrom.y, wpTo.x - wpFrom.x) - Float.pi * 0.5
             let pitch = cos(pj.progress * Float.pi) * 0.35
-            if let gpu = meshLibrary[pj.isOrb ? "fxOrb" : "fxBolt"] {
-                let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(yaw) * Self.rotationX(pitch) * Self.scale(pj.scale)
-                opaqueDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(pj.tint, 1), params: SIMD4(1.45, 0, 0, 0)), false))
-            }
+            let m = Self.translation(SIMD3(curXY.x, curXY.y, curZ)) * Self.rotationZ(yaw) * Self.rotationX(pitch) * Self.scale(pj.scale * 1.15)
+            addDynFX(pj.isOrb ? "fxOrb" : "fxBolt", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(pj.tint, 1), params: SIMD4(1.40, 0, 0, 0)), transParamsY: -2.0)
         }
 
         // 3D Boss Loot Orbs
-        if let orbGPU = meshLibrary["fxOrb"] {
-            for lo in snap.lootOrbs {
-                let wp = AutoChessCombatProjection.screenToWorld(lo.screenPos, z: 0)
-                let om = Self.translation(SIMD3(wp.x, wp.y, lo.worldZ)) * Self.scale(0.30 * lo.scale)
-                opaqueDraws.append((orbGPU, MiniVoxelDrawUniforms(model: om, normalMatrix: om, tint: SIMD4(lo.tint, 1), params: SIMD4(1.35, 0, 0, 0)), false))
-                if lo.settled, let pGPU = meshLibrary["fxPillar"] {
-                    let pm = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 1.8) * Self.scale3(0.22, 0.22, 0.65)
-                    transDraws.append((pGPU, MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: SIMD4(lo.tint, 0.42), params: SIMD4(1.2, 0, 0, 0))))
-                }
+        for lo in snap.lootOrbs {
+            let wp = AutoChessCombatProjection.screenToWorld(lo.screenPos, z: 0)
+            let om = Self.translation(SIMD3(wp.x, wp.y, lo.worldZ)) * Self.scale(0.32 * lo.scale)
+            addDynFX("fxOrb", MiniVoxelDrawUniforms(model: om, normalMatrix: om, tint: SIMD4(lo.tint, 1), params: SIMD4(1.30, 0, 0, 0)), transParamsY: -2.0)
+            if lo.settled {
+                let pm = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 1.8) * Self.scale3(0.24, 0.24, 0.65)
+                addDynFX("fxPillar", MiniVoxelDrawUniforms(model: pm, normalMatrix: pm, tint: SIMD4(lo.tint, 0.42), params: SIMD4(1.2, -2.0, 0, 0)), transParamsY: -2.0)
             }
         }
 
-        // Unified 3D Combat Effects
+        // Unified 3D Combat Effects (all routed through instanced FX groups!)
         for fx in snap.effects {
             let wp = AutoChessCombatProjection.screenToWorld(fx.screenPos, z: 0)
             let k = max(0, min(1, fx.progress))
             let fade = max(0, 1.0 - k)
             switch fx.style {
             case .slashArc(let dir):
-                if let gpu = meshLibrary["fxSlashArc"] {
-                    let yaw: Float = dir >= 0 ? 0.0 : Float.pi
-                    let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ)) * Self.rotationZ(yaw + (k - 0.5) * 0.6 * dir) * Self.scale(fx.scale * (0.45 + k * 0.25))
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.35, 0, 0, 0))))
-                }
+                let yaw: Float = dir >= 0 ? 0.0 : Float.pi
+                let m = Self.translation(SIMD3(wp.x, wp.y, fx.worldZ)) * Self.rotationZ(yaw + (k - 0.5) * 0.6 * dir) * Self.scale(fx.scale * (0.45 + k * 0.25))
+                addDynFX("fxSlashArc", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.35, -2.0, 0, 0)), transParamsY: -2.0)
             case .shockRing:
-                if let gpu = meshLibrary["fxShockRing"] {
-                    let sc = fx.scale * (0.28 + k * 0.85)
-                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.14 + k * 0.25)) * Self.scale3(sc, sc * 0.85, 0.25)
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.25, 0, 0, 0))))
-                }
+                let sc = fx.scale * (0.28 + k * 0.85)
+                let m = Self.translation(SIMD3(wp.x, wp.y, 0.14 + k * 0.25)) * Self.scale3(sc, sc * 0.85, 0.28)
+                addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.25, -2.0, 0, 0)), transParamsY: -2.0)
             case .pillar:
-                if let gpu = meshLibrary["fxPillar"] {
-                    let sc = fx.scale * (0.38 - k * 0.10)
-                    let h = fx.scale * (0.45 + sin(k * Float.pi) * 0.35)
-                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 2.5) * Self.scale3(sc, sc, h)
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.82), params: SIMD4(1.35, 0, 0, 0))))
-                }
+                let sc = fx.scale * (0.38 - k * 0.10)
+                let h = fx.scale * (0.45 + sin(k * Float.pi) * 0.35)
+                let m = Self.translation(SIMD3(wp.x, wp.y, 0.05)) * Self.rotationZ(time * 2.5) * Self.scale3(sc, sc, h)
+                addDynFX("fxPillar", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.82), params: SIMD4(1.35, -2.0, 0, 0)), transParamsY: -2.0)
             case .burstSparks:
-                if let sparkGPU {
-                    for si in 0..<8 {
-                        let ang = Float(si) * (Float.pi * 2.0 / 8.0) + fx.scale
-                        let dist = 0.5 + k * 4.2 * fx.scale
-                        let zOff = fx.worldZ + sin(k * Float.pi) * 2.2
-                        let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.rotationZ(ang + k * 4.0) * Self.scale(max(0.08, 0.36 * fade * fx.scale))
-                        opaqueDraws.append((sparkGPU, MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.4, 0, 0, 0)), false))
-                    }
+                for si in 0..<8 {
+                    let ang = Float(si) * (Float.pi * 2.0 / 8.0) + fx.scale
+                    let dist = 0.5 + k * 4.2 * fx.scale
+                    let zOff = fx.worldZ + sin(k * Float.pi) * 2.2
+                    let sm = Self.translation(SIMD3(wp.x + cos(ang) * dist, wp.y + sin(ang) * dist * 0.7, zOff)) * Self.rotationZ(ang + k * 4.0) * Self.scale(max(0.10, 0.42 * fade * fx.scale))
+                    addDynFX(si % 2 == 0 ? "fxStarCross" : "fxSpark", MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, 1), params: SIMD4(1.35, 0, 0, 0)), transParamsY: -2.0)
                 }
             case .barrierWall:
-                if let gpu = meshLibrary["fxShieldWall"] {
-                    let m = Self.translation(SIMD3(wp.x, wp.y, 0.1)) * Self.scale(fx.scale * (0.42 + sin(k * Float.pi) * 0.08))
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.82), params: SIMD4(1.25, 0, 0, 0))))
-                }
+                let m = Self.translation(SIMD3(wp.x, wp.y, 0.1)) * Self.scale(fx.scale * (0.42 + sin(k * Float.pi) * 0.08))
+                addDynFX("fxShieldWall", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.82), params: SIMD4(1.25, -2.0, 0, 0)), transParamsY: -2.0)
             case .breathCone(let dir):
-                if let sparkGPU {
-                    for si in 0..<12 {
-                        let spread = (Float(si % 4) - 1.5) * 0.65
-                        let reach = (k * 12.0 + Float(si) * 0.6) * fx.scale
-                        let bx = wp.x + dir * reach
-                        let by = wp.y + spread * (0.5 + k * 2.0)
-                        let bz = fx.worldZ + sin(Float(si) + time * 10.0) * 0.75
-                        let sm = Self.translation(SIMD3(bx, by, bz)) * Self.rotationZ(time * 6.0 + Float(si)) * Self.scale((0.42 + k * 0.25) * fade)
-                        opaqueDraws.append((sparkGPU, MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, fade), params: SIMD4(1.5, 0, 0, 0)), false))
-                    }
+                let isFrost = fx.tint.z > fx.tint.x + 0.15
+                let plumeKey = isFrost ? "fxFrostPlume" : "fxFlameWisp"
+                for si in 0..<12 {
+                    let spread = (Float(si % 4) - 1.5) * 0.65
+                    let reach = (k * 12.0 + Float(si) * 0.6) * fx.scale
+                    let bx = wp.x + dir * reach
+                    let by = wp.y + spread * (0.5 + k * 2.0)
+                    let bz = fx.worldZ + sin(Float(si) + time * 10.0) * 0.75
+                    let sm = Self.translation(SIMD3(bx, by, bz)) * Self.rotationZ(dir > 0 ? -Float.pi * 0.5 : Float.pi * 0.5) * Self.rotationX(1.15) * Self.scale(max(0.18, (0.52 + k * 0.30) * fade))
+                    addDynFX(si % 3 == 0 ? "fxStarCross" : plumeKey, MiniVoxelDrawUniforms(model: sm, normalMatrix: sm, tint: SIMD4(fx.tint, fade), params: SIMD4(1.30, 0, 0, 0)), transParamsY: -2.0)
                 }
             case .vineErupt:
                 if let gpu = meshLibrary["fxVineErupt"] {
@@ -1319,52 +1826,120 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
                     opaqueDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, 1), params: SIMD4(0.45, 0, 0, 0)), true))
                 }
             case .ringOutBeam(let angle):
-                if let gpu = meshLibrary["fxPillar"] {
-                    let m = Self.translation(SIMD3(wp.x, wp.y, 1.5)) * Self.rotationZ(angle) * Self.rotationX(Float.pi * 0.5) * Self.scale3(0.48 * fade, 0.48 * fade, 1.65 * (0.4 + k * 0.9))
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.92), params: SIMD4(1.6, 0, 0, 0))))
-                }
+                let m = Self.translation(SIMD3(wp.x, wp.y, 1.5)) * Self.rotationZ(angle) * Self.rotationX(Float.pi * 0.5) * Self.scale3(0.30 * fade, 0.30 * fade, 1.55 * (0.4 + k * 0.9))
+                addDynFX("fxPillar", MiniVoxelDrawUniforms(model: m, normalMatrix: m, tint: SIMD4(fx.tint, fade * 0.68), params: SIMD4(1.15, -2.0, 0, 0)), transParamsY: -2.0)
             case .dangerZone(let fill):
-                if let gpu = meshLibrary["fxShockRing"] {
-                    let m1 = Self.translation(SIMD3(wp.x, wp.y, 0.14)) * Self.scale3(fx.scale * 0.82, fx.scale * 0.72, 0.22)
-                    let m2 = Self.translation(SIMD3(wp.x, wp.y, 0.18)) * Self.scale3(fx.scale * 0.82 * fill, fx.scale * 0.72 * fill, 0.22)
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m1, normalMatrix: m1, tint: SIMD4(1.0, 0.24, 0.12, 0.82), params: SIMD4(1.3, 0, 0, 0))))
-                    transDraws.append((gpu, MiniVoxelDrawUniforms(model: m2, normalMatrix: m2, tint: SIMD4(1.0, 0.68, 0.20, 0.56), params: SIMD4(1.3, 0, 0, 0))))
-                }
+                let m1 = Self.translation(SIMD3(wp.x, wp.y, 0.14)) * Self.scale3(fx.scale * 0.82, fx.scale * 0.72, 0.24)
+                let m2 = Self.translation(SIMD3(wp.x, wp.y, 0.18)) * Self.scale3(fx.scale * 0.82 * fill, fx.scale * 0.72 * fill, 0.24)
+                addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: m1, normalMatrix: m1, tint: SIMD4(1.0, 0.24, 0.12, 0.82), params: SIMD4(1.3, -2.0, 0, 0)), transParamsY: -2.0)
+                addDynFX("fxShockRing", MiniVoxelDrawUniforms(model: m2, normalMatrix: m2, tint: SIMD4(1.0, 0.68, 0.20, 0.56), params: SIMD4(1.3, -2.0, 0, 0)), transParamsY: -2.0)
             }
         }
 
-        // 1. Directional Shadow Pass
+        // Pack dynamic FX batches into double-buffered GPU staging buffer for hardware instancing!
+        var totalFXInst = 0
+        for (_, list) in dynOpaqueGroups { totalFXInst += list.count }
+        for (_, list) in dynTransGroups { totalFXInst += list.count }
+        let fxSlot = fxStagingSlot
+        fxStagingSlot = (fxStagingSlot + 1) & 1
+        let fxStagingBuf = totalFXInst > 0 ? ensureFXStagingBuffer(slot: fxSlot, neededCount: totalFXInst) : nil
+        var fxWriteIdx = 0
+        let fxStride = MemoryLayout<MiniVoxelDrawUniforms>.stride
+        func packFX(_ groups: [String: [MiniVoxelDrawUniforms]]) -> [(MiniVoxelGPUMesh, Int, Int)] {
+            guard let buf = fxStagingBuf else { return [] }
+            let basePtr = buf.contents().assumingMemoryBound(to: MiniVoxelDrawUniforms.self)
+            var out: [(MiniVoxelGPUMesh, Int, Int)] = []
+            out.reserveCapacity(groups.count)
+            for (key, list) in groups {
+                guard let gpu = meshLibrary[key], !list.isEmpty else { continue }
+                let byteOffset = fxWriteIdx * fxStride
+                list.withUnsafeBufferPointer { src in
+                    if let addr = src.baseAddress {
+                        (basePtr + fxWriteIdx).update(from: addr, count: list.count)
+                    }
+                }
+                out.append((gpu, byteOffset, list.count))
+                fxWriteIdx += list.count
+            }
+            return out
+        }
+        let dynOpaqueBatches = packFX(dynOpaqueGroups)
+        let dynTransBatches = packFX(dynTransGroups)
+
+        // 1. Static Shadow Map Cache + Blit + Dynamic Actor Shadow Pass (1024×1024 indexed quads!)
+        let idxBuf = sharedQuadIndexBuf
+        let lightVP = lightProj * lightView
+        let needStaticShadow = !staticShadowValid || Self.lightMatricesDiffer(lightVP, staticShadowLightVP)
+        lastStaticShadowRebuilt = needStaticShadow
+        lastPerfLogSummary = "batches=\(staticBatches.count) fx=\(dynOpaqueBatches.count)+\(dynTransBatches.count) inst=\(totalFXInst) staticSh=\(needStaticShadow ? 1 : 0)"
+        if needStaticShadow {
+            let stPass = MTLRenderPassDescriptor()
+            stPass.depthAttachment.texture = staticShadowMap
+            stPass.depthAttachment.loadAction = .clear
+            stPass.depthAttachment.storeAction = .store
+            stPass.depthAttachment.clearDepth = 1.0
+            if let stEnc = command.makeRenderCommandEncoder(descriptor: stPass) {
+                stEnc.setDepthStencilState(depthStateWrite)
+                stEnc.setCullMode(.back)
+                stEnc.setFrontFacing(.counterClockwise)
+                stEnc.setVertexBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
+                stEnc.setRenderPipelineState(shadowInstancedPipeline)
+                for b in staticBatches {
+                    guard let vbuf = b.gpu.opaqueBuffer, b.gpu.opaqueCount > 0, let sbuf = b.shadowBuffer, b.shadowCount > 0 else { continue }
+                    stEnc.setVertexBuffer(vbuf, offset: 0, index: 0)
+                    stEnc.setVertexBuffer(sbuf, offset: 0, index: 2)
+                    drawMesh(stEnc, vertexCount: b.gpu.opaqueCount, indexed: b.gpu.opaqueIndexed, indexBuffer: idxBuf, instanceCount: b.shadowCount)
+                }
+                stEnc.endEncoding()
+            }
+            staticShadowValid = true
+            staticShadowLightVP = lightVP
+        }
+        if let blit = command.makeBlitCommandEncoder() {
+            blit.copy(from: staticShadowMap, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                      sourceSize: MTLSize(width: shadowSize, height: shadowSize, depth: 1),
+                      to: shadowMap, destinationSlice: 0, destinationLevel: 0,
+                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            blit.endEncoding()
+        }
         let shPass = MTLRenderPassDescriptor()
         shPass.depthAttachment.texture = shadowMap
-        shPass.depthAttachment.loadAction = .clear
+        shPass.depthAttachment.loadAction = .load
         shPass.depthAttachment.storeAction = .store
-        shPass.depthAttachment.clearDepth = 1.0
         if let shEnc = command.makeRenderCommandEncoder(descriptor: shPass) {
-            shEnc.setRenderPipelineState(shadowPipeline)
             shEnc.setDepthStencilState(depthStateWrite)
             shEnc.setCullMode(.back)
             shEnc.setFrontFacing(.counterClockwise)
             shEnc.setVertexBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
+            shEnc.setRenderPipelineState(shadowPipeline)
             for (gpu, var u, castShadow) in opaqueDraws where castShadow {
                 guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
                 shEnc.setVertexBuffer(buf, offset: 0, index: 0)
                 shEnc.setVertexBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
-                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+                drawMesh(shEnc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
             }
             shEnc.endEncoding()
         }
 
-        // 2. Main 3D Pass -> MeadowPostProcess
-        let depthTex = try ensureMainDepth(width: width, height: height)
-        let worldTarget = try postProcess.worldTarget(width: width, height: height)
-        let mainPass = MTLRenderPassDescriptor()
-        mainPass.colorAttachments[0].texture = worldTarget
-        mainPass.colorAttachments[0].loadAction = .dontCare
-        mainPass.colorAttachments[0].storeAction = .store
-        mainPass.depthAttachment.texture = depthTex
-        mainPass.depthAttachment.loadAction = .clear
-        mainPass.depthAttachment.storeAction = .dontCare
-        mainPass.depthAttachment.clearDepth = 1.0
+        // 2. Opaque Linear HDR MRT Pass (0.85× internal res) -> Hybrid GI -> Translucent HDR -> Fast ACES + Tilt-Shift!
+        let intW = max(16, (Int((Float(width) * renderScale).rounded()) / 2) * 2)
+        let intH = max(16, (Int((Float(height) * renderScale).rounded()) / 2) * 2)
+        let depthTex = try ensureMainDepth(width: intW, height: intH)
+        let mainPass = try hybridGI.opaqueRenderPassDescriptor(depthTexture: depthTex)
+        let giMood = VoxelGIUniforms.moodSunAndExposure(lightingMood)
+        let giU = VoxelGIUniforms(
+            viewProj: viewProj,
+            invViewProj: simd_inverse(viewProj),
+            lightViewProj: lightVP,
+            cameraPos: SIMD4(AutoChessCombatProjection.eye, fogDensity),
+            sunDirTime: SIMD4(sunDir, time),
+            sunColorStrength: SIMD4(giMood.sunLinear, giMood.godRay),
+            skyTop: SIMD4(VoxelGIUniforms.linearizeSRGB(skyTop), 68.0),
+            skyHorizon: SIMD4(VoxelGIUniforms.linearizeSRGB(skyHorizon), lightingMood),
+            giParams: SIMD4(giMood.giBounce, 0.85, giMood.exposure, 0),
+            texSize: SIMD4(Float(intW), Float(intH), Float(max(8, (intW + 3) / 4)), Float(max(8, (intH + 3) / 4)))
+        )
 
         guard let enc = command.makeRenderCommandEncoder(descriptor: mainPass) else {
             throw ShadowLabError.setup("无法创建 Mini-Game 3D 主通道")
@@ -1393,36 +1968,90 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: terrainVertexCount)
         }
 
-        enc.setRenderPipelineState(opaquePipeline)
         enc.setDepthStencilState(depthStateWrite)
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
         enc.setVertexBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
         enc.setFragmentBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
         enc.setFragmentTexture(shadowMap, index: 0)
+        enc.setRenderPipelineState(opaqueInstancedPipeline)
+        for b in staticBatches {
+            guard let vbuf = b.gpu.opaqueBuffer, b.gpu.opaqueCount > 0, let obuf = b.opaqueBuffer, b.opaqueCount > 0 else { continue }
+            enc.setVertexBuffer(vbuf, offset: 0, index: 0)
+            enc.setVertexBuffer(obuf, offset: 0, index: 2)
+            enc.setFragmentBuffer(obuf, offset: 0, index: 2)
+            drawMesh(enc, vertexCount: b.gpu.opaqueCount, indexed: b.gpu.opaqueIndexed, indexBuffer: idxBuf, instanceCount: b.opaqueCount)
+        }
+        if let fxStagingBuf {
+            for (gpu, offset, count) in dynOpaqueBatches {
+                guard let vbuf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                enc.setVertexBuffer(vbuf, offset: 0, index: 0)
+                enc.setVertexBuffer(fxStagingBuf, offset: offset, index: 2)
+                enc.setFragmentBuffer(fxStagingBuf, offset: offset, index: 2)
+                drawMesh(enc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf, instanceCount: count)
+            }
+        }
 
+        enc.setRenderPipelineState(opaquePipeline)
         for (gpu, var u, _) in opaqueDraws {
             guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+            drawMesh(enc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
         }
 
-        enc.setRenderPipelineState(translucentPipeline)
-        enc.setDepthStencilState(depthStateReadOnly)
-        enc.setCullMode(.back)
-        for (gpu, var u) in transDraws {
-            guard let buf = gpu.translucentBuffer, gpu.translucentCount > 0 else { continue }
-            enc.setVertexBuffer(buf, offset: 0, index: 0)
-            enc.setVertexBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
-            enc.setFragmentBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.translucentCount)
-        }
         enc.endEncoding()
 
-        let vp = MeadowViewport(size: CGSize(width: width, height: height), center: CGPoint(x: 640, y: 360), scale: 1.0)
-        try postProcess.encode(command: command, target: finalPass, camera: vp, time: TimeInterval(time))
+        hybridGI.encodeGIPasses(command: command, depthTexture: depthTex, shadowMap: shadowMap, uniforms: giU)
+
+        let trPass = hybridGI.translucentRenderPassDescriptor(depthTexture: depthTex)
+        if let trEnc = command.makeRenderCommandEncoder(descriptor: trPass) {
+            trEnc.setDepthStencilState(depthStateReadOnly)
+            trEnc.setCullMode(.back)
+            trEnc.setFrontFacing(.counterClockwise)
+            trEnc.setVertexBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
+            trEnc.setFragmentBytes(&frameU, length: MemoryLayout<MiniVoxelFrameUniforms>.stride, index: 1)
+            trEnc.setFragmentTexture(shadowMap, index: 0)
+            trEnc.setRenderPipelineState(translucentInstancedPipeline)
+            for b in staticBatches {
+                guard let vbuf = b.gpu.translucentBuffer, b.gpu.translucentCount > 0, let tbuf = b.translucentBuffer, b.translucentCount > 0 else { continue }
+                trEnc.setVertexBuffer(vbuf, offset: 0, index: 0)
+                trEnc.setVertexBuffer(tbuf, offset: 0, index: 2)
+                trEnc.setFragmentBuffer(tbuf, offset: 0, index: 2)
+                drawMesh(trEnc, vertexCount: b.gpu.translucentCount, indexed: b.gpu.translucentIndexed, indexBuffer: idxBuf, instanceCount: b.translucentCount)
+            }
+            if let fxStagingBuf {
+                for (gpu, offset, count) in dynTransBatches {
+                    guard let vbuf = gpu.translucentBuffer, gpu.translucentCount > 0 else { continue }
+                    trEnc.setVertexBuffer(vbuf, offset: 0, index: 0)
+                    trEnc.setVertexBuffer(fxStagingBuf, offset: offset, index: 2)
+                    trEnc.setFragmentBuffer(fxStagingBuf, offset: offset, index: 2)
+                    drawMesh(trEnc, vertexCount: gpu.translucentCount, indexed: gpu.translucentIndexed, indexBuffer: idxBuf, instanceCount: count)
+                }
+            }
+            trEnc.setRenderPipelineState(translucentPipeline)
+            for (gpu, var u) in transDraws {
+                guard let buf = gpu.translucentBuffer, gpu.translucentCount > 0 else { continue }
+                trEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                trEnc.setVertexBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
+                trEnc.setFragmentBytes(&u, length: MemoryLayout<MiniVoxelDrawUniforms>.stride, index: 2)
+                drawMesh(trEnc, vertexCount: gpu.translucentCount, indexed: gpu.translucentIndexed, indexBuffer: idxBuf)
+            }
+            trEnc.endEncoding()
+        }
+
+        try hybridGI.encodeFastPostComposite(
+            command: command,
+            finalPass: finalPass,
+            outputWidth: width,
+            outputHeight: height,
+            depthTexture: depthTex,
+            uniforms: giU,
+            postSettings: postProcess.settings,
+            time: time,
+            applyPostProcess: true
+        )
     }
 
     func renderOffscreenSnapshot(width: Int = 1280, height: Int = 720, time: Float = 1.6) throws -> UIImage {
@@ -1438,10 +2067,23 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         cmd.commit()
         cmd.waitUntilCompleted()
         if let err = cmd.error { throw err }
+        let gpuMs = max(0, (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0)
+        print(String(format: "[VoxelPerf] MiniGame(%@) GPU: %.2f ms (%@)", activePreset.signature, gpuMs, lastPerfLogSummary))
 
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         bytes.withUnsafeMutableBytes { raw in
             target.getBytes(raw.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+
+        if ProcessInfo.processInfo.environment["VOXEL_PERF_WARM"] == "1",
+           let warmCmd = queue.makeCommandBuffer() {
+            let warmPass = MTLRenderPassDescriptor()
+            warmPass.colorAttachments[0].texture = target
+            try? encodeFrame(command: warmCmd, finalPass: warmPass, width: width, height: height, time: time, useSmoothing: false)
+            warmCmd.commit()
+            warmCmd.waitUntilCompleted()
+            let warmMs = max(0, (warmCmd.gpuEndTime - warmCmd.gpuStartTime) * 1000.0)
+            print(String(format: "[VoxelPerfWarm] MiniGame(%@) GPU: %.2f ms (%@)", activePreset.signature, warmMs, lastPerfLogSummary))
         }
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cg = CGImage(
@@ -1651,7 +2293,7 @@ struct MiniGameVoxelBackdrop: View {
                 MiniGameVoxelHero(id: "c", style: h3, screenPos: CGPoint(x: 290, y: 545), actionProgress: 0.35),
                 MiniGameVoxelHero(id: "d", style: h4, screenPos: CGPoint(x: 495, y: 545), actionProgress: 0.0)
             ],
-            monsters: [MiniGameVoxelMonster(id: "boss", species: "ruinDragon", screenPos: CGPoint(x: 940, y: 565), scale: 0.56, isBoss: true, shieldActive: true, shieldScale: 0.54, actionProgress: 0.3)],
+            monsters: [MiniGameVoxelMonster(id: "boss", species: "ruinDragon", screenPos: CGPoint(x: 915, y: 558), scale: 0.50, isBoss: true, shieldActive: true, shieldScale: 0.50, actionProgress: 0.3)],
             projectiles: [VoxelCombatProjectileActor(id: "p1", from: CGPoint(x: 440, y: 460), to: CGPoint(x: 890, y: 430), progress: 0.52, arcWorldZ: 2.6, tint: SIMD3(1, 0.85, 0.3), isOrb: false, scale: 0.45)],
             effects: [MiniGameVoxelFX(id: "s1", style: .slashArc(dir: 1), screenPos: CGPoint(x: 860, y: 465), worldZ: 2.8, progress: 0.32, tint: SIMD3(1, 0.86, 0.38), scale: 1.4)]
         ), time: 1.6), "01_minigame_boss_raid.png")
@@ -1716,7 +2358,7 @@ struct MiniGameVoxelBackdrop: View {
         save(MiniGameVoxelStageController.renderOffscreenSnapshot(snapshot: MiniGameVoxelSnapshot(
             preset: .trialTower(.emberSanctum),
             heroes: [MiniGameVoxelHero(id: "t1", style: h4, screenPos: CGPoint(x: 330, y: 505), actionProgress: 0.35), MiniGameVoxelHero(id: "t2", style: h2, screenPos: CGPoint(x: 245, y: 455), actionProgress: 0.5)],
-            monsters: [MiniGameVoxelMonster(id: "tm1", species: "ruinDragon", screenPos: CGPoint(x: 920, y: 550), scale: 0.54, isBoss: true, shieldActive: true, shieldScale: 0.50)],
+            monsters: [MiniGameVoxelMonster(id: "tm1", species: "ruinDragon", screenPos: CGPoint(x: 900, y: 548), scale: 0.50, isBoss: true, shieldActive: true, shieldScale: 0.48)],
             effects: [MiniGameVoxelFX(id: "b1", style: .breathCone(dir: -1), screenPos: CGPoint(x: 780, y: 430), worldZ: 2.8, progress: 0.38, tint: SIMD3(1, 0.42, 0.12), scale: 1.0)]
         ), time: 1.6), "08_tower_f08_ember.png")
 
@@ -1724,7 +2366,7 @@ struct MiniGameVoxelBackdrop: View {
         save(MiniGameVoxelStageController.renderOffscreenSnapshot(snapshot: MiniGameVoxelSnapshot(
             preset: .trialTower(.frostSanctum),
             heroes: [MiniGameVoxelHero(id: "t1", style: h1, screenPos: CGPoint(x: 350, y: 505)), MiniGameVoxelHero(id: "t2", style: h3, screenPos: CGPoint(x: 250, y: 465), actionProgress: 0.45)],
-            monsters: [MiniGameVoxelMonster(id: "tm1", species: "frostPhoenix", screenPos: CGPoint(x: 920, y: 545), scale: 0.50, isBoss: true, shieldActive: true, shieldTint: SIMD4(0.45, 0.92, 1.0, 0.85), shieldScale: 0.48)]
+            monsters: [MiniGameVoxelMonster(id: "tm1", species: "frostPhoenix", screenPos: CGPoint(x: 872, y: 538), scale: 0.46, isBoss: true, shieldActive: true, shieldTint: SIMD4(0.45, 0.92, 1.0, 0.85), shieldScale: 0.46)]
         ), time: 1.6), "09_tower_f09_frost.png")
 
         // 10 Monster Brawl Colosseum (Floating 3D island, shrinking molten rim, meteors, power-ups, ring-out!)
@@ -1786,7 +2428,7 @@ struct MiniGameVoxelBackdrop: View {
         save(MiniGameVoxelStageController.renderOffscreenSnapshot(snapshot: MiniGameVoxelSnapshot(
             preset: .trialTower(.astralSanctum),
             heroes: [MiniGameVoxelHero(id: "t1", style: h3, screenPos: CGPoint(x: 340, y: 500), actionProgress: 0.42), MiniGameVoxelHero(id: "t2", style: h1, screenPos: CGPoint(x: 450, y: 525), actionProgress: 0.3)],
-            monsters: [MiniGameVoxelMonster(id: "tm1", species: "eclipseBehemoth", screenPos: CGPoint(x: 920, y: 550), scale: 0.56, isBoss: true, shieldActive: true, shieldTint: SIMD4(0.76, 0.42, 1.0, 0.85), shieldScale: 0.52)]
+            monsters: [MiniGameVoxelMonster(id: "tm1", species: "eclipseBehemoth", screenPos: CGPoint(x: 900, y: 548), scale: 0.52, isBoss: true, shieldActive: true, shieldTint: SIMD4(0.76, 0.42, 1.0, 0.85), shieldScale: 0.50)]
         ), time: 1.6), "12_tower_f10_astral.png")
 
         exit(0)

@@ -1351,6 +1351,25 @@ final class AutoChessBattleChoreographer: ObservableObject {
         }
     }
 
+    func triggerQuizShieldCrack(laneIndex: Int, gainedScore: Int, bossSpecies: String) {
+        let now = Date()
+        let bPos = bossPositions[laneIndex] ?? CGPoint(x: 960, y: 500)
+        triggerShake(amplitude: 4.0, now: now)
+        triggerFlash(color: .cyan, alpha: 0.16, now: now)
+        appendFX(clipID: "boss_shield_hit", anchor: CGPoint(x: bPos.x - 66, y: bPos.y - 68), scale: 1.9, direction: 1, target: bPos, now: now)
+        spawnNumber("破盾 +\(gainedScore)", at: CGPoint(x: bPos.x, y: bPos.y - 122), kind: .shield, rank: 2, now: now)
+    }
+
+    func triggerSquadReviveBanner() {
+        let now = Date()
+        triggerShake(amplitude: 5.0, now: now)
+        triggerFlash(color: .yellow, alpha: 0.25, now: now)
+        for u in units where u.isHero {
+            appendFX(clipID: "holy_blessing_17", anchor: CGPoint(x: u.x, y: u.y), scale: 2.1, now: now)
+            spawnNumber("满血复活!", at: CGPoint(x: u.x, y: u.y - 88), kind: .heal, rank: 2, now: now)
+        }
+    }
+
     func triggerQuizShieldRebound(laneIndex: Int, bossSpecies: String, stunnedIDs: [String]) {
         let now = Date()
         bossCastAt[laneIndex] = now

@@ -758,6 +758,7 @@ private struct AutoChessStageObservedCanvas: View {
     let staticWorldBackdropOverride: UIImage?
     let staticCombatBackdropOverride: UIImage?
     let staticCombatCameraOverride: VoxelCombatCamera?
+    @State private var slotFrames: [AutoChessSlotAnchorKey: CGRect] = [:]
 
     var body: some View {
         ZStack {
@@ -809,6 +810,8 @@ private struct AutoChessStageObservedCanvas: View {
                         case .mapSkill(let teamIdx, let skill):
                             let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIdx) : "全班"
                             return "\(tName) · \(skill.title)"
+                        case .postBattle(let mode):
+                            return mode == .revive ? "全班 · 答题复活挑战" : "全班 · 战后高阶加奖"
                         case nil:
                             return "破盾验收题"
                         }
@@ -818,7 +821,10 @@ private struct AutoChessStageObservedCanvas: View {
                         stars: autoChess.quizStars,
                         showAnswer: autoChess.quizShowAnswer,
                         headerTitle: contextTitle,
-                        startedAt: autoChess.quizStartedAt
+                        startedAt: autoChess.quizStartedAt,
+                        timerDuration: autoChess.quizTimerEnabled ? autoChess.quizQuestionDuration : nil,
+                        timerStartedAt: autoChess.quizTimerStartedAt,
+                        progressBar: autoChess.activeQuizProgressSnapshot
                     )
                 }
 
@@ -833,17 +839,44 @@ private struct AutoChessStageObservedCanvas: View {
                     AutoChessSettlementOverlay(engine: eng)
                 }
 
-                // Floating micro toast (shifts cleanly below team race strip & yields to interference banner!)
-                if let toast = autoChess.recentToast, choreographer.activeInterTeamBanner == nil {
+                // Prominent 3D rotating loot showcase & exact slot-flight overlay (replaces verbose text!)
+                if !autoChess.activeLootFlies.isEmpty {
+                    AutoChessLootFlyOverlay(
+                        items: autoChess.activeLootFlies,
+                        engine: eng,
+                        catalog: autoChess.catalog,
+                        slotFrames: slotFrames
+                    )
+                    .zIndex(900)
+                    .allowsHitTesting(false)
+                }
+
+                // Floating micro toast (yields to loot-fly animations & inter-team banners!)
+                if autoChess.activeLootFlies.isEmpty, let toast = autoChess.recentToast, choreographer.activeInterTeamBanner == nil {
                     let hasTeamRaceBar = state.config.mode.isTeamMode && battle?.kind == .standardWave && (battle?.lanes.count ?? 0) >= 2
+                    let cleanText = StorybookUI.stripLeadingEmoji(toast.text)
                     VStack {
-                        Text(toast.text)
-                            .font(.system(size: 16, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18).padding(.vertical, 6)
-                            .background(toast.tint.opacity(0.92), in: Capsule())
-                            .shadow(color: .black.opacity(0.4), radius: 8, y: 4)
-                            .padding(.top, hasTeamRaceBar ? 114 : 74)
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(StorybookUI.bronzeRim)
+                            Text(cleanText)
+                                .font(.system(size: 15, weight: .heavy, design: .rounded))
+                                .foregroundStyle(StorybookUI.parchmentTop)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 18).padding(.vertical, 6)
+                        .background(
+                            LinearGradient(
+                                colors: [toast.tint.opacity(0.92), StorybookUI.woodBottom.opacity(0.92)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.5))
+                        .overlay(Capsule().inset(by: 2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 4)
+                        .padding(.top, hasTeamRaceBar ? 86 : 70)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -853,6 +886,8 @@ private struct AutoChessStageObservedCanvas: View {
             }
         }
         .frame(width: 1280, height: 720)
+        .coordinateSpace(name: "autoChessStage")
+        .onPreferenceChange(AutoChessSlotFramesKey.self) { slotFrames = $0 }
         .clipped()
     }
 
@@ -900,11 +935,8 @@ private struct AutoChessStageObservedCanvas: View {
                     )
                 }
 
-                // Live Team Race Headers & Solo Synergy Rail (3D dividers already rendered inside Metal!)
-                if let battle, isTeam, battle.kind == .standardWave, battle.lanes.count >= 2 {
-                    teamRaceHeaderStrip(engine: eng, battle: battle)
-                        .zIndex(790)
-                } else if !isTeam {
+                // Solo Synergy Rail (team race progress is now integrated directly into the compact single-bar topHUD!)
+                if !isTeam {
                     HStack(alignment: .top, spacing: 10) {
                         synergyRail(synergies: eng.activeSynergies(forTeam: 0))
                         if let lane = battle?.lanes.first {
@@ -914,25 +946,36 @@ private struct AutoChessStageObservedCanvas: View {
                         Spacer()
                     }
                     .padding(.leading, 14)
-                    .padding(.top, 74)
+                    .padding(.top, 72)
                     .zIndex(790)
                 }
 
                 // Live Cross-Team Interference Drama Banner
                 if let banner = choreographer.activeInterTeamBanner,
                    now.timeIntervalSince(banner.at) < 4.0 {
+                    let cleanBanner = StorybookUI.stripLeadingEmoji(banner.text)
                     VStack {
-                        Text(banner.text)
-                            .font(.system(size: 18, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 22).padding(.vertical, 8)
-                            .background(
-                                LinearGradient(colors: [Color.orange.opacity(0.94), Color.red.opacity(0.92)], startPoint: .leading, endPoint: .trailing),
-                                in: Capsule()
-                            )
-                            .overlay(Capsule().stroke(Color.yellow, lineWidth: 2))
-                            .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
-                            .padding(.top, 114)
+                        HStack(spacing: 8) {
+                            Image(systemName: banner.text.contains("全垒打") ? "flame.fill" : "bolt.fill")
+                                .font(.system(size: 16, weight: .black))
+                                .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.42))
+                            Text(cleanBanner)
+                                .font(.system(size: 16.5, weight: .black, design: .rounded))
+                                .foregroundStyle(StorybookUI.parchmentTop)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 22).padding(.vertical, 7)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(red: 0.72, green: 0.24, blue: 0.14).opacity(0.96), Color(red: 0.42, green: 0.12, blue: 0.10).opacity(0.96)],
+                                startPoint: .top, endPoint: .bottom
+                            ),
+                            in: Capsule()
+                        )
+                        .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.9))
+                        .overlay(Capsule().inset(by: 2.2).stroke(StorybookUI.innerHighlight, lineWidth: 0.8))
+                        .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
+                        .padding(.top, 86)
                         Spacer()
                     }
                     .allowsHitTesting(false)
@@ -1673,44 +1716,56 @@ private struct AutoChessStageObservedCanvas: View {
         let hasExposed = lane.unitPositions.values.contains { $0.motion == .exposed }
         let hasAdvancingMelee = lane.unitPositions.values.contains { $0.isMelee && $0.motion == .advancing }
         if lane.frontlineHolding {
-            Text(compact ? "🛡稳" : "🛡 前排稳固 · 后排+12%")
-                .font(.system(size: compact ? 10 : 12, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, compact ? 6 : 10)
-                .padding(.vertical, compact ? 2 : 4)
-                .background(Color(red: 0.12, green: 0.56, blue: 0.44).opacity(0.88), in: Capsule())
-                .overlay(Capsule().stroke(Color.mint.opacity(0.85), lineWidth: 1))
+            HStack(spacing: compact ? 2 : 4) {
+                Image(systemName: "shield.fill")
+                    .font(.system(size: compact ? 8.5 : 10.5, weight: .bold))
+                Text(compact ? "稳" : "前排稳固 · 后排+12%")
+                    .font(.system(size: compact ? 9.5 : 11.5, weight: .black, design: .rounded))
+            }
+            .foregroundStyle(StorybookUI.parchmentTop)
+            .padding(.horizontal, compact ? 5 : 9)
+            .padding(.vertical, compact ? 1.5 : 3.5)
+            .background(Color(red: 0.14, green: 0.48, blue: 0.36).opacity(0.90), in: Capsule())
+            .overlay(Capsule().stroke(Color(red: 0.56, green: 0.88, blue: 0.72).opacity(0.80), lineWidth: 1))
         } else if hasExposed {
-            Text(compact ? "⚠露" : "⚠ 后排受压 · 输出-25%")
-                .font(.system(size: compact ? 10 : 12, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, compact ? 6 : 10)
-                .padding(.vertical, compact ? 2 : 4)
-                .background(Color(red: 0.80, green: 0.28, blue: 0.14).opacity(0.92), in: Capsule())
-                .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.2))
+            HStack(spacing: compact ? 2 : 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: compact ? 8.5 : 10.5, weight: .bold))
+                Text(compact ? "露" : "后排受压 · 输出-25%")
+                    .font(.system(size: compact ? 9.5 : 11.5, weight: .black, design: .rounded))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, compact ? 5 : 9)
+            .padding(.vertical, compact ? 1.5 : 3.5)
+            .background(Color(red: 0.76, green: 0.24, blue: 0.14).opacity(0.92), in: Capsule())
+            .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.1))
         } else if hasAdvancingMelee && !compact {
-            Text("⚔ 前排冲锋接敌中…")
-                .font(.system(size: 12, weight: .black, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Color(red: 0.72, green: 0.46, blue: 0.12).opacity(0.88), in: Capsule())
-                .overlay(Capsule().stroke(Color.orange.opacity(0.85), lineWidth: 1))
+            HStack(spacing: 4) {
+                Image(systemName: "flame.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                Text("前排冲锋接敌中…")
+                    .font(.system(size: 11.5, weight: .black, design: .rounded))
+            }
+            .foregroundStyle(StorybookUI.parchmentTop)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3.5)
+            .background(StorybookUI.woodSurface, in: Capsule())
+            .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.85), lineWidth: 1))
         }
     }
 
-    private func roleGlyph(for pose: AutoChessUnitPose) -> String {
-        if pose.row == .front { return "🛡" }
-        if pose.isMelee { return "⚔" }
+    private func roleSymbol(for pose: AutoChessUnitPose) -> String {
+        if pose.row == .front { return "shield.fill" }
+        if pose.isMelee { return "flame.fill" }
         switch pose.classID {
         case "ranger", "windstalker", "scout" where pose.isHero:
-            return "🏹"
+            return "arrow.up.right"
         default:
-            return pose.species == "goblinArcher" || pose.species == "stingWasp" || pose.species == "acornBandit" ? "🏹" : "✦"
+            return pose.species == "goblinArcher" || pose.species == "stingWasp" || pose.species == "acornBandit" ? "arrow.up.right" : "sparkles"
         }
     }
 
-    // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering)
+    // MARK: - Ground Combat Entities (Strict footY zIndex Depth Ordering + Y-Axis Declutter)
 
     @ViewBuilder
     private func groundCombatEntities(engine eng: AutoChessEngine, battle: AutoChessBattleState, camera: VoxelCombatCamera, now: Date) -> some View {
@@ -1718,47 +1773,82 @@ private struct AutoChessStageObservedCanvas: View {
         let heroesByID = Dictionary(uniqueKeysWithValues: eng.state.heroes.map { ($0.id, $0) })
         let camScale = camera.screenScaleFactor()
         let t = now.timeIntervalSinceReferenceDate
+        let isThreeTeam = battle.lanes.count >= 3
+
+        // Pre-pass: compute foot positions & resolve vertical label overlaps cleanly
+        let unitFootPos: [String: (drawX: CGFloat, drawY: CGFloat, screenFoot: CGPoint)] = {
+            var map: [String: (CGFloat, CGFloat, CGPoint)] = [:]
+            for pose in choreographer.units {
+                let isRangerClass = (pose.classID == "ranger" || pose.classID == "windstalker" || pose.classID == "scout") && pose.isHero
+                let lungeDx: CGFloat = {
+                    guard let lAt = pose.lungeAt else { return 0 }
+                    let age = now.timeIntervalSince(lAt)
+                    guard age >= 0 else { return 0 }
+                    if pose.isMelee {
+                        guard age < 0.46 else { return 0 }
+                        let p = age / 0.46
+                        if p < 0.28 { return -pose.facing * CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale }
+                        if p < 0.55 { let s = (p - 0.28) / 0.27; return pose.facing * CGFloat(-12.0 + s * 56.0) * pose.scale }
+                        let r = (p - 0.55) / 0.45
+                        return pose.facing * CGFloat(44.0 * (1.0 - r * r)) * pose.scale
+                    } else {
+                        guard age < 0.48 else { return 0 }
+                        let env = CGFloat(sin((age / 0.48) * .pi))
+                        return pose.facing * env * (isRangerClass ? -12.0 : 14.0) * pose.scale
+                    }
+                }()
+                let lane = battle.lanes.first(where: { $0.laneIndex == pose.laneIndex })
+                let heroAlive = lane?.heroVitals[pose.ownerID]?.alive ?? true
+                let swayX: CGFloat = (!pose.isMelee && !pose.isMoving && heroAlive)
+                    ? CGFloat(sin(t * 1.9 + Double(pose.meleeSlotIndex) * 1.7 + Double(pose.homeY * 0.05))) * 3.5 * pose.scale
+                    : 0
+                let dx = pose.x + lungeDx + swayX
+                let dy = pose.y
+                let sf = camera.projectLogical(CGPoint(x: dx, y: dy))
+                map[pose.id] = (dx, dy, sf)
+            }
+            return map
+        }()
+
+        let adjustedLabelY: [String: CGFloat] = {
+            var entries: [(id: String, x: CGFloat, y: CGFloat, isHero: Bool)] = choreographer.units.compactMap { pose in
+                guard let info = unitFootPos[pose.id] else { return nil }
+                let baseY = info.screenFoot.y + (pose.isHero ? 14 : 11) * pose.scale * camScale
+                return (pose.id, info.screenFoot.x, baseY, pose.isHero)
+            }
+            entries.sort { $0.y < $1.y }
+            var placed: [(x: CGFloat, y: CGFloat, isHero: Bool)] = []
+            var result: [String: CGFloat] = [:]
+            for e in entries {
+                var py = e.y
+                for p in placed {
+                    let xThresh: CGFloat = (e.isHero || p.isHero) ? 88 : 56
+                    if abs(e.x - p.x) < xThresh && abs(py - p.y) < 18 {
+                        py = p.y + 18
+                    }
+                }
+                py = min(700, py)
+                placed.append((e.x, py, e.isHero))
+                result[e.id] = py
+            }
+            return result
+        }()
 
         // 1. Heroes & Grounded Minions
         ForEach(choreographer.units) { pose in
             let lane = battle.lanes.first(where: { $0.laneIndex == pose.laneIndex })
             let vital = lane?.heroVitals[pose.ownerID]
             let heroAlive = vital?.alive ?? true
-            let isRangerClass = (pose.classID == "ranger" || pose.classID == "windstalker" || pose.classID == "scout") && pose.isHero
-            let lungeDx: CGFloat = {
-                guard let lAt = pose.lungeAt else { return 0 }
-                let age = now.timeIntervalSince(lAt)
-                guard age >= 0 else { return 0 }
-                if pose.isMelee {
-                    guard age < 0.46 else { return 0 }
-                    let p = age / 0.46
-                    if p < 0.28 {
-                        return -pose.facing * CGFloat(sin((p / 0.28) * .pi * 0.5)) * 12.0 * pose.scale
-                    } else if p < 0.55 {
-                        let s = (p - 0.28) / 0.27
-                        return pose.facing * CGFloat(-12.0 + s * 56.0) * pose.scale
-                    } else {
-                        let r = (p - 0.55) / 0.45
-                        return pose.facing * CGFloat(44.0 * (1.0 - r * r)) * pose.scale
-                    }
-                } else {
-                    guard age < 0.48 else { return 0 }
-                    let env = CGFloat(sin((age / 0.48) * .pi))
-                    return pose.facing * env * (isRangerClass ? -12.0 : 14.0) * pose.scale
-                }
-            }()
-            let swayX: CGFloat = (!pose.isMelee && !pose.isMoving && heroAlive)
-                ? CGFloat(sin(t * 1.9 + Double(pose.meleeSlotIndex) * 1.7 + Double(pose.homeY * 0.05))) * 3.5 * pose.scale
-                : 0
-            let drawX = pose.x + lungeDx + swayX
-            let drawY = pose.y
-            let screenFoot = camera.projectLogical(CGPoint(x: drawX, y: drawY))
-            let badgeGlyph = roleGlyph(for: pose)
+            let footInfo = unitFootPos[pose.id] ?? (pose.x, pose.y, camera.projectLogical(CGPoint(x: pose.x, y: pose.y)))
+            let drawX = footInfo.drawX
+            let drawY = footInfo.drawY
+            let screenFoot = footInfo.screenFoot
+            let pillY = adjustedLabelY[pose.id] ?? (screenFoot.y + 14 * pose.scale * camScale)
+            let sym = roleSymbol(for: pose)
 
             if pose.isHero, let hero = heroesByID[pose.ownerID],
                let heroIdx = eng.state.heroes.firstIndex(where: { $0.id == hero.id }) {
                 let alive = heroAlive
-                let starScale: CGFloat = 1.0 + CGFloat(hero.star - 1) * 0.06
                 let giantMult: CGFloat = (alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0) ? 1.30 : 1.0
                 let hopZ: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.58 : 0.26) * Double(pose.scale)) : 0
                 let heroHeadZ: Float = 20.5 * (0.23 * Float(pose.scale) * Float(1.0 + Float(hero.star - 1) * 0.05) * Float(giantMult)) + hopZ + 0.35
@@ -1768,53 +1858,65 @@ private struct AutoChessStageObservedCanvas: View {
                     : MiniGamePalette.side(heroIdx)
                 let isMVP = hero.id == mvpID && hero.personalScore > 0
                 let rage = vital?.rageMark ?? hero.rageMark
-                let forgeTotal = hero.forgeLevels.values.reduce(0, +)
                 let isGiantHero = alive && pose.isMelee && (lane?.giantBoostRemaining ?? 0) > 0
 
-                // Unified OVERHEAD HP Bar + Cyan Shield + Status Badges right above hero head!
+                // Unified OVERHEAD HP Bar + Cyan Shield + SF Symbol Status Badges right above hero head!
                 VStack(spacing: 2 * pose.scale) {
                     HStack(spacing: 3) {
                         if hero.reachedPersonalGoal || isMVP {
-                            Text("👑").font(.system(size: 13 * pose.scale))
+                            Image(systemName: "crown.fill")
+                                .font(.system(size: 11 * pose.scale, weight: .bold))
+                                .foregroundStyle(MiniGamePalette.goldBright)
+                                .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         }
                         if alive && pose.motion == .exposed {
-                            Text("⚠受压")
-                                .font(.system(size: 8.5 * pose.scale, weight: .black))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4.5).padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.95), in: Capsule())
+                            HStack(spacing: 2) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                Text("受压")
+                            }
+                            .font(.system(size: 8.5 * pose.scale, weight: .black))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
+                            .background(Color(red: 0.80, green: 0.28, blue: 0.12).opacity(0.95), in: Capsule())
                         }
                         if isGiantHero {
-                            Text("🍄巨化")
-                                .font(.system(size: 8.5 * pose.scale, weight: .black))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4.5).padding(.vertical, 1)
-                                .background(Color.orange, in: Capsule())
+                            HStack(spacing: 2) {
+                                Image(systemName: "arrow.up.circle.fill")
+                                Text("巨化")
+                            }
+                            .font(.system(size: 8.5 * pose.scale, weight: .black))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
+                            .background(Color(red: 0.85, green: 0.45, blue: 0.10), in: Capsule())
                         }
                         if rage {
-                            Text("🔥蓄怒")
-                                .font(.system(size: 8.5 * pose.scale, weight: .black))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4.5).padding(.vertical, 1)
-                                .background(Color.red, in: Capsule())
+                            HStack(spacing: 2) {
+                                Image(systemName: "flame.fill")
+                                Text("蓄怒")
+                            }
+                            .font(.system(size: 8.5 * pose.scale, weight: .black))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5).padding(.vertical, 1.2)
+                            .background(Color(red: 0.82, green: 0.18, blue: 0.18), in: Capsule())
                         }
                     }
                     if let vital {
-                        let barW = max(56, 82 * pose.scale)
+                        let barW = max(60, 86 * pose.scale)
+                        let barH = 7.5 * pose.scale
                         let hpFrac = CGFloat(vital.hp) / CGFloat(max(1, vital.maxHP))
                         let shieldFrac = min(1.0, CGFloat(vital.shield) / CGFloat(max(1, vital.maxHP)))
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.black.opacity(0.76)).frame(width: barW, height: 6.5 * pose.scale)
+                            Capsule().fill(Color(red: 0.12, green: 0.09, blue: 0.08).opacity(0.86)).frame(width: barW, height: barH)
                             Capsule()
-                                .fill(alive ? (hpFrac <= 0.25 ? Color.orange : Color.green) : Color.red)
-                                .frame(width: max(0, barW * hpFrac), height: 6.5 * pose.scale)
+                                .fill(alive ? (hpFrac <= 0.25 ? Color.orange : Color(red: 0.26, green: 0.78, blue: 0.40)) : Color.red)
+                                .frame(width: max(0, barW * hpFrac), height: barH)
                             if vital.shield > 0 && alive {
                                 Capsule()
-                                    .fill(Color.cyan.opacity(0.94))
-                                    .frame(width: max(3, barW * shieldFrac), height: 2.6 * pose.scale)
-                                    .offset(y: -2.0 * pose.scale)
+                                    .fill(StorybookUI.auroraCyan.opacity(0.95))
+                                    .frame(width: max(3, barW * shieldFrac), height: 2.8 * pose.scale)
+                                    .offset(y: -2.2 * pose.scale)
                             }
-                            Capsule().stroke(Color.white.opacity(0.45), lineWidth: 0.7).frame(width: barW, height: 6.5 * pose.scale)
+                            Capsule().stroke(StorybookUI.bronzeRim.opacity(0.55), lineWidth: 0.8).frame(width: barW, height: barH)
                         }
                         .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
                     }
@@ -1822,35 +1924,51 @@ private struct AutoChessStageObservedCanvas: View {
                 .position(x: headPt.x, y: max(112, headPt.y - 6 * camScale))
                 .zIndex(Double(drawY) + 0.2)
 
-                // Compact Foot Nameplate Pill cleanly below hero boots (never covers body or HP bar!)
-                HStack(spacing: 3) {
-                    Text(badgeGlyph)
-                        .font(.system(size: 9 * pose.scale))
+                // Enlarged Storybook Walnut Foot Nameplate Pill (crisp 3–6m classroom legibility!)
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(teamColor)
+                        .frame(width: 4, height: isThreeTeam ? 11 : 13)
+                    Image(systemName: sym)
+                        .font(.system(size: isThreeTeam ? 8.5 : 9.5, weight: .bold))
+                        .foregroundStyle(StorybookUI.bronzeRim)
                     Text(hero.name)
-                        .font(.system(size: 10.5 * pose.scale, weight: .heavy, design: .rounded))
+                        .font(.system(size: isThreeTeam ? 11 : 13, weight: .heavy, design: .rounded))
+                        .foregroundStyle(StorybookUI.parchmentTop)
                         .lineLimit(1)
-                    Text("★\(hero.personalScore)")
-                        .font(.system(size: 9.5 * pose.scale, weight: .black, design: .rounded))
-                        .foregroundStyle(MiniGamePalette.goldBright)
-                    if hero.batteries > 0 {
-                        Text("⚡\(hero.batteries)")
-                            .font(.system(size: 8.5 * pose.scale, weight: .black))
-                            .foregroundStyle(.yellow)
+                    HStack(spacing: 1.5) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: isThreeTeam ? 8 : 9, weight: .bold))
+                        Text("\(hero.personalScore)")
+                            .font(.system(size: isThreeTeam ? 10 : 11, weight: .black, design: .rounded))
+                            .monospacedDigit()
                     }
-                    if forgeTotal > 0 {
-                        Text("+\(forgeTotal)")
-                            .font(.system(size: 8.5 * pose.scale, weight: .black))
-                            .foregroundStyle(.cyan)
+                    .foregroundStyle(MiniGamePalette.goldBright)
+                    if hero.batteries > 0 {
+                        HStack(spacing: 1) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: isThreeTeam ? 7.5 : 8.5, weight: .bold))
+                            Text("\(hero.batteries)")
+                                .font(.system(size: isThreeTeam ? 9 : 10, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(StorybookUI.auroraCyan)
                     }
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6.5 * pose.scale).padding(.vertical, 1.8 * pose.scale)
-                .background(.black.opacity(0.76), in: Capsule())
-                .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.2))
-                .position(x: screenFoot.x, y: screenFoot.y + 13 * pose.scale * camScale)
+                .padding(.horizontal, isThreeTeam ? 6 : 8)
+                .padding(.vertical, isThreeTeam ? 2 : 2.5)
+                .background(StorybookUI.woodSurface, in: Capsule())
+                .overlay(Capsule().stroke(pose.motion == .exposed ? Color.orange : teamColor, lineWidth: 1.3))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1.5)
+                .background(
+                    GeometryReader { g in
+                        Color.clear.preference(key: AutoChessSlotFramesKey.self, value: [.heroCard(hero.id): g.frame(in: .named("autoChessStage"))])
+                    }
+                )
+                .position(x: screenFoot.x, y: pillY)
                 .zIndex(Double(drawY))
             } else {
-                // Grounded Minion Actor with ALWAYS-visible unified overhead HP Bar & compact foot owner pill
+                // Grounded Minion Actor with slim overhead HP bar & minimal `[dot] ★★ ×N` micro-badge (zero text clutter!)
                 let minionUUID = UUID(uuidString: pose.id)
                 let curMHP = minionUUID.flatMap { lane?.minionHP[$0] } ?? 1
                 let maxMHP = minionUUID.flatMap { lane?.minionMaxHP[$0] } ?? max(1, curMHP)
@@ -1858,7 +1976,7 @@ private struct AutoChessStageObservedCanvas: View {
                 let teamColor = eng.state.config.mode.isTeamMode
                     ? AutoChessTeamTheme.color(for: pose.teamIndex)
                     : MiniGamePalette.side(eng.state.heroes.firstIndex(where: { $0.id == pose.ownerID }) ?? 0)
-                let tierRim: Color = pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? Color.cyan : teamColor)
+                let tierRim: Color = pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? StorybookUI.auroraCyan : teamColor)
                 let starsText = String(repeating: "★", count: min(3, max(1, pose.star)))
                 let mProfile = VoxelSculptedLibrary.creatureProfile(for: pose.species, isBoss: false)
                 let hopZ: Float = pose.isMoving ? Float(abs(sin(pose.movePhase)) * (pose.isMelee ? 0.58 : 0.26) * Double(pose.scale)) : 0
@@ -1866,26 +1984,25 @@ private struct AutoChessStageObservedCanvas: View {
                 let mHeadZ = mProfile.heightVoxels * mEffScale + hopZ + 0.25
                 let mHeadPt = camera.projectLogical(CGPoint(x: drawX, y: drawY), worldZ: mHeadZ)
 
-                // Unified OVERHEAD Minion HP Bar + Status Badge!
                 VStack(spacing: 1.5) {
                     if minionAlive && pose.motion == .exposed {
-                        Text("⚠受压")
+                        Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 8.5, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Color.orange.opacity(0.92), in: Capsule())
+                            .foregroundStyle(.orange)
                     } else if pose.star >= 3 {
-                        Text("👑").font(.system(size: 13))
+                        Image(systemName: "crown.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(MiniGamePalette.goldBright)
                     }
                     if minionAlive {
-                        let mBarW: CGFloat = max(48, 64 * pose.scale)
+                        let mBarW: CGFloat = max(46, 62 * pose.scale)
                         let frac = CGFloat(curMHP) / CGFloat(max(1, maxMHP))
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.black.opacity(0.76)).frame(width: mBarW, height: 5.0)
+                            Capsule().fill(Color(red: 0.12, green: 0.09, blue: 0.08).opacity(0.84)).frame(width: mBarW, height: 5.5)
                             Capsule()
-                                .fill(frac > 0.4 ? Color.mint : Color.orange)
-                                .frame(width: max(0, mBarW * frac), height: 5.0)
-                            Capsule().stroke(Color.white.opacity(0.4), lineWidth: 0.6).frame(width: mBarW, height: 5.0)
+                                .fill(frac > 0.4 ? Color(red: 0.36, green: 0.86, blue: 0.66) : Color.orange)
+                                .frame(width: max(0, mBarW * frac), height: 5.5)
+                            Capsule().stroke(StorybookUI.bronzeRim.opacity(0.45), lineWidth: 0.6).frame(width: mBarW, height: 5.5)
                         }
                         .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
                     }
@@ -1893,30 +2010,24 @@ private struct AutoChessStageObservedCanvas: View {
                 .position(x: mHeadPt.x, y: max(112, mHeadPt.y - 5 * camScale))
                 .zIndex(Double(drawY) + 0.2)
 
-                // Compact Owner + Star + Power Pill cleanly below feet
+                // Ultra-clean micro-badge: `[team dot] ★★ ×N`
                 HStack(spacing: 3) {
                     Circle()
                         .fill(teamColor)
                         .frame(width: 5.5, height: 5.5)
-                    Text(badgeGlyph)
-                        .font(.system(size: 8))
-                    Text(pose.ownerName)
-                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                        .lineLimit(1)
                     Text(starsText)
-                        .font(.system(size: 9.5, weight: .black))
-                        .foregroundStyle(pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? .cyan : .yellow))
-                    Text("⚔\(pose.power)")
+                        .font(.system(size: 8.5, weight: .black))
+                        .foregroundStyle(pose.star >= 3 ? MiniGamePalette.goldBright : (pose.star == 2 ? StorybookUI.auroraCyan : .yellow))
+                    Text("×\(pose.power)")
                         .font(.system(size: 8.5, weight: .black, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.9))
+                        .foregroundStyle(StorybookUI.parchmentTop)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                .background(Color.black.opacity(0.78), in: Capsule())
-                .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.6 : 1.0))
+                .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+                .background(StorybookUI.woodSurface, in: Capsule())
+                .overlay(Capsule().stroke(tierRim, lineWidth: pose.star >= 3 ? 1.5 : 0.9))
                 .opacity(minionAlive ? 1.0 : 0.45)
-                .position(x: screenFoot.x, y: screenFoot.y + 11 * pose.scale * camScale)
+                .position(x: screenFoot.x, y: pillY)
                 .zIndex(Double(drawY))
             }
         }
@@ -1994,72 +2105,123 @@ private struct AutoChessStageObservedCanvas: View {
                 }()
                 let bossProfile = VoxelSculptedLibrary.creatureProfile(for: lane.bossSpecies, isBoss: true)
                 let bossEffScale = bossScaleFloat * bossProfile.scaleMultiplier(forIsBoss: true)
-                let bossHeadVoxels = lane.shieldActive ? max(bossProfile.heightVoxels, 27.5) : bossProfile.heightVoxels
+                let wingHeadroom: Float = (lane.bossSpecies == "ruinDragon" || lane.bossSpecies == "frostPhoenix") ? 6.5 : (bossProfile.isLargeMesh ? 3.5 : 0.0)
+                let bossHeadVoxels = (lane.shieldActive ? max(bossProfile.heightVoxels, 29.5) : bossProfile.heightVoxels) + wingHeadroom
                 let bossHeadZ = bossHeadVoxels * bossEffScale + dropOffsetZ + 0.8
                 let bossHeadPt = camera.projectLogical(bPos, worldZ: bossHeadZ)
+                let bossHeadShiftX: CGFloat = (lane.bossSpecies == "ruinDragon" || lane.bossSpecies == "frostPhoenix") ? -68 * camScale : 0
 
-                VStack(spacing: 4) {
-                    if lane.shieldActive && !lane.completed {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.shield.fill")
-                            Text("⚡ 答题破盾")
-                        }
-                        .font(.system(size: battle.lanes.count >= 3 ? 11.5 : 15, weight: .black, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11).padding(.vertical, 3.5)
-                        .background(Color.purple.opacity(0.92), in: Capsule())
-                        .overlay(Capsule().stroke(Color.yellow, lineWidth: 1.8))
-                        .shadow(color: .black.opacity(0.5), radius: 4, y: 2)
-                    }
+                Group {
                     if lane.completed {
                         Label("已击穿！", systemImage: "checkmark.seal.fill")
-                            .font(.system(size: 19, weight: .black, design: .rounded))
-                            .foregroundStyle(.yellow)
+                            .font(.system(size: 18, weight: .black, design: .rounded))
+                            .foregroundStyle(MiniGamePalette.goldBright)
                             .padding(.horizontal, 14).padding(.vertical, 5)
-                            .background(.black.opacity(0.75), in: Capsule())
+                            .background(StorybookUI.woodSurface, in: Capsule())
+                            .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.5))
                     } else {
                         bossVitalsBadge(lane: lane, compact: battle.lanes.count >= 2)
                     }
                 }
-                .position(x: bossHeadPt.x, y: max(124, bossHeadPt.y - 16 * camScale))
+                .position(x: bossHeadPt.x + bossHeadShiftX, y: max(142, bossHeadPt.y - 18 * camScale))
                 .zIndex(Double(bPos.y) + 0.4)
             }
         }
     }
 
     private func bossVitalsBadge(lane: AutoChessLaneBattle, compact: Bool) -> some View {
-        let width: CGFloat = compact ? 190 : 280
-        return VStack(spacing: 3) {
-            HStack {
-                Text(lane.bossName)
-                    .font(.system(size: compact ? 12 : 15, weight: .black, design: .rounded))
-                    .foregroundStyle(.white)
-                Spacer()
-                Text("\(lane.bossHP)/\(lane.bossMaxHP)")
-                    .font(.system(size: compact ? 11 : 13, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(MiniGamePalette.goldBright)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.black.opacity(0.75))
-                    Capsule()
-                        .fill(LinearGradient(colors: [.red, .orange], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: max(0, geo.size.width * CGFloat(lane.bossHP) / CGFloat(max(1, lane.bossMaxHP))))
-                    ForEach(Array(lane.shieldThresholds.enumerated()), id: \.offset) { _, th in
-                        Rectangle()
-                            .fill(Color.yellow)
-                            .frame(width: 2, height: geo.size.height)
-                            .offset(x: geo.size.width * CGFloat(th))
+        let width: CGFloat = compact ? 196 : 288
+        let shielded = lane.shieldActive && !lane.completed
+        let hpFrac = CGFloat(lane.bossHP) / CGFloat(max(1, lane.bossMaxHP))
+        return VStack(spacing: 0) {
+            if shielded {
+                let sCur = max(0, lane.shieldQuizScore)
+                let sTarget = max(2, lane.shieldQuizTarget)
+                let sFrac = CGFloat(min(1.0, Double(sCur) / Double(sTarget)))
+                VStack(spacing: 2.5) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bolt.shield.fill")
+                            .font(.system(size: compact ? 10.5 : 12.5, weight: .black))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                        Text("破盾 \(sCur)/\(sTarget)")
+                            .font(.system(size: compact ? 11 : 13, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
                     }
+                    GeometryReader { sg in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.38))
+                            Capsule()
+                                .fill(LinearGradient(colors: [MiniGamePalette.goldBright, StorybookUI.auroraCyan], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(sCur > 0 ? 6 : 0, sg.size.width * sFrac))
+                        }
+                    }
+                    .frame(height: compact ? 4 : 5)
+                    .padding(.horizontal, 10)
                 }
-                .clipShape(Capsule())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, compact ? 3 : 4)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.28, green: 0.22, blue: 0.68), Color(red: 0.14, green: 0.56, blue: 0.72)],
+                        startPoint: .leading, endPoint: .trailing
+                    )
+                )
             }
-            .frame(height: compact ? 9 : 13)
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(lane.bossName)
+                        .font(.system(size: compact ? 12 : 15, weight: .black, design: .rounded))
+                        .foregroundStyle(StorybookUI.parchmentTop)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("\(lane.bossHP)/\(lane.bossMaxHP)")
+                        .font(.system(size: compact ? 11 : 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(shielded ? StorybookUI.auroraCyan : MiniGamePalette.goldBright)
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color(red: 0.10, green: 0.08, blue: 0.08).opacity(0.92))
+                        Capsule()
+                            .fill(LinearGradient(colors: [Color(red: 0.84, green: 0.20, blue: 0.18), Color(red: 0.96, green: 0.52, blue: 0.16)], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(0, geo.size.width * hpFrac))
+                        if shielded {
+                            Capsule()
+                                .fill(LinearGradient(colors: [StorybookUI.auroraCyan.opacity(0.32), Color.white.opacity(0.18), StorybookUI.auroraCyan.opacity(0.32)], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: geo.size.width)
+                            Capsule()
+                                .stroke(StorybookUI.auroraCyan.opacity(0.88), lineWidth: 1.2)
+                        }
+                        ForEach(Array(lane.shieldThresholds.enumerated()), id: \.offset) { _, th in
+                            Rectangle()
+                                .fill(MiniGamePalette.goldBright)
+                                .frame(width: compact ? 5 : 6.5, height: compact ? 5 : 6.5)
+                                .overlay(Rectangle().stroke(Color.white.opacity(0.85), lineWidth: 0.6))
+                                .rotationEffect(.degrees(45))
+                                .offset(x: geo.size.width * CGFloat(th) - (compact ? 2.5 : 3.25))
+                        }
+                    }
+                    .clipShape(Capsule())
+                }
+                .frame(height: compact ? 10 : 13)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, compact ? 5 : 6.5)
         }
-        .padding(.horizontal, 10).padding(.vertical, 5)
         .frame(width: width)
-        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 10))
+        .background(StorybookUI.woodSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(shielded ? StorybookUI.auroraCyan : StorybookUI.bronzeRim, lineWidth: shielded ? 2.0 : 1.6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10.5, style: .continuous)
+                .inset(by: 1.8)
+                .stroke(StorybookUI.innerHighlight, lineWidth: 0.7)
+        )
+        .shadow(color: shielded ? StorybookUI.auroraCyan.opacity(0.45) : .black.opacity(0.48), radius: shielded ? 10 : 6, y: 2)
     }
 
     // MARK: - Final Boss Multi-Team Tug-of-War Bar with Sparks
@@ -2073,16 +2235,25 @@ private struct AutoChessStageObservedCanvas: View {
         return VStack {
             Spacer()
             VStack(spacing: 6) {
-                HStack {
-                    Text("⚡ 终极伤害占比拔河")
-                        .font(.system(size: 14, weight: .black, design: .rounded))
-                        .foregroundStyle(MiniGamePalette.goldBright)
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 13, weight: .black))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                        Text("终极伤害占比拔河")
+                            .font(.system(size: 14, weight: .black, design: .rounded))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                    }
                     Spacer()
                     ForEach(teams, id: \.self) { team in
                         let pct = Int(((shares[team] ?? 0) * 100).rounded())
-                        Text("\(AutoChessTeamTheme.badge(for: team)) \(pct)%")
-                            .font(.system(size: 14, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
+                        HStack(spacing: 4) {
+                            StorybookTeamCrest(teamIndex: team, size: 15)
+                            Text("\(pct)%")
+                                .font(.system(size: 14, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(StorybookUI.parchmentTop)
+                        }
                     }
                 }
                 GeometryReader { geo in
@@ -2105,50 +2276,179 @@ private struct AutoChessStageObservedCanvas: View {
                             .offset(x: geo.size.width * firstRatio - 15)
                     }
                 }
-                .frame(height: 18)
+                .frame(height: 16)
+                .overlay(Capsule().stroke(StorybookUI.bronzeSoft, lineWidth: 1))
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .frame(width: 540)
-            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(MiniGamePalette.gold.opacity(0.75), lineWidth: 1.5))
-            .padding(.bottom, 18)
+            .background(StorybookUI.woodSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(StorybookUI.bronzeRim, lineWidth: 1.7))
+            .overlay(RoundedRectangle(cornerRadius: 13.5, style: .continuous).inset(by: 2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
+            .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
+            .padding(.bottom, 16)
         }
         .allowsHitTesting(false)
     }
 
-    // MARK: - Top HUD & Synergy Rail
+    // MARK: - Unified Compact Storybook Top Scoreboard & Synergy Rail
 
     private func topHUD(engine eng: AutoChessEngine) -> some View {
         let state = eng.state
         let battle = state.activeBattle
+        let hasTeamProgress = state.config.mode.isTeamMode && battle?.kind == .standardWave && (battle?.lanes.count ?? 0) >= 2
+        let isThreeTeam = (battle?.lanes.count ?? eng.activeTeamIndices.count) >= 3
+        let leadLaneIndex: Int? = {
+            guard hasTeamProgress, let b = battle else { return nil }
+            let sorted = b.lanes.sorted { $0.progressFraction > $1.progressFraction }
+            guard let top = sorted.first, top.progressFraction > (sorted.dropFirst().first?.progressFraction ?? 0) + 0.02 else { return nil }
+            return top.laneIndex
+        }()
+
         return HStack {
             Spacer()
             if state.config.mode.isTeamMode {
-                HStack(spacing: 16) {
-                    Text("⚔️ \(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
-                        .font(.system(size: 17, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(MiniGamePalette.goldBright)
+                HStack(spacing: isThreeTeam ? 8 : 12) {
+                    // Stage plaque
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                        Text("\(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
+                            .font(.system(size: 15.5, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(StorybookUI.parchmentTop)
+                    }
+                    .padding(.horizontal, 8)
 
-                    Divider().frame(height: 22).background(Color.white.opacity(0.4))
+                    Rectangle()
+                        .fill(StorybookUI.bronzeSoft)
+                        .frame(width: 1, height: hasTeamProgress ? 30 : 22)
 
                     ForEach(Array(eng.activeTeamIndices.enumerated()), id: \.element) { idx, team in
+                        let teamColor = AutoChessTeamTheme.color(for: team)
+                        let lane = battle?.lanes.first(where: { $0.teamIndices.first == team || $0.laneIndex == idx })
+                        let isLeading = lane != nil && leadLaneIndex == lane?.laneIndex
+                        let syn = eng.activeSynergies(forTeam: team).filter { $0.tier > .none }
+
                         if idx > 0 {
-                            Text(eng.activeTeamIndices.count == 2 ? "VS" : "|")
-                                .font(.system(size: 16, weight: .black, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.7))
+                            Text(eng.activeTeamIndices.count == 2 ? "VS" : "·")
+                                .font(.system(size: 13, weight: .black, design: .rounded))
+                                .foregroundStyle(StorybookUI.bronzeRim.opacity(0.85))
                         }
-                        HStack(spacing: 6) {
-                            Text(AutoChessTeamTheme.badge(for: team))
-                            Text(AutoChessTeamTheme.name(for: team))
-                                .font(.system(size: 17, weight: .bold, design: .rounded))
-                            Text("\(eng.teamScore(for: team))")
-                                .font(.system(size: 22, weight: .black, design: .rounded))
-                                .monospacedDigit()
+
+                        VStack(alignment: .leading, spacing: hasTeamProgress ? 3.5 : 0) {
+                            HStack(spacing: isThreeTeam ? 4 : 6) {
+                                StorybookTeamCrest(teamIndex: team, size: isThreeTeam ? 14 : 16)
+                                Text(AutoChessTeamTheme.name(for: team))
+                                    .font(.system(size: isThreeTeam ? 13 : 15, weight: .heavy, design: .rounded))
+                                    .foregroundStyle(StorybookUI.parchmentTop)
+                                    .lineLimit(1)
+                                Text("\(eng.teamScore(for: team))")
+                                    .font(.system(size: isThreeTeam ? 17 : 20, weight: .black, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(MiniGamePalette.goldBright)
+                                if isLeading {
+                                    Image(systemName: "crown.fill")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(MiniGamePalette.goldBright)
+                                }
+                                if let lane {
+                                    if lane.moraleBoostRemaining > 0 {
+                                        Image(systemName: "flame.fill")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(.orange)
+                                    }
+                                    if lane.giantBoostRemaining > 0 {
+                                        Image(systemName: "arrow.up.circle.fill")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(.yellow)
+                                    }
+                                    if lane.chillRemaining > 0 {
+                                        Image(systemName: "snowflake")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(StorybookUI.auroraCyan)
+                                    }
+                                }
+                                if !isThreeTeam, let topSyn = syn.first {
+                                    Text("\(topSyn.faction.title)\(topSyn.totalCount)")
+                                        .font(.system(size: 9.5, weight: .black, design: .rounded))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                        .background(synergyTierColor(topSyn.tier), in: Capsule())
+                                }
+                            }
+
+                            if hasTeamProgress, let lane {
+                                let pct = Int((lane.progressFraction * 100).rounded())
+                                let barW: CGFloat = isThreeTeam ? 78 : 138
+                                HStack(spacing: 5) {
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.black.opacity(0.45)).frame(width: barW, height: 6)
+                                        Capsule()
+                                            .fill(LinearGradient(colors: [teamColor, teamColor.opacity(0.75)], startPoint: .leading, endPoint: .trailing))
+                                            .frame(width: max(6, barW * CGFloat(lane.progressFraction)), height: 6)
+                                    }
+                                    Text(lane.completed ? "已破!" : "\(pct)%")
+                                        .font(.system(size: isThreeTeam ? 10 : 11, weight: .black, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(lane.completed ? MiniGamePalette.goldBright : StorybookUI.parchmentTop.opacity(0.92))
+                                    frontlineStatusPill(lane: lane, compact: true)
+                                }
+                            }
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12).padding(.vertical, 4)
-                        .background(AutoChessTeamTheme.color(for: team).opacity(0.84), in: Capsule())
+                        .padding(.horizontal, isThreeTeam ? 9 : 12)
+                        .padding(.vertical, hasTeamProgress ? 5 : 4.5)
+                        .background(teamColor.opacity(hasTeamProgress ? 0.30 : 0.42), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(isLeading ? MiniGamePalette.goldBright : teamColor.opacity(0.85), lineWidth: isLeading ? 1.8 : 1.1)
+                        )
+                    }
+
+                    if let battle, !battle.finished {
+                        battleTimerPill(battle: battle)
+                    }
+                }
+                .padding(.horizontal, isThreeTeam ? 12 : 16)
+                .padding(.vertical, hasTeamProgress ? 6 : 7)
+                .background(StorybookUI.woodSurface, in: Capsule())
+                .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.7))
+                .overlay(Capsule().inset(by: 2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
+                .shadow(color: .black.opacity(0.44), radius: 10, y: 4)
+            } else {
+                let total = eng.totalClassScore
+                let goal = state.config.targetScore
+                let crowns = state.heroes.filter(\.reachedPersonalGoal).count
+                HStack(spacing: 14) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "flame.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(MiniGamePalette.goldBright)
+                        Text("\(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
+                            .font(.system(size: 16.5, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(StorybookUI.parchmentTop)
+                    }
+
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.black.opacity(0.45)).frame(width: 210, height: 15)
+                        Capsule()
+                            .fill(LinearGradient(colors: [MiniGamePalette.goldBright, Color(red: 0.90, green: 0.56, blue: 0.16)], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(12, 210 * min(1.0, CGFloat(total) / CGFloat(max(1, goal)))), height: 15)
+                        Capsule().stroke(StorybookUI.bronzeSoft, lineWidth: 0.8).frame(width: 210, height: 15)
+                    }
+
+                    Text("\(total) / \(goal)")
+                        .font(.system(size: 20, weight: .black, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(StorybookUI.parchmentTop)
+
+                    HStack(spacing: 4) {
+                        StorybookVoxelGlyph(kind: .crown, size: 18, fallbackSymbol: "crown.fill")
+                        Text("\(crowns)/\(state.heroes.count)")
+                            .font(.system(size: 14.5, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(MiniGamePalette.goldBright)
                     }
 
                     if let battle, !battle.finished {
@@ -2156,46 +2456,14 @@ private struct AutoChessStageObservedCanvas: View {
                     }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 7)
-                .background(.black.opacity(0.68), in: Capsule())
-                .overlay(Capsule().stroke(MiniGamePalette.gold.opacity(0.8), lineWidth: 1.5))
-            } else {
-                let total = eng.totalClassScore
-                let goal = state.config.targetScore
-                let crowns = state.heroes.filter(\.reachedPersonalGoal).count
-                HStack(spacing: 14) {
-                    Text("⚔️ \(battle?.stage ?? state.currentStage)/\(state.config.totalStages)")
-                        .font(.system(size: 17, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(MiniGamePalette.goldBright)
-
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.2)).frame(width: 210, height: 18)
-                        Capsule()
-                            .fill(LinearGradient(colors: [MiniGamePalette.goldBright, .orange], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(12, 210 * min(1.0, CGFloat(total) / CGFloat(max(1, goal)))), height: 18)
-                    }
-
-                    Text("\(total) / \(goal)")
-                        .font(.system(size: 21, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.white)
-
-                    Text("👑 \(crowns)/\(state.heroes.count)")
-                        .font(.system(size: 15, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(red: 1.0, green: 0.90, blue: 0.45))
-
-                    if let battle, !battle.finished {
-                        battleTimerPill(battle: battle)
-                    }
-                }
-                .padding(.horizontal, 22).padding(.vertical, 7)
-                .background(.black.opacity(0.68), in: Capsule())
-                .overlay(Capsule().stroke(MiniGamePalette.gold.opacity(0.8), lineWidth: 1.5))
+                .background(StorybookUI.woodSurface, in: Capsule())
+                .overlay(Capsule().stroke(StorybookUI.bronzeRim, lineWidth: 1.7))
+                .overlay(Capsule().inset(by: 2).stroke(StorybookUI.innerHighlight, lineWidth: 0.7))
+                .shadow(color: .black.opacity(0.44), radius: 10, y: 4)
             }
             Spacer()
         }
-        .frame(height: 50)
+        .frame(height: hasTeamProgress ? 62 : 50)
     }
 
     private func battleTimerPill(battle: AutoChessBattleState) -> some View {
@@ -2203,21 +2471,27 @@ private struct AutoChessStageObservedCanvas: View {
         let secs = max(0, Int(battle.timeRemaining.rounded(.up)))
         let eval = AutoChessEngine.timeGradeAndBonus(remaining: battle.timeRemaining, limit: battle.timeLimit)
         let urgent = !paused && secs <= 15
-        let tint: Color = paused ? .purple : (urgent ? .red : (eval.grade == "S" ? Color(red: 0.96, green: 0.72, blue: 0.14) : Color(red: 0.24, green: 0.72, blue: 0.50)))
+        let tint: Color = paused
+            ? Color(red: 0.44, green: 0.28, blue: 0.68)
+            : (urgent ? Color(red: 0.78, green: 0.20, blue: 0.18)
+               : (eval.grade == "S" ? Color(red: 0.80, green: 0.56, blue: 0.14) : Color(red: 0.20, green: 0.58, blue: 0.42)))
         return HStack(spacing: 5) {
             Image(systemName: paused ? "pause.circle.fill" : "timer")
             Text("\(secs)s")
                 .monospacedDigit()
-            Text("\(eval.grade) +\(eval.bonus)")
-                .font(.system(size: 12, weight: .black, design: .rounded))
-                .padding(.horizontal, 6).padding(.vertical, 1.5)
-                .background(Color.black.opacity(0.32), in: Capsule())
+            HStack(spacing: 2.5) {
+                StorybookVoxelGlyph(kind: .star, size: 12.5, fallbackSymbol: "star.fill")
+                Text("\(eval.grade) +\(eval.bonus)")
+                    .font(.system(size: 11.5, weight: .black, design: .rounded))
+            }
+            .padding(.horizontal, 6).padding(.vertical, 1.5)
+            .background(Color.black.opacity(0.32), in: Capsule())
         }
-        .font(.system(size: 14, weight: .black, design: .rounded))
-        .foregroundStyle(.white)
+        .font(.system(size: 13.5, weight: .black, design: .rounded))
+        .foregroundStyle(StorybookUI.parchmentTop)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(tint.opacity(0.92), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.55), lineWidth: 1))
+        .background(tint.opacity(0.94), in: Capsule())
+        .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.75), lineWidth: 1))
     }
 
     private func synergyRail(synergies: [AutoChessSynergySnapshot]) -> some View {
@@ -2226,15 +2500,25 @@ private struct AutoChessStageObservedCanvas: View {
         return VStack(spacing: 8) {
             ForEach(shown, id: \.faction) { syn in
                 VStack(spacing: 2) {
-                    Text("\(syn.faction.icon)\(syn.totalCount)")
-                        .font(.system(size: 14, weight: .black, design: .rounded))
+                    HStack(spacing: 2) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(StorybookUI.bronzeRim)
+                        Text("\(syn.totalCount)")
+                            .font(.system(size: 14, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                    }
                     Text(syn.tier > .none ? syn.tier.title : syn.faction.title)
                         .font(.system(size: 10, weight: .bold))
                 }
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 48)
-                .background(synergyTierColor(syn.tier), in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.5), lineWidth: 1))
+                .foregroundStyle(StorybookUI.parchmentTop)
+                .frame(width: 58, height: 48)
+                .background(
+                    LinearGradient(colors: [synergyTierColor(syn.tier), StorybookUI.woodBottom.opacity(0.92)], startPoint: .top, endPoint: .bottom),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.82), lineWidth: 1.3))
+                .overlay(RoundedRectangle(cornerRadius: 10.5, style: .continuous).inset(by: 1.5).stroke(StorybookUI.innerHighlight, lineWidth: 0.6))
             }
             Spacer()
         }
@@ -2432,27 +2716,30 @@ struct AutoChessQuizTVCard: View {
     let showAnswer: Bool
     var headerTitle: String = "破盾验收题"
     var startedAt: Date = Date()
+    /// When non-nil, renders an active per-question countdown timer starting at `timerStartedAt`. When nil (manual pick), timer is NOT started.
+    var timerDuration: Int? = nil
+    var timerStartedAt: Date? = nil
+    /// Optional cumulative progress bar for Boss shield-break, defeat revival, or post-battle bonus quiz challenges.
+    var progressBar: AutoChessQuizProgressSnapshot? = nil
     @ObservedObject private var layout = QuizCardLayout.shared
 
-    private static let panelBG = Color(red: 0.95, green: 0.98, blue: 0.98)
-    private static let ink = Color(red: 0.09, green: 0.25, blue: 0.31)
-    private static let muted = Color(red: 0.30, green: 0.41, blue: 0.46)
-    private static let gold = Color(red: 0.74, green: 0.52, blue: 0.12)
-    private static let primary = Color(red: 0.09, green: 0.42, blue: 0.53)
     private static let letters = ["A", "B", "C", "D", "E", "F", "G", "H"]
     private static let circled = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩"]
 
-    private var starsText: String {
-        let clamped = min(3, max(1, stars))
-        return String(repeating: "★", count: clamped) + String(repeating: "☆", count: 3 - clamped)
-    }
+    private var starsCount: Int { min(3, max(1, stars)) }
 
     var body: some View {
         let compact = layout.compact
         ZStack {
             if !compact {
-                Color(red: 0.05, green: 0.15, blue: 0.18).opacity(0.32)
-                    .allowsHitTesting(false)
+                ZStack {
+                    Color(red: 0.08, green: 0.06, blue: 0.05).opacity(0.56)
+                    RadialGradient(
+                        colors: [.clear, Color(red: 0.05, green: 0.03, blue: 0.02).opacity(0.45)],
+                        center: .center, startRadius: 220, endRadius: 780
+                    )
+                }
+                .allowsHitTesting(false)
             }
             cardBody(compact: compact)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .topTrailing : .center)
@@ -2465,38 +2752,147 @@ struct AutoChessQuizTVCard: View {
     private func cardBody(compact: Bool) -> some View {
         let scoreGain = AutoChessAnswerKind.quiz(stars: stars).scoreValue
         let hasBattery = AutoChessAnswerKind.quiz(stars: stars).batteryGain > 0
-        let rewardHint = hasBattery ? "答对 +\(scoreGain) 分 +1⚡" : "答对 +\(scoreGain) 分"
 
         return VStack(alignment: .leading, spacing: compact ? 10 : 18) {
-            // Header row matching `MeadowQuizCard`
+            // Storybook Walnut Header Ribbon with baked 3D Star/Battery glyphs
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: question.type == .flashcard ? "rectangle.on.rectangle.angled" : "person.3.fill")
-                        .foregroundStyle(Self.gold)
-                    Text("\(headerTitle) · \(question.type.title) \(starsText)")
-                        .foregroundStyle(Self.ink)
+                HStack(spacing: 7) {
+                    Image(systemName: question.type == .flashcard ? "book.closed.fill" : "bolt.shield.fill")
+                        .font(.system(size: compact ? 14 : 18, weight: .bold))
+                        .foregroundStyle(MiniGamePalette.goldBright)
+                    Text("\(headerTitle) · \(question.type.title)")
+                        .foregroundStyle(StorybookUI.parchmentTop)
+                    HStack(spacing: 1.5) {
+                        ForEach(0..<3, id: \.self) { i in
+                            Image(systemName: i < starsCount ? "star.fill" : "star")
+                                .font(.system(size: compact ? 11 : 14, weight: .bold))
+                                .foregroundStyle(i < starsCount ? MiniGamePalette.goldBright : Color.white.opacity(0.32))
+                        }
+                    }
                     if !compact {
-                        Text("· \(rewardHint)")
-                            .foregroundStyle(Self.gold)
+                        HStack(spacing: 4) {
+                            StorybookVoxelGlyph(kind: .star, size: 16, fallbackSymbol: "star.fill")
+                            Text("+\(scoreGain)")
+                                .foregroundStyle(MiniGamePalette.goldBright)
+                            if hasBattery {
+                                StorybookVoxelGlyph(kind: .battery, size: 15, fallbackSymbol: "bolt.fill", fallbackColor: StorybookUI.auroraCyan)
+                                Text("+1")
+                                    .foregroundStyle(StorybookUI.auroraCyan)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 2.5)
+                        .background(Color.black.opacity(0.30), in: Capsule())
                     }
                 }
-                .font(.system(size: compact ? 14 : 18, weight: .bold, design: .rounded))
+                .font(.system(size: compact ? 13.5 : 17, weight: .heavy, design: .rounded))
                 .lineLimit(1)
                 .minimumScaleFactor(0.68)
 
                 Spacer(minLength: 8)
 
-                TimelineView(.periodic(from: startedAt, by: 0.5)) { ctx in
-                    let left = max(0, question.timeLimit - Int(ctx.date.timeIntervalSince(startedAt)))
-                    let label = showAnswer ? "已揭晓" : (left == 0 ? "时间到" : String(format: "%d:%02d", left / 60, left % 60))
-                    Text(label)
-                        .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
+                if showAnswer {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: compact ? 13 : 17, weight: .bold))
+                        Text("已揭晓")
+                    }
+                    .font(.system(size: compact ? 14 : 19, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, compact ? 11 : 16)
+                    .padding(.vertical, compact ? 4 : 6)
+                    .background(StorybookUI.emerald, in: Capsule())
+                    .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.75), lineWidth: 1))
+                } else if let dur = timerDuration, let tStart = timerStartedAt {
+                    TimelineView(.periodic(from: tStart, by: 0.25)) { ctx in
+                        let elapsed = max(0, ctx.date.timeIntervalSince(tStart))
+                        let left = max(0, Int(ceil(Double(dur) - elapsed)))
+                        let tint: Color = left == 0 ? Color(red: 0.72, green: 0.16, blue: 0.14) : (left <= 3 ? Color(red: 0.84, green: 0.22, blue: 0.16) : (left <= 5 ? Color(red: 0.88, green: 0.52, blue: 0.12) : Color(red: 0.18, green: 0.44, blue: 0.58)))
+                        HStack(spacing: 5) {
+                            Image(systemName: left == 0 ? "alarm.fill" : "timer")
+                                .font(.system(size: compact ? 13 : 17, weight: .bold))
+                            Text(left == 0 ? "时间到" : "\(left)s")
+                                .monospacedDigit()
+                        }
+                        .font(.system(size: compact ? 14 : 20, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, compact ? 12 : 16)
+                        .padding(.horizontal, compact ? 11 : 16)
                         .padding(.vertical, compact ? 4 : 6)
-                        .background(showAnswer ? Color.green : (left <= 10 ? Color.orange : Self.primary), in: Capsule())
+                        .background(tint, in: Capsule())
+                        .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.75), lineWidth: 1))
+                    }
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.tap.fill")
+                            .font(.system(size: compact ? 12 : 15, weight: .bold))
+                        Text("手动选题 · 不计时")
+                    }
+                    .font(.system(size: compact ? 11.5 : 14.5, weight: .heavy, design: .rounded))
+                    .foregroundStyle(StorybookUI.parchmentTop.opacity(0.92))
+                    .padding(.horizontal, compact ? 9 : 13)
+                    .padding(.vertical, compact ? 4 : 6)
+                    .background(Color.black.opacity(0.32), in: Capsule())
+                    .overlay(Capsule().stroke(StorybookUI.bronzeRim.opacity(0.55), lineWidth: 1))
                 }
+            }
+            .padding(.horizontal, compact ? 12 : 16)
+            .padding(.vertical, compact ? 8 : 11)
+            .background(StorybookUI.woodSurface, in: RoundedRectangle(cornerRadius: compact ? 12 : 15, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: compact ? 12 : 15, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.85), lineWidth: 1.2))
+
+            // Smooth countdown progress rail (only visible in auto-timed mode!)
+            if !showAnswer, let dur = timerDuration, let tStart = timerStartedAt {
+                TimelineView(.periodic(from: tStart, by: 0.1)) { ctx in
+                    let remainFrac = CGFloat(max(0.0, min(1.0, (Double(dur) - max(0, ctx.date.timeIntervalSince(tStart))) / Double(max(1, dur)))))
+                    let barColor: Color = remainFrac <= 0.30 ? Color(red: 0.86, green: 0.22, blue: 0.18) : (remainFrac <= 0.55 ? Color(red: 0.92, green: 0.56, blue: 0.14) : StorybookUI.auroraCyan)
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.black.opacity(0.14))
+                            Capsule()
+                                .fill(barColor)
+                                .frame(width: max(0, geo.size.width * remainFrac))
+                        }
+                    }
+                    .frame(height: compact ? 5 : 7)
+                }
+            }
+
+            // Cumulative Shield-Break / Revive / Post-Battle Bonus Score Progress Bar
+            if let bar = progressBar {
+                let accentA: Color = bar.isRevive ? Color(red: 0.22, green: 0.72, blue: 0.44) : (bar.isShield ? Color(red: 0.34, green: 0.26, blue: 0.78) : Color(red: 0.90, green: 0.54, blue: 0.14))
+                let accentB: Color = bar.isRevive ? Color(red: 0.48, green: 0.92, blue: 0.62) : (bar.isShield ? StorybookUI.auroraCyan : MiniGamePalette.goldBright)
+                VStack(spacing: compact ? 3 : 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: bar.isRevive ? "heart.circle.fill" : (bar.isShield ? "bolt.shield.fill" : "gift.fill"))
+                            .font(.system(size: compact ? 12 : 14, weight: .bold))
+                            .foregroundStyle(accentA)
+                        Text(bar.title)
+                            .font(.system(size: compact ? 12 : 14.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(StorybookUI.ink)
+                        Text("\(bar.currentScore) / \(bar.targetScore)")
+                            .font(.system(size: compact ? 12.5 : 15, weight: .black, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(accentA)
+                        Spacer()
+                        Text(bar.rewardHint)
+                            .font(.system(size: compact ? 10.5 : 12.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(StorybookUI.mutedInk)
+                            .lineLimit(1)
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color(red: 0.22, green: 0.16, blue: 0.12).opacity(0.14))
+                            Capsule()
+                                .fill(LinearGradient(colors: [accentA, accentB], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(bar.currentScore > 0 ? 10 : 0, geo.size.width * bar.fraction))
+                                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: bar.currentScore)
+                        }
+                    }
+                    .frame(height: compact ? 8 : 11)
+                }
+                .padding(.horizontal, compact ? 10 : 14)
+                .padding(.vertical, compact ? 6 : 8)
+                .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(accentA.opacity(0.45), lineWidth: 1.2))
             }
 
             // Question body by exact `QuizQuestion.type` — NEVER leaks flashcard answers before reveal!
@@ -2511,11 +2907,12 @@ struct AutoChessQuizTVCard: View {
                 readingContent(compact: compact)
             }
         }
-        .padding(compact ? 18 : 28)
-        .frame(width: compact ? 470 : (question.type == .reading ? 980 : 820))
-        .background(Self.panelBG.opacity(compact ? 0.95 : 0.97), in: RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: compact ? 18 : 22, style: .continuous).stroke(Color.white, lineWidth: compact ? 1.8 : 2.2))
-        .shadow(color: Color(red: 0.05, green: 0.14, blue: 0.18).opacity(0.28), radius: compact ? 16 : 24, y: compact ? 8 : 10)
+        .padding(compact ? 16 : 24)
+        .frame(width: compact ? 470 : (question.type == .reading ? 980 : 840))
+        .background(StorybookUI.parchmentSurface, in: RoundedRectangle(cornerRadius: compact ? 18 : 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 18 : 24, style: .continuous).stroke(StorybookUI.parchmentRim, lineWidth: compact ? 2.2 : 2.8))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 13 : 18, style: .continuous).inset(by: 6).stroke(StorybookUI.bronzeSoft, lineWidth: 1.0))
+        .shadow(color: Color.black.opacity(0.45), radius: compact ? 18 : 30, y: compact ? 8 : 14)
     }
 
     @ViewBuilder
@@ -2529,31 +2926,49 @@ struct AutoChessQuizTVCard: View {
             if showAnswer {
                 Text(question.prompt)
                     .font(.system(size: compact ? 19 : 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(Self.muted)
+                    .foregroundStyle(StorybookUI.mutedInk)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.55)
                 Text(backText.isEmpty ? "（口头核对）" : backText)
                     .font(.system(size: compact ? 38 : 66, weight: .heavy, design: .rounded))
-                    .foregroundStyle(Color(red: 0.11, green: 0.58, blue: 0.28))
+                    .foregroundStyle(StorybookUI.emerald)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.4)
             } else {
                 Text(question.prompt)
-                    .font(.system(size: compact ? (isSentence ? 28 : 44) : (isSentence ? 46 : 72), weight: .heavy, design: .rounded))
-                    .foregroundStyle(Self.ink)
+                    .font(.system(size: compact ? (isSentence ? 28 : 44) : (isSentence ? 46 : 74), weight: .heavy, design: .rounded))
+                    .foregroundStyle(StorybookUI.ink)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.35)
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(minHeight: compact ? 112 : 220)
-        .padding(.horizontal, compact ? 16 : 28)
-        .padding(.vertical, compact ? 14 : 24)
-        .background(Color.white.opacity(0.68), in: RoundedRectangle(cornerRadius: compact ? 16 : 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: compact ? 16 : 24, style: .continuous).stroke(Color.white, lineWidth: 2))
+        .frame(minHeight: compact ? 116 : 228)
+        .padding(.horizontal, compact ? 16 : 30)
+        .padding(.vertical, compact ? 14 : 26)
+        .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: compact ? 14 : 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: compact ? 14 : 20, style: .continuous).stroke(StorybookUI.bronzeSoft, lineWidth: 1.5))
+        .overlay {
+            GeometryReader { geo in
+                let pad: CGFloat = 12
+                let d: CGFloat = 6
+                let pts: [(CGFloat, CGFloat)] = [
+                    (pad, pad), (geo.size.width - pad, pad),
+                    (pad, geo.size.height - pad), (geo.size.width - pad, geo.size.height - pad)
+                ]
+                ForEach(0..<4, id: \.self) { i in
+                    Rectangle()
+                        .fill(StorybookUI.bronzeRim.opacity(0.65))
+                        .frame(width: d, height: d)
+                        .rotationEffect(.degrees(45))
+                        .position(x: pts[i].0, y: pts[i].1)
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -2561,7 +2976,7 @@ struct AutoChessQuizTVCard: View {
         VStack(alignment: .leading, spacing: compact ? 10 : 16) {
             Text(question.prompt)
                 .font(.system(size: compact ? 21 : 31, weight: .bold, design: .rounded))
-                .foregroundStyle(Self.ink)
+                .foregroundStyle(StorybookUI.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if let part = question.parts.first, !part.options.isEmpty {
@@ -2577,29 +2992,34 @@ struct AutoChessQuizTVCard: View {
                                 .font(.system(size: compact ? 15 : 22, weight: .heavy, design: .rounded))
                                 .foregroundStyle(.white)
                                 .frame(width: compact ? 28 : 38, height: compact ? 28 : 38)
-                                .background(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Self.primary, in: Circle())
+                                .background(
+                                    isRight ? StorybookUI.emerald : Color(red: 0.24, green: 0.26, blue: 0.36),
+                                    in: Circle()
+                                )
+                                .overlay(Circle().stroke(isRight ? MiniGamePalette.goldBright : StorybookUI.bronzeRim.opacity(0.65), lineWidth: 1.2))
                             Text(opt)
                                 .font(.system(size: compact ? 17 : 24, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Self.ink)
+                                .foregroundStyle(isRight ? StorybookUI.emerald : StorybookUI.ink)
                                 .lineLimit(2)
                                 .minimumScaleFactor(0.6)
                             Spacer(minLength: 4)
                             if isRight {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: compact ? 18 : 24))
-                                    .foregroundStyle(Color(red: 0.13, green: 0.62, blue: 0.30))
+                                    .font(.system(size: compact ? 19 : 25))
+                                    .foregroundStyle(StorybookUI.emerald)
                             }
                         }
                         .padding(.horizontal, compact ? 10 : 14)
                         .padding(.vertical, compact ? 9 : 13)
                         .background(
-                            (isRight ? Color.green.opacity(0.18) : Color.white.opacity(0.72)),
+                            isRight ? Color(red: 0.84, green: 0.95, blue: 0.85) : StorybookUI.parchmentWell,
                             in: RoundedRectangle(cornerRadius: compact ? 11 : 15, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: compact ? 11 : 15, style: .continuous)
-                                .stroke(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Color.white.opacity(0.95), lineWidth: isRight ? 2.2 : 1.2)
+                                .stroke(isRight ? StorybookUI.emerald : StorybookUI.bronzeSoft, lineWidth: isRight ? 2.4 : 1.2)
                         )
+                        .shadow(color: isRight ? StorybookUI.emerald.opacity(0.22) : Color.black.opacity(0.06), radius: isRight ? 6 : 2, y: 2)
                     }
                 }
             }
@@ -2622,7 +3042,7 @@ struct AutoChessQuizTVCard: View {
         VStack(alignment: .leading, spacing: compact ? 10 : 14) {
             Text(formatted)
                 .font(.system(size: compact ? 20 : 30, weight: .bold, design: .rounded))
-                .foregroundStyle(showAnswer ? Color(red: 0.10, green: 0.45, blue: 0.25) : Self.ink)
+                .foregroundStyle(showAnswer ? StorybookUI.emerald : StorybookUI.ink)
                 .fixedSize(horizontal: false, vertical: true)
             if question.parts.count == 1, let part = question.parts.first, part.options.count >= 2 {
                 FlowRow(spacing: 10) {
@@ -2631,27 +3051,30 @@ struct AutoChessQuizTVCard: View {
                         let letter = idx < Self.letters.count ? Self.letters[idx] : "\(idx + 1)"
                         Text("\(letter). \(opt)")
                             .font(.system(size: compact ? 16 : 21, weight: .semibold, design: .rounded))
-                            .foregroundStyle(isRight ? .white : Self.ink)
+                            .foregroundStyle(isRight ? .white : StorybookUI.ink)
                             .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(isRight ? Color(red: 0.13, green: 0.62, blue: 0.30) : Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                            .background(isRight ? StorybookUI.emerald : StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(isRight ? MiniGamePalette.goldBright : StorybookUI.bronzeSoft, lineWidth: 1.1))
                     }
                 }
             }
         }
         .padding(compact ? 12 : 18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(StorybookUI.bronzeSoft, lineWidth: 1.2))
     }
 
     @ViewBuilder
     private func readingContent(compact: Bool) -> some View {
         let passageView = Text(question.passage ?? question.prompt)
             .font(.system(size: compact ? 14 : 20, weight: .medium))
-            .foregroundStyle(Self.ink)
+            .foregroundStyle(StorybookUI.ink)
             .lineSpacing(compact ? 3 : 5)
             .padding(compact ? 10 : 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(StorybookUI.bronzeSoft, lineWidth: 1.1))
 
         let qsView = VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(question.parts.enumerated()), id: \.offset) { idx, part in
@@ -2659,18 +3082,22 @@ struct AutoChessQuizTVCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(idx + 1). \(part.prompt ?? "")")
                         .font(.system(size: compact ? 13 : 18, weight: .bold))
-                        .foregroundStyle(Self.ink)
+                        .foregroundStyle(StorybookUI.ink)
                     if showAnswer && !right.isEmpty {
-                        Text("✓ \(right)")
-                            .font(.system(size: compact ? 12.5 : 17, weight: .heavy))
-                            .foregroundStyle(Color(red: 0.13, green: 0.62, blue: 0.30))
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle.fill")
+                            Text(right)
+                        }
+                        .font(.system(size: compact ? 12.5 : 17, weight: .heavy))
+                        .foregroundStyle(StorybookUI.emerald)
                     }
                 }
             }
         }
         .padding(compact ? 10 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.60), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(StorybookUI.bronzeSoft, lineWidth: 1.1))
 
         if compact {
             VStack(spacing: 8) { passageView; qsView }
@@ -2773,53 +3200,77 @@ private struct AutoChessBattleSummaryOverlay: View {
 
     var body: some View {
         let gradeColor: Color = {
+            if summary.defeated { return Color(red: 0.78, green: 0.22, blue: 0.20) }
             switch summary.clearGrade {
-            case "S": return Color(red: 0.95, green: 0.68, blue: 0.10)
-            case "A": return Color(red: 0.24, green: 0.68, blue: 0.44)
-            case "B": return Color(red: 0.24, green: 0.52, blue: 0.88)
-            default: return Color(red: 0.52, green: 0.54, blue: 0.60)
+            case "S": return Color(red: 0.88, green: 0.60, blue: 0.10)
+            case "A": return Color(red: 0.18, green: 0.58, blue: 0.38)
+            case "B": return Color(red: 0.20, green: 0.46, blue: 0.78)
+            default: return Color(red: 0.48, green: 0.44, blue: 0.40)
             }
-        }()
-        let headline: String = {
-            if summary.timedOut {
-                return "⏱ 第 \(summary.stage) 关"
-            }
-            if engine.state.config.mode.isTeamMode, let winTeam = summary.winningTeamIndex {
-                return "🏆 \(AutoChessTeamTheme.badge(for: winTeam)) \(AutoChessTeamTheme.name(for: winTeam)) · 第 \(summary.stage) 关"
-            }
-            return "🏆 第 \(summary.stage) 关"
         }()
         let topBonus = summary.timeBonusPoints.values.max() ?? 0
 
         ZStack {
-            Color.black.opacity(0.56)
+            Color(red: 0.08, green: 0.05, blue: 0.04).opacity(0.64)
             VStack(spacing: 12) {
+                // Storybook Awards Header Ribbon
                 HStack(spacing: 14) {
                     ZStack {
                         Circle()
                             .fill(LinearGradient(colors: [gradeColor, gradeColor.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 64, height: 64)
-                            .overlay(Circle().stroke(Color.white, lineWidth: 3))
-                            .shadow(color: gradeColor.opacity(0.5), radius: 10)
-                        Text(summary.clearGrade)
-                            .font(.system(size: 36, weight: .black, design: .rounded))
-                            .foregroundStyle(.white)
+                            .frame(width: 66, height: 66)
+                            .overlay(Circle().stroke(Color(red: 1.0, green: 0.94, blue: 0.76), lineWidth: 2.6))
+                            .overlay(Circle().inset(by: 4).stroke(Color.white.opacity(0.55), lineWidth: 1))
+                            .shadow(color: gradeColor.opacity(0.45), radius: 10)
+                        if summary.defeated {
+                            Image(systemName: "heart.slash.fill")
+                                .font(.system(size: 30, weight: .black))
+                                .foregroundStyle(.white)
+                        } else {
+                            Text(summary.clearGrade)
+                                .font(.system(size: 36, weight: .black, design: .rounded))
+                                .foregroundStyle(.white)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(headline)
-                            .font(.system(size: 26, weight: .black, design: .rounded))
-                            .foregroundStyle(GameTheme.ink)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            if summary.defeated {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .font(.system(size: 23, weight: .black))
+                                    .foregroundStyle(gradeColor)
+                                Text("第 \(summary.stage) 关 · 挑战受阻（可答题复活）")
+                                    .font(.system(size: 24, weight: .black, design: .rounded))
+                                    .foregroundStyle(gradeColor)
+                            } else {
+                                StorybookVoxelGlyph(kind: .crown, size: 28, fallbackSymbol: "crown.fill")
+                                if engine.state.config.mode.isTeamMode, let winTeam = summary.winningTeamIndex {
+                                    StorybookTeamCrest(teamIndex: winTeam, size: 22)
+                                    Text("\(AutoChessTeamTheme.name(for: winTeam)) · 第 \(summary.stage) 关")
+                                        .font(.system(size: 25, weight: .black, design: .rounded))
+                                        .foregroundStyle(StorybookUI.ink)
+                                } else {
+                                    Text("第 \(summary.stage) 关")
+                                        .font(.system(size: 25, weight: .black, design: .rounded))
+                                        .foregroundStyle(StorybookUI.ink)
+                                }
+                            }
+                        }
                         HStack(spacing: 10) {
                             Label("\(summary.timeRemaining)s / \(summary.timeLimit)s", systemImage: "timer")
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(GameTheme.primary)
+                                .foregroundStyle(StorybookUI.mutedInk)
                             if topBonus > 0 {
-                                Text("⭐ +\(topBonus)")
-                                    .font(.system(size: 14, weight: .black, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 9).padding(.vertical, 2.5)
-                                    .background(gradeColor, in: Capsule())
+                                HStack(spacing: 4) {
+                                    StorybookVoxelGlyph(kind: .star, size: 15, fallbackSymbol: "star.fill")
+                                    Text("+\(topBonus)")
+                                        .font(.system(size: 13.5, weight: .black, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 9).padding(.vertical, 2.5)
+                                .background(gradeColor, in: Capsule())
+                                .overlay(Capsule().stroke(Color(red: 1.0, green: 0.92, blue: 0.68), lineWidth: 1))
                             }
                         }
                     }
@@ -2831,27 +3282,35 @@ private struct AutoChessBattleSummaryOverlay: View {
                         ForEach(engine.teamRankings(), id: \.teamIndex) { row in
                             let bonus = summary.timeBonusPoints[row.teamIndex] ?? 0
                             HStack(spacing: 8) {
-                                Text("\(AutoChessTeamTheme.badge(for: row.teamIndex)) \(AutoChessTeamTheme.name(for: row.teamIndex))")
+                                StorybookTeamCrest(teamIndex: row.teamIndex, size: 18)
+                                Text(AutoChessTeamTheme.name(for: row.teamIndex))
                                     .font(.system(size: 16, weight: .black, design: .rounded))
                                 Spacer()
                                 if bonus > 0 {
-                                    Text("⏱ +\(bonus)")
-                                        .font(.system(size: 12, weight: .black))
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .background(Color.white.opacity(0.22), in: Capsule())
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "timer")
+                                        Text("+\(bonus)")
+                                    }
+                                    .font(.system(size: 12, weight: .black))
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.black.opacity(0.22), in: Capsule())
                                 }
-                                Text("⭐ \(row.score)")
-                                    .font(.system(size: 19, weight: .black, design: .rounded))
-                                    .monospacedDigit()
+                                HStack(spacing: 4) {
+                                    StorybookVoxelGlyph(kind: .star, size: 17, fallbackSymbol: "star.fill")
+                                    Text("\(row.score)")
+                                        .font(.system(size: 19, weight: .black, design: .rounded))
+                                        .monospacedDigit()
+                                }
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(AutoChessTeamTheme.color(for: row.teamIndex), in: RoundedRectangle(cornerRadius: 14))
+                            .background(AutoChessTeamTheme.color(for: row.teamIndex), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(StorybookUI.bronzeRim.opacity(0.75), lineWidth: 1.2))
                         }
                     }
                 }
 
-                // Per-Student Combat Telemetry Report (Damage / Tanking / Healing / Shield Break + MVP Badges!)
+                // Per-Student Combat Telemetry Awards List (3D hero avatars + golden MVP highlight!)
                 let statsMap = summary.heroStats
                 let rankedByDamage = engine.state.heroes.sorted { lhs, rhs in
                     let ld = statsMap[lhs.id]?.totalDamage ?? 0
@@ -2871,10 +3330,10 @@ private struct AutoChessBattleSummaryOverlay: View {
                     HStack(spacing: 10) {
                         Spacer()
                         HStack(spacing: 10) {
-                            Label("英雄", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.34, blue: 0.28))
-                            Label("跟班", systemImage: "circle.fill").foregroundStyle(Color(red: 0.92, green: 0.62, blue: 0.14))
-                            Label("破盾", systemImage: "circle.fill").foregroundStyle(Color.purple)
-                            Label("承伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.14, green: 0.56, blue: 0.76))
+                            Label("英雄", systemImage: "circle.fill").foregroundStyle(Color(red: 0.84, green: 0.28, blue: 0.24))
+                            Label("跟班", systemImage: "circle.fill").foregroundStyle(Color(red: 0.88, green: 0.58, blue: 0.14))
+                            Label("破盾", systemImage: "circle.fill").foregroundStyle(Color(red: 0.52, green: 0.26, blue: 0.78))
+                            Label("承伤", systemImage: "circle.fill").foregroundStyle(Color(red: 0.16, green: 0.50, blue: 0.72))
                         }
                         .font(.system(size: 10.5, weight: .bold))
                     }
@@ -2884,146 +3343,219 @@ private struct AutoChessBattleSummaryOverlay: View {
                         let tColor = engine.state.config.mode.isTeamMode
                             ? AutoChessTeamTheme.color(for: hero.teamIndex)
                             : MiniGamePalette.side(idx)
+                        let heroStyle = VoxelHeroStyle.from(hero: hero, index: idx, isTeamMode: engine.state.config.mode.isTeamMode)
                         let dmgTotal = st.totalDamage
                         let heroFrac = CGFloat(st.heroDamage) / CGFloat(maxDmg)
                         let minFrac = CGFloat(st.minionDamage) / CGFloat(maxDmg)
                         let brkFrac = CGFloat(st.shieldBreakDamage) / CGFloat(maxDmg)
                         let tankFrac = CGFloat(st.damageTaken) / CGFloat(maxTaken)
+                        let isTop = (idx == 0)
 
                         HStack(spacing: 10) {
-                            HStack(spacing: 6) {
-                                Text(idx == 0 ? "👑" : "#\(idx + 1)")
-                                    .font(.system(size: 14, weight: .black))
-                                    .frame(width: 24)
-                                Circle().fill(tColor).frame(width: 9, height: 9)
-                                VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                if isTop {
+                                    StorybookVoxelGlyph(kind: .crown, size: 22, fallbackSymbol: "crown.fill")
+                                        .frame(width: 24)
+                                } else {
+                                    Text("#\(idx + 1)")
+                                        .font(.system(size: 13.5, weight: .black, design: .rounded))
+                                        .foregroundStyle(StorybookUI.mutedInk)
+                                        .frame(width: 24)
+                                }
+                                StorybookHeroAvatar(style: heroStyle, teamColor: tColor, size: 36)
+                                VStack(alignment: .leading, spacing: 2.5) {
                                     HStack(spacing: 4) {
                                         Text(hero.name)
-                                            .font(.system(size: 14, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(GameTheme.ink)
+                                            .font(.system(size: 14.5, weight: .heavy, design: .rounded))
+                                            .foregroundStyle(StorybookUI.ink)
                                             .lineLimit(1)
                                         Text("\(hero.star)★")
                                             .font(.system(size: 11, weight: .black))
-                                            .foregroundStyle(Color(red: 0.78, green: 0.52, blue: 0.08))
+                                            .foregroundStyle(Color(red: 0.72, green: 0.46, blue: 0.06))
                                         if hero.id == topDamageID {
-                                            Text("⚔️MVP")
-                                                .font(.system(size: 9.5, weight: .black))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                                .background(Color(red: 0.86, green: 0.28, blue: 0.24), in: Capsule())
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "flame.fill")
+                                                Text("MVP")
+                                            }
+                                            .font(.system(size: 9.2, weight: .black))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+                                            .background(Color(red: 0.80, green: 0.24, blue: 0.20), in: Capsule())
                                         }
                                         if hero.id == topTankID {
-                                            Text("🛡️铁壁")
-                                                .font(.system(size: 9.5, weight: .black))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                                .background(Color(red: 0.14, green: 0.54, blue: 0.72), in: Capsule())
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "shield.fill")
+                                                Text("铁壁")
+                                            }
+                                            .font(.system(size: 9.2, weight: .black))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+                                            .background(Color(red: 0.16, green: 0.48, blue: 0.68), in: Capsule())
                                         }
                                         if hero.id == topBreakID && hero.id != topDamageID {
-                                            Text("⚡破盾")
-                                                .font(.system(size: 9.5, weight: .black))
-                                                .foregroundStyle(.white)
-                                                .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                                .background(Color.purple, in: Capsule())
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "bolt.fill")
+                                                Text("破盾")
+                                            }
+                                            .font(.system(size: 9.2, weight: .black))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5.5).padding(.vertical, 1.5)
+                                            .background(Color(red: 0.50, green: 0.26, blue: 0.78), in: Capsule())
                                         }
                                     }
                                     HStack(spacing: 7) {
-                                        Text("⭐\(hero.personalScore)")
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .foregroundStyle(GameTheme.primary)
+                                        HStack(spacing: 2) {
+                                            Image(systemName: "star.fill").font(.system(size: 8.5))
+                                            Text("\(hero.personalScore)").font(.system(size: 10.5, weight: .bold)).monospacedDigit()
+                                        }
+                                        .foregroundStyle(Color(red: 0.72, green: 0.46, blue: 0.08))
                                         HStack(spacing: 2) {
                                             Image(systemName: "pawprint.fill").font(.system(size: 8.5))
-                                            Text("\(hero.minions.count)/3").font(.system(size: 10, weight: .semibold))
+                                            Text("\(hero.minions.count)/3").font(.system(size: 10, weight: .semibold)).monospacedDigit()
                                         }
-                                        .foregroundStyle(GameTheme.muted)
+                                        .foregroundStyle(StorybookUI.mutedInk)
                                         if st.healingDone > 0 {
-                                            Text("💚+\(st.healingDone)")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(.green)
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "heart.fill").font(.system(size: 8.5))
+                                                Text("+\(st.healingDone)").font(.system(size: 10, weight: .bold)).monospacedDigit()
+                                            }
+                                            .foregroundStyle(StorybookUI.emerald)
                                         }
                                         if st.quizAnswered > 0 {
-                                            Text("✓\(st.quizCorrect)/\(st.quizAnswered)")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(.purple)
+                                            HStack(spacing: 1.5) {
+                                                Image(systemName: "checkmark.circle.fill").font(.system(size: 8.5))
+                                                Text("\(st.quizCorrect)/\(st.quizAnswered)").font(.system(size: 10, weight: .bold)).monospacedDigit()
+                                            }
+                                            .foregroundStyle(Color(red: 0.50, green: 0.26, blue: 0.78))
                                         }
                                     }
                                 }
                             }
-                            .frame(width: 236, alignment: .leading)
+                            .frame(width: 268, alignment: .leading)
 
                             // Stacked Damage Bar (Hero + Minion + Shield Break)
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text("⚔️ \(dmgTotal)")
-                                        .font(.system(size: 11.5, weight: .black, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color(red: 0.78, green: 0.24, blue: 0.20))
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "flame.fill").font(.system(size: 10))
+                                        Text("\(dmgTotal)")
+                                            .font(.system(size: 11.5, weight: .black, design: .rounded))
+                                            .monospacedDigit()
+                                    }
+                                    .foregroundStyle(Color(red: 0.76, green: 0.22, blue: 0.18))
                                     Spacer()
                                     Text("\(st.heroDamage) · \(st.minionDamage)" + (st.shieldBreakDamage > 0 ? " · \(st.shieldBreakDamage)" : ""))
                                         .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
-                                        .foregroundStyle(GameTheme.muted)
+                                        .foregroundStyle(StorybookUI.mutedInk)
                                 }
                                 GeometryReader { g in
                                     HStack(spacing: 0) {
                                         Rectangle()
-                                            .fill(Color(red: 0.88, green: 0.34, blue: 0.28))
+                                            .fill(Color(red: 0.84, green: 0.28, blue: 0.24))
                                             .frame(width: max(st.heroDamage > 0 ? 3 : 0, g.size.width * heroFrac))
                                         Rectangle()
-                                            .fill(Color(red: 0.92, green: 0.62, blue: 0.14))
+                                            .fill(Color(red: 0.88, green: 0.58, blue: 0.14))
                                             .frame(width: max(st.minionDamage > 0 ? 3 : 0, g.size.width * minFrac))
                                         Rectangle()
-                                            .fill(Color.purple)
+                                            .fill(Color(red: 0.52, green: 0.26, blue: 0.78))
                                             .frame(width: max(st.shieldBreakDamage > 0 ? 3 : 0, g.size.width * brkFrac))
                                         Spacer(minLength: 0)
                                     }
-                                    .background(Color.black.opacity(0.08))
+                                    .background(Color(red: 0.24, green: 0.18, blue: 0.12).opacity(0.10))
                                     .clipShape(Capsule())
                                 }
-                                .frame(height: 8)
+                                .frame(height: 8.5)
                             }
                             .frame(maxWidth: .infinity)
 
                             // Tanking / Shield Absorbed Bar
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
-                                    Text("🛡️ \(st.damageTaken)")
-                                        .font(.system(size: 11.5, weight: .black, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(Color(red: 0.10, green: 0.48, blue: 0.68))
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "shield.fill").font(.system(size: 10))
+                                        Text("\(st.damageTaken)")
+                                            .font(.system(size: 11.5, weight: .black, design: .rounded))
+                                            .monospacedDigit()
+                                    }
+                                    .foregroundStyle(Color(red: 0.14, green: 0.46, blue: 0.66))
                                     Spacer()
                                     if st.shieldAbsorbed > 0 {
-                                        Text("💠\(st.shieldAbsorbed)")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .foregroundStyle(.cyan)
+                                        HStack(spacing: 2) {
+                                            Image(systemName: "sparkles").font(.system(size: 8.5))
+                                            Text("\(st.shieldAbsorbed)").font(.system(size: 9.5, weight: .bold)).monospacedDigit()
+                                        }
+                                        .foregroundStyle(Color(red: 0.14, green: 0.58, blue: 0.72))
                                     }
                                 }
                                 GeometryReader { g in
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(Color.black.opacity(0.08))
+                                        Capsule().fill(Color(red: 0.24, green: 0.18, blue: 0.12).opacity(0.10))
                                         Capsule()
-                                            .fill(Color(red: 0.14, green: 0.56, blue: 0.76))
+                                            .fill(Color(red: 0.16, green: 0.50, blue: 0.72))
                                             .frame(width: max(st.damageTaken > 0 ? 4 : 0, g.size.width * tankFrac))
                                     }
                                 }
-                                .frame(height: 8)
+                                .frame(height: 8.5)
                             }
-                            .frame(width: 165)
+                            .frame(width: 158)
                         }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(idx == 0 ? Color.yellow.opacity(0.16) : Color.white.opacity(0.84), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(
+                            isTop ? Color(red: 0.99, green: 0.91, blue: 0.68).opacity(0.55) : StorybookUI.parchmentWell,
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(idx == 0 ? Color.orange.opacity(0.45) : Color.black.opacity(0.06), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .stroke(isTop ? StorybookUI.bronzeRim : StorybookUI.bronzeSoft.opacity(0.7), lineWidth: isTop ? 1.5 : 1)
                         )
                     }
                 }
+
+                // Post-Battle Revive / Bonus-Reward Progress Bar
+                if let ch = summary.postBattleChallenge {
+                    let isRevive = ch.mode == .revive
+                    let barA = isRevive ? Color(red: 0.18, green: 0.64, blue: 0.36) : Color(red: 0.88, green: 0.52, blue: 0.12)
+                    let barB = isRevive ? Color(red: 0.46, green: 0.92, blue: 0.62) : MiniGamePalette.goldBright
+                    VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: ch.completed ? "checkmark.seal.fill" : (isRevive ? "heart.circle.fill" : "gift.fill"))
+                                .font(.system(size: 18, weight: .black))
+                                .foregroundStyle(barA)
+                            Text(isRevive ? "答题复活进度" : "战后加奖进度 · \(ch.rewardTier.title)")
+                                .font(.system(size: 16, weight: .black, design: .rounded))
+                                .foregroundStyle(StorybookUI.ink)
+                            Text("\(ch.accumulatedScore) / \(ch.targetScore)")
+                                .font(.system(size: 17, weight: .black, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(barA)
+                            Spacer()
+                            Text(ch.completed ? (ch.rewardSummary ?? "已触发！") : (isRevive ? "满血复活 +35s 狂暴" : ch.rewardTier.rewardPreview))
+                                .font(.system(size: 13, weight: .bold, design: .rounded))
+                                .foregroundStyle(ch.completed ? StorybookUI.emerald : StorybookUI.mutedInk)
+                        }
+                        GeometryReader { pg in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color(red: 0.22, green: 0.16, blue: 0.12).opacity(0.14))
+                                Capsule()
+                                    .fill(LinearGradient(colors: [barA, barB], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: max(ch.accumulatedScore > 0 ? 12 : 0, pg.size.width * CGFloat(ch.progressFraction)))
+                            }
+                        }
+                        .frame(height: 14)
+                        .overlay(Capsule().stroke(barA.opacity(0.5), lineWidth: 1))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(StorybookUI.parchmentWell, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(barA.opacity(0.65), lineWidth: 1.6))
+                }
             }
-            .padding(20)
-            .frame(width: 860)
-            .background(Color(red: 0.97, green: 0.99, blue: 0.99).opacity(0.97), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(22)
+            .frame(width: 880)
+            .background(StorybookUI.parchmentSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(gradeColor, lineWidth: 3))
-            .shadow(color: .black.opacity(0.45), radius: 26, y: 12)
+            .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).inset(by: 6).stroke(StorybookUI.bronzeSoft, lineWidth: 1))
+            .shadow(color: .black.opacity(0.48), radius: 28, y: 12)
         }
     }
 }
@@ -3043,42 +3575,86 @@ struct AutoChessTeacherBattleBar: View {
             let activeBattle = state.activeBattle
 
             VStack(alignment: .leading, spacing: 8) {
-                // Priority 1: Post-battle confirmation bar so every battle has a crystal-clear confirm action!
+                // Priority 1: Post-battle Revive / Bonus-Reward Bar + Confirmation Bar!
                 if let summary = autoChess.pendingBattleSummary {
-                    HStack(spacing: 8) {
-                        Label("\(summary.clearGrade) · \(summary.timeRemaining)s", systemImage: "checkmark.seal.fill")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let ch = summary.postBattleChallenge, !ch.completed {
+                            let isRevive = ch.mode == .revive
+                            let accent: Color = isRevive ? .green : .orange
+                            HStack(spacing: 6) {
+                                Image(systemName: isRevive ? "heart.circle.fill" : "gift.fill")
+                                    .foregroundStyle(accent)
+                                Text(isRevive ? "复活 \(ch.accumulatedScore)/\(ch.targetScore)" : "加奖 \(ch.accumulatedScore)/\(ch.targetScore)")
+                                    .font(.caption.bold())
+                                    .monospacedDigit()
+                                    .foregroundStyle(accent)
+                                ForEach(AutoChessConfig.postBattleQuizPresets, id: \.self) { val in
+                                    Button("\(val)") { autoChess.setPostBattleQuizTarget(val) }
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                        .background(ch.targetScore == val ? accent : Color.white.opacity(0.65), in: Capsule())
+                                        .foregroundStyle(ch.targetScore == val ? .white : GameTheme.ink)
+                                        .buttonStyle(.plain)
+                                }
+                                Stepper("", value: Binding(get: { ch.targetScore }, set: { autoChess.setPostBattleQuizTarget($0) }), in: 2...60, step: 2)
+                                    .labelsHidden().fixedSize()
+                                Spacer(minLength: 4)
+                                Button {
+                                    game.openAutoChessQuizDock(context: .postBattle(mode: ch.mode), autoDraw: true)
+                                } label: {
+                                    Label(isRevive ? "答题复活" : "答题加奖", systemImage: "shuffle")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: accent, prominent: true))
+
+                                Button {
+                                    game.openAutoChessQuizDock(context: .postBattle(mode: ch.mode), autoDraw: false)
+                                } label: {
+                                    Label("手选", systemImage: "hand.tap.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: accent))
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Label(
+                                summary.defeated ? "未通关 · \(summary.timeRemaining)s" : "\(summary.clearGrade) · \(summary.timeRemaining)s",
+                                systemImage: summary.defeated ? "exclamationmark.shield.fill" : "checkmark.seal.fill"
+                            )
                             .font(.subheadline.bold())
                             .monospacedDigit()
-                            .foregroundStyle(.orange)
-                        Spacer(minLength: 4)
-                        if summary.isFinalStage {
-                            Button {
-                                autoChess.confirmBattleSummary(action: .worldMap)
-                            } label: {
-                                Label("荣誉榜", systemImage: "trophy.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
-                        } else {
-                            Button {
-                                autoChess.confirmBattleSummary(action: .worldMap)
-                            } label: {
-                                Label("大地图", systemImage: "map.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: .green, prominent: true))
+                            .foregroundStyle(summary.defeated ? .red : .orange)
+                            Spacer(minLength: 4)
+                            if summary.isFinalStage && !summary.defeated {
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .worldMap)
+                                } label: {
+                                    Label("荣誉榜", systemImage: "trophy.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                            } else {
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .worldMap)
+                                } label: {
+                                    Label(summary.defeated ? "放弃复活·回地图" : "大地图", systemImage: "map.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: summary.defeated ? .red : .green, prominent: !summary.defeated))
 
-                            Button {
-                                autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
-                            } label: {
-                                Label("绘本", systemImage: "book.pages.fill")
-                            }
-                            .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                                Button {
+                                    autoChess.confirmBattleSummary(action: .book, onGoBook: onGoBook)
+                                } label: {
+                                    Label("绘本", systemImage: "book.pages.fill")
+                                }
+                                .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
 
-                            Button {
-                                autoChess.confirmBattleSummary(action: .nextStage)
-                            } label: {
-                                Label("第\(state.currentStage)关", systemImage: "flame.fill")
+                                if !summary.defeated {
+                                    Button {
+                                        autoChess.confirmBattleSummary(action: .nextStage)
+                                    } label: {
+                                        Label("第\(state.currentStage)关", systemImage: "flame.fill")
+                                    }
+                                    .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
+                                }
                             }
-                            .buttonStyle(GlassIconButtonStyle(tint: .orange, prominent: true))
                         }
                     }
                 } else {
@@ -3369,6 +3945,71 @@ struct AutoChessQuizDockView: View {
         case .mapSkill(let teamIdx, let skill):
             let tName = (autoChess.engine?.state.config.mode.isTeamMode == true) ? "\(AutoChessTeamTheme.badge(for: teamIdx)) \(AutoChessTeamTheme.name(for: teamIdx))" : "全班"
             return "\(tName) · \(skill.title)"
+        case .postBattle(let mode):
+            return mode == .revive ? "全班 · 答题复活" : "全班 · 战后加奖"
+        }
+    }
+
+    @ViewBuilder
+    private var dockProgressBarCard: some View {
+        if let bar = autoChess.activeQuizProgressSnapshot {
+            let tint: Color = bar.isRevive ? .green : (bar.isShield ? .purple : .orange)
+            let presets = bar.isShield ? AutoChessConfig.shieldQuizPresets : AutoChessConfig.postBattleQuizPresets
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: bar.isRevive ? "heart.circle.fill" : (bar.isShield ? "bolt.shield.fill" : "gift.fill"))
+                        .foregroundStyle(tint)
+                    Text("\(bar.title) \(bar.currentScore)/\(bar.targetScore)")
+                        .font(.caption.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(tint)
+                    Spacer()
+                    Text(bar.rewardHint)
+                        .font(.caption2.bold())
+                        .foregroundStyle(GameTheme.muted)
+                        .lineLimit(1)
+                }
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.black.opacity(0.10))
+                        Capsule().fill(tint).frame(width: max(bar.currentScore > 0 ? 6 : 0, g.size.width * bar.fraction))
+                    }
+                }
+                .frame(height: 8)
+                HStack(spacing: 5) {
+                    Text("目标:").font(.caption2.bold()).foregroundStyle(GameTheme.muted)
+                    ForEach(presets, id: \.self) { val in
+                        Button("\(val)") {
+                            if case .bossShield(let lane) = context {
+                                autoChess.setShieldQuizTarget(val, laneIndex: lane)
+                            } else {
+                                autoChess.setPostBattleQuizTarget(val)
+                            }
+                        }
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 7).padding(.vertical, 2.5)
+                        .background(bar.targetScore == val ? tint : Color.white.opacity(0.7), in: Capsule())
+                        .foregroundStyle(bar.targetScore == val ? .white : GameTheme.ink)
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 2)
+                    Button {
+                        let next = max(2, bar.targetScore - 2)
+                        if case .bossShield(let lane) = context { autoChess.setShieldQuizTarget(next, laneIndex: lane) }
+                        else { autoChess.setPostBattleQuizTarget(next) }
+                    } label: { Image(systemName: "minus.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(tint)
+                    Button {
+                        let next = min(60, bar.targetScore + 2)
+                        if case .bossShield(let lane) = context { autoChess.setShieldQuizTarget(next, laneIndex: lane) }
+                        else { autoChess.setPostBattleQuizTarget(next) }
+                    } label: { Image(systemName: "plus.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(tint)
+                }
+            }
+            .padding(9)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.68)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(tint.opacity(0.35), lineWidth: 1))
         }
     }
 
@@ -3408,7 +4049,7 @@ struct AutoChessQuizDockView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(contextHeadline)
                         .font(.headline)
-                    Text("由老师亲自挑题，点中题目后才会投屏到 TV")
+                    Text("手动点题不启动计时；随机抽题默认 \(autoChess.quizQuestionDuration)s")
                         .font(.caption)
                         .foregroundStyle(GameTheme.muted)
                 }
@@ -3429,6 +4070,8 @@ struct AutoChessQuizDockView: View {
                 }
                 .buttonStyle(GlassIconButtonStyle())
             }
+
+            dockProgressBarCard
 
             // Difficulty & status filter tabs matching native `QuizPicker`
             FlowRow(spacing: 6) {
@@ -3538,7 +4181,7 @@ struct AutoChessQuizDockView: View {
             HStack(spacing: 8) {
                 Button {
                     KeyHostingController<EmptyView>.endEditing()
-                    autoChess.pickBankQuestion(q)
+                    autoChess.pickBankQuestion(q, manual: true)
                 } label: {
                     HStack(spacing: 8) {
                         Text(String(repeating: "★", count: starCount))
@@ -3604,13 +4247,19 @@ struct AutoChessQuizDockView: View {
         let rightCount = heroes.filter { autoChess.quizSelectedCorrect.contains($0.id) }.count
         let willBreak = rightCount > 0 && rightCount * 2 >= max(1, answeredCount)
         let isShield: Bool = { if case .bossShield = context { return true }; return false }()
+        let isPostBattle: Bool = { if case .postBattle = context { return true }; return false }()
+        let isRevive: Bool = { if case .postBattle(.revive) = context { return true }; return false }()
+        let curScore = autoChess.activeQuizProgressSnapshot?.currentScore ?? 0
+        let targetScore = autoChess.activeQuizProgressSnapshot?.targetScore ?? 12
+        let roundGain = max(0, rightCount * AutoChessAnswerKind.quiz(stars: autoChess.quizStars).scoreValue)
+        let willFinishBar = (isShield || isPostBattle) && willBreak && (curScore + roundGain >= targetScore)
 
         return VStack(alignment: .leading, spacing: 10) {
             // Header
             HStack(spacing: 8) {
-                Image(systemName: isShield ? "bolt.shield.fill" : "person.3.fill")
+                Image(systemName: isRevive ? "heart.circle.fill" : (isShield ? "bolt.shield.fill" : (isPostBattle ? "gift.fill" : "person.3.fill")))
                     .font(.title2)
-                    .foregroundStyle(isShield ? .purple : GameTheme.primary)
+                    .foregroundStyle(isRevive ? .green : (isShield ? .purple : (isPostBattle ? .orange : GameTheme.primary)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(contextHeadline)
                         .font(.title3.bold())
@@ -3632,14 +4281,57 @@ struct AutoChessQuizDockView: View {
                     Label("重选 (空格)", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(GlassIconButtonStyle())
-
-                TimelineView(.periodic(from: autoChess.quizStartedAt, by: 1)) { ctx in
-                    Text("\(max(0, Int(ctx.date.timeIntervalSince(autoChess.quizStartedAt))))s")
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(GameTheme.muted)
-                }
             }
+
+            dockProgressBarCard
+
+            // Customizable Per-Question Countdown Timer Strip (Manual picks stay paused!)
+            HStack(spacing: 6) {
+                if autoChess.quizTimerEnabled, let tStart = autoChess.quizTimerStartedAt {
+                    TimelineView(.periodic(from: tStart, by: 0.25)) { ctx in
+                        let left = max(0, Int(ceil(Double(autoChess.quizQuestionDuration) - max(0, ctx.date.timeIntervalSince(tStart)))))
+                        HStack(spacing: 4) {
+                            Image(systemName: left == 0 ? "alarm.fill" : "timer")
+                            Text(left == 0 ? "时间到" : "\(left)s")
+                                .monospacedDigit()
+                        }
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8).padding(.vertical, 3.5)
+                        .background(left <= 3 ? Color.red : (left <= 5 ? Color.orange : GameTheme.primary), in: Capsule())
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.tap.fill")
+                        Text("手动 · 不计时")
+                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(GameTheme.muted)
+                    .padding(.horizontal, 8).padding(.vertical, 3.5)
+                    .background(Color.white.opacity(0.65), in: Capsule())
+
+                    Button("启动计时") {
+                        autoChess.startQuizTimerManually()
+                    }
+                    .font(.caption2.bold())
+                    .buttonStyle(GlassIconButtonStyle(tint: GameTheme.primary))
+                }
+                Spacer(minLength: 2)
+                ForEach([5, 10, 15, 20], id: \.self) { sec in
+                    Button("\(sec)s") { autoChess.setQuizQuestionDuration(sec) }
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6).padding(.vertical, 2.5)
+                        .background(autoChess.quizQuestionDuration == sec ? GameTheme.primary : Color.white.opacity(0.65), in: Capsule())
+                        .foregroundStyle(autoChess.quizQuestionDuration == sec ? .white : GameTheme.ink)
+                        .buttonStyle(.plain)
+                }
+                Button { autoChess.setQuizQuestionDuration(autoChess.quizQuestionDuration - 1) } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.plain)
+                Button { autoChess.setQuizQuestionDuration(autoChess.quizQuestionDuration + 1) } label: { Image(systemName: "plus.circle") }
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.54)))
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -3754,12 +4446,19 @@ struct AutoChessQuizDockView: View {
                 Button {
                     autoChess.submitActiveQuiz(eligibleHeroes: heroes, miniGameModel: game.miniGame)
                 } label: {
-                    Label(
-                        isShield ? "揭晓并破盾 (⏎)" : (context == .miniGame(kind: game.miniGame?.kind ?? .race) ? "揭晓并推进 (⏎)" : "揭晓并发奖 (⏎)"),
-                        systemImage: isShield ? "bolt.fill" : "paperplane.fill"
-                    )
+                    let submitTitle: String = {
+                        if isShield {
+                            return willFinishBar ? "揭晓并碎盾 (⏎)" : (willBreak ? "揭晓推进 +\(roundGain) (⏎)" : "揭晓结算 (⏎)")
+                        }
+                        if isPostBattle {
+                            if willFinishBar { return isRevive ? "揭晓并复活 (⏎)" : "揭晓领大奖 (⏎)" }
+                            return "揭晓推进 +\(roundGain) (⏎)"
+                        }
+                        return context == .miniGame(kind: game.miniGame?.kind ?? .race) ? "揭晓并推进 (⏎)" : "揭晓并发奖 (⏎)"
+                    }()
+                    Label(submitTitle, systemImage: isRevive ? "heart.fill" : (isShield ? "bolt.fill" : "paperplane.fill"))
                 }
-                .buttonStyle(GlassIconButtonStyle(tint: isShield && willBreak ? .green : GameTheme.primary, prominent: true))
+                .buttonStyle(GlassIconButtonStyle(tint: willFinishBar ? .green : GameTheme.primary, prominent: true))
                 .disabled(answeredCount == 0 && !autoChess.quizRevealing)
             }
         }
@@ -3895,6 +4594,342 @@ struct AutoChessQuizDockView: View {
 
 /// Slim live linkage ribbon overlaid above `MiniGameStage` while running any mini-game inside Auto-Chess mode
 /// so students and teacher see every reward flowing straight into the Auto-Chess prep queue in real time.
+// MARK: - Shared Storybook UI Design System & Baked 3D Widgets
+
+enum StorybookUI {
+    static let woodTop = Color(red: 0.17, green: 0.13, blue: 0.11)
+    static let woodBottom = Color(red: 0.10, green: 0.08, blue: 0.09)
+    static let woodSurface = LinearGradient(
+        colors: [woodTop.opacity(0.93), woodBottom.opacity(0.94)],
+        startPoint: .top, endPoint: .bottom
+    )
+    static let bronzeRim = Color(red: 0.85, green: 0.68, blue: 0.34)
+    static let bronzeSoft = Color(red: 0.74, green: 0.58, blue: 0.30).opacity(0.55)
+    static let innerHighlight = Color(red: 1.0, green: 0.94, blue: 0.78).opacity(0.22)
+
+    static let parchmentTop = Color(red: 0.99, green: 0.96, blue: 0.90)
+    static let parchmentBottom = Color(red: 0.94, green: 0.89, blue: 0.80)
+    static let parchmentSurface = LinearGradient(
+        colors: [parchmentTop, parchmentBottom],
+        startPoint: .top, endPoint: .bottom
+    )
+    static let parchmentWell = Color(red: 1.0, green: 0.985, blue: 0.945)
+    static let parchmentRim = Color(red: 0.72, green: 0.56, blue: 0.32)
+    static let ink = Color(red: 0.17, green: 0.13, blue: 0.10)
+    static let mutedInk = Color(red: 0.44, green: 0.36, blue: 0.28)
+    static let emerald = Color(red: 0.12, green: 0.56, blue: 0.30)
+    static let auroraCyan = Color(red: 0.44, green: 0.90, blue: 1.0)
+
+    /// Strips leading raw emoji glyphs so banners render cleanly alongside SF Symbols / baked 3D icons.
+    static func stripLeadingEmoji(_ text: String) -> String {
+        var out = text.trimmingCharacters(in: .whitespaces)
+        while let first = out.first,
+              first.unicodeScalars.contains(where: { !$0.isASCII && ($0.properties.isEmojiPresentation || $0.properties.isEmoji) }) {
+            out = String(out.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        return out
+    }
+}
+
+struct StorybookVoxelGlyph: View {
+    let kind: VoxelSpriteBaker.VoxelUIIconKind
+    var size: CGFloat = 18
+    var fallbackSymbol: String = "star.fill"
+    var fallbackColor: Color = MiniGamePalette.goldBright
+
+    var body: some View {
+        if let img = VoxelSpriteBaker.shared.uiIconImage(kind: kind) {
+            Image(uiImage: img)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size, height: size)
+        } else {
+            Image(systemName: fallbackSymbol)
+                .font(.system(size: size * 0.78, weight: .bold))
+                .foregroundStyle(fallbackColor)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+struct StorybookTeamCrest: View {
+    let teamIndex: Int
+    var size: CGFloat = 18
+
+    var body: some View {
+        let tint = AutoChessTeamTheme.color(for: teamIndex)
+        ZStack {
+            Image(systemName: "shield.fill")
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(StorybookUI.bronzeRim)
+                .shadow(color: .black.opacity(0.45), radius: 1.5, y: 1)
+            Image(systemName: "shield.fill")
+                .font(.system(size: size * 0.80, weight: .bold))
+                .foregroundStyle(tint)
+            Image(systemName: "shield.lefthalf.filled")
+                .font(.system(size: size * 0.78, weight: .bold))
+                .foregroundStyle(Color.white.opacity(0.24))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+struct StorybookHeroAvatar: View {
+    let style: VoxelHeroStyle
+    let teamColor: Color
+    var size: CGFloat = 42
+
+    var body: some View {
+        let corner = size * 0.28
+        ZStack {
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(
+                    RadialGradient(
+                        colors: [teamColor.opacity(0.45), StorybookUI.woodBottom],
+                        center: .center, startRadius: 2, endRadius: size * 0.72
+                    )
+                )
+            if let img = VoxelSpriteBaker.shared.heroPortraitImage(style: style) {
+                Image(uiImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .scaleEffect(1.12)
+                    .offset(y: size * 0.06)
+                    .frame(width: size, height: size)
+                    .clipped()
+            } else {
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.48, weight: .bold))
+                    .foregroundStyle(StorybookUI.parchmentTop)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .stroke(teamColor.opacity(0.90), lineWidth: 1.6)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: max(2, corner - 1.2), style: .continuous)
+                .inset(by: 1.2)
+                .stroke(StorybookUI.bronzeRim.opacity(0.55), lineWidth: 0.7)
+        )
+        .shadow(color: .black.opacity(0.38), radius: 3, y: 1.5)
+    }
+}
+
+// MARK: - 3D Rotating Loot Showcase & Exact Slot-Landing Overlay
+
+private struct AutoChessLootFlyOverlay: View {
+    let items: [AutoChessLootFlyItem]
+    let engine: AutoChessEngine
+    let catalog: GameCatalog
+    let slotFrames: [AutoChessSlotAnchorKey: CGRect]
+
+    private func fallbackSlotPoint(for item: AutoChessLootFlyItem) -> CGPoint {
+        let count = max(1, engine.state.heroes.count)
+        let idx = engine.state.heroes.firstIndex(where: { $0.id == item.studentID }) ?? 0
+        let stripW: CGFloat = 1232
+        let cardW = stripW / CGFloat(count)
+        let baseX = 24 + (CGFloat(idx) + 0.5) * cardW
+        switch item.kind {
+        case .equipment(_, let slot, _, _, _):
+            let sOff: CGFloat = slot == .weapon ? -44 : (slot == .armor ? -18 : 8)
+            return CGPoint(x: baseX + sOff, y: 682)
+        case .minion(_, _, let slotIdx, _, _):
+            let mOff: CGFloat = 34 + CGFloat(min(2, max(0, slotIdx))) * 26
+            return CGPoint(x: min(1240, baseX + mOff), y: 682)
+        case .compactBadge:
+            return CGPoint(x: baseX, y: 656)
+        }
+    }
+
+    private func targetPoint(for item: AutoChessLootFlyItem) -> CGPoint {
+        if let rect = slotFrames[item.anchorKey], rect.width > 4, rect.height > 4 {
+            return CGPoint(x: rect.midX, y: rect.midY)
+        }
+        if let card = slotFrames[.heroCard(item.studentID)], card.width > 4, card.height > 4 {
+            return CGPoint(x: card.midX, y: card.midY)
+        }
+        return fallbackSlotPoint(for: item)
+    }
+
+    private func rarityTint(_ rank: Int) -> Color {
+        switch rank {
+        case 5: return Color(red: 0.42, green: 0.94, blue: 1.0)
+        case 4: return Color(red: 1.0, green: 0.78, blue: 0.24)
+        case 3: return Color(red: 0.80, green: 0.50, blue: 1.0)
+        case 2: return Color(red: 0.40, green: 0.76, blue: 1.0)
+        default: return MiniGamePalette.goldBright
+        }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { ctx in
+            let now = ctx.date
+            let showcaseItems = items.filter(\.isShowcase)
+            ZStack {
+                ForEach(items) { item in
+                    let age = now.timeIntervalSince(item.createdAt) - item.delay
+                    if age >= 0 && age <= item.duration {
+                        if item.isShowcase {
+                            let sIdx = showcaseItems.firstIndex(where: { $0.id == item.id }) ?? 0
+                            let sTotal = max(1, showcaseItems.count)
+                            let spreadX = (CGFloat(sIdx) - CGFloat(sTotal - 1) * 0.5) * 210
+                            showcaseView(item: item, age: age, startPos: CGPoint(x: 640 + spreadX, y: 290), dest: targetPoint(for: item))
+                        } else {
+                            compactBadgeView(item: item, age: age, dest: targetPoint(for: item))
+                        }
+                    }
+                }
+            }
+            .frame(width: 1280, height: 720)
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func showcaseView(item: AutoChessLootFlyItem, age: TimeInterval, startPos: CGPoint, dest: CGPoint) -> some View {
+        let dur = item.duration
+        let popEnd = 0.30
+        let spinEnd = 1.22
+        let flyT: CGFloat = age <= spinEnd ? 0 : CGFloat(min(1.0, (age - spinEnd) / max(0.1, dur - spinEnd)))
+        let easeFly = flyT * flyT * (3.0 - 2.0 * flyT)
+
+        let scale: CGFloat = {
+            if age < popEnd {
+                let p = CGFloat(age / popEnd)
+                return 0.25 + (1.0 - pow(1.0 - p, 3.0)) * 1.12
+            }
+            if age <= spinEnd {
+                let breath = sin(CGFloat((age - popEnd) / (spinEnd - popEnd)) * .pi)
+                return 1.28 + breath * 0.14
+            }
+            return 1.28 * (1.0 - easeFly) + 0.34 * easeFly
+        }()
+        let spinDeg: Double = age <= popEnd ? 0 : (age <= spinEnd ? ((age - popEnd) / (spinEnd - popEnd)) * 360.0 : 360.0)
+
+        let ctrl = CGPoint(x: (startPos.x + dest.x) * 0.5, y: min(startPos.y, dest.y) - 110)
+        let omt = 1.0 - easeFly
+        let curX = omt * omt * startPos.x + 2 * omt * easeFly * ctrl.x + easeFly * easeFly * dest.x
+        let curY = omt * omt * startPos.y + 2 * omt * easeFly * ctrl.y + easeFly * easeFly * dest.y
+
+        let tint: Color = {
+            switch item.kind {
+            case .equipment(_, _, _, _, let rank): return rarityTint(rank)
+            case .minion(_, let star, _, _, _): return star >= 3 ? MiniGamePalette.goldBright : (star == 2 ? StorybookUI.auroraCyan : Color(red: 0.46, green: 0.92, blue: 0.62))
+            case .compactBadge(_, _, let hex): return Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+            }
+        }()
+        let title: String = {
+            switch item.kind {
+            case .equipment(_, _, let name, let forge, _): return forge > 0 ? "\(item.heroName) · \(name) +\(forge)" : "\(item.heroName) · \(name)"
+            case .minion(_, let star, _, let name, let isMerge): return isMerge ? "\(item.heroName) · 合体 \(star)★ \(name)" : "\(item.heroName) · \(star)★ \(name)"
+            case .compactBadge(_, let label, _): return "\(item.heroName) · \(label)"
+            }
+        }()
+
+        ZStack {
+            // Luminous radial burst halo + trailing glow during flight
+            Circle()
+                .fill(RadialGradient(colors: [tint.opacity(0.68), tint.opacity(0.18), .clear], center: .center, startRadius: 8, endRadius: 72))
+                .frame(width: 144, height: 144)
+                .opacity(age <= spinEnd ? 1.0 : Double(1.0 - easeFly * 0.55))
+
+            if age <= spinEnd {
+                Circle()
+                    .stroke(tint.opacity(0.75), style: StrokeStyle(lineWidth: 2.2, dash: [8, 6]))
+                    .frame(width: 112, height: 112)
+                    .rotationEffect(.degrees(spinDeg * 0.45))
+            }
+
+            // Glowing showcase medallion disc behind spinning item so even edge-on Y-rotation reads boldly!
+            if age <= spinEnd + 0.10 {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [StorybookUI.parchmentTop.opacity(0.32), tint.opacity(0.28), StorybookUI.woodBottom.opacity(0.55)],
+                            center: .center, startRadius: 6, endRadius: 56
+                        )
+                    )
+                    .frame(width: 112, height: 112)
+                    .overlay(Circle().stroke(tint.opacity(0.92), lineWidth: 2.2))
+                    .opacity(age <= spinEnd ? 1.0 : max(0, 1.0 - (age - spinEnd) / 0.10))
+            }
+
+            // Crisp 3D rotating equipment icon or sculpted minion sprite!
+            ZStack {
+                switch item.kind {
+                case .equipment(let itemID, _, _, _, _):
+                    let def = try? catalog.item(itemID)
+                    Image(uiImage: MeadowItemIcon.image(itemID, item: def))
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 96, height: 96)
+                case .minion(let species, _, _, _, _):
+                    if let img = VoxelSpriteBaker.shared.monsterImage(species: species, isBoss: false, pose: .ready, mirrored: false) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: 102, height: 102)
+                    }
+                case .compactBadge(let sym, _, _):
+                    Image(systemName: sym).font(.system(size: 48, weight: .black)).foregroundStyle(tint)
+                }
+            }
+            .shadow(color: tint.opacity(0.85), radius: 14)
+            .shadow(color: .black.opacity(0.45), radius: 6, y: 4)
+            .rotationEffect(.degrees(age <= spinEnd ? sin(age * 3.8) * 8.0 : 0))
+            .rotation3DEffect(.degrees(spinDeg), axis: (x: 0.18, y: 1.0, z: 0.08), perspective: 0.55)
+
+            // Concise label badge (only shown during pop & spin showcase, vanishes cleanly before landing)
+            if age < spinEnd + 0.14 {
+                HStack(spacing: 5) {
+                    StorybookTeamCrest(teamIndex: item.teamIndex, size: 13)
+                    Text(title)
+                        .font(.system(size: 13, weight: .black, design: .rounded))
+                        .foregroundStyle(StorybookUI.parchmentTop)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .background(StorybookUI.woodSurface, in: Capsule())
+                .overlay(Capsule().stroke(tint, lineWidth: 1.4))
+                .shadow(color: .black.opacity(0.45), radius: 5, y: 2)
+                .offset(y: 66)
+                .opacity(age <= spinEnd ? 1.0 : max(0, 1.0 - (age - spinEnd) / 0.14))
+            }
+        }
+        .scaleEffect(scale)
+        .position(x: curX, y: curY)
+        .opacity(flyT >= 0.94 ? Double(max(0, 1.0 - (flyT - 0.94) / 0.06)) : 1.0)
+    }
+
+    @ViewBuilder
+    private func compactBadgeView(item: AutoChessLootFlyItem, age: TimeInterval, dest: CGPoint) -> some View {
+        let p = CGFloat(min(1.0, max(0.0, age / item.duration)))
+        let start = CGPoint(x: dest.x, y: min(610, dest.y - 54))
+        let y = start.y - sin(p * .pi) * 32 + (dest.y - start.y) * p
+        if case .compactBadge(let sym, let label, let hex) = item.kind {
+            let tint = Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+            HStack(spacing: 4) {
+                Image(systemName: sym).foregroundStyle(tint)
+                Text(label).font(.system(size: 12.5, weight: .black, design: .rounded)).foregroundStyle(StorybookUI.parchmentTop)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(StorybookUI.woodSurface, in: Capsule())
+            .overlay(Capsule().stroke(tint, lineWidth: 1.3))
+            .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
+            .scaleEffect(0.85 + sin(p * .pi) * 0.25)
+            .opacity(p > 0.78 ? Double(1.0 - (p - 0.78) / 0.22) : 1.0)
+            .position(x: dest.x, y: y)
+        }
+    }
+}
+
 struct AutoChessMiniGameLinkRibbon: View {
     @ObservedObject var autoChess: AutoChessCoordinator
 

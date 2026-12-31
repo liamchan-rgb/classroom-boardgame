@@ -10,6 +10,8 @@ enum VoxelMaterial: UInt8 {
     case water = 2
     case emissive = 3
     case translucent = 4
+    case metal = 5
+    case crystal = 6
 
     var isTranslucent: Bool {
         self == .water || self == .translucent
@@ -70,6 +72,10 @@ struct VoxelCell: Equatable {
 
     var simdColor: SIMD4<Float> {
         SIMD4<Float>(Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0, Float(a) / 255.0)
+    }
+
+    var hexValue: UInt32 {
+        (UInt32(r) << 16) | (UInt32(g) << 8) | UInt32(b)
     }
 
     func shaded(factor: Float) -> VoxelCell {
@@ -467,11 +473,416 @@ struct VoxelGrid {
         }
     }
 
+    /// Subtractive carving primitive: clears voxels inside a rotated ellipsoid to sculpt hollow ribcages, eye sockets, waists, and arches.
+    mutating func carveEllipsoid(
+        center: SIMD3<Float>, radii: SIMD3<Float>,
+        rotX: Float = 0, rotY: Float = 0, rotZ: Float = 0
+    ) {
+        let maxR = max(radii.x, max(radii.y, radii.z)) + 0.5
+        let x0 = max(0, Int(floor(center.x - maxR))), x1 = min(sizeX - 1, Int(ceil(center.x + maxR)))
+        let y0 = max(0, Int(floor(center.y - maxR))), y1 = min(sizeY - 1, Int(ceil(center.y + maxR)))
+        let z0 = max(0, Int(floor(center.z - maxR))), z1 = min(sizeZ - 1, Int(ceil(center.z + maxR)))
+        guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+        let irx = 1.0 / max(radii.x, 0.001)
+        let iry = 1.0 / max(radii.y, 0.001)
+        let irz = 1.0 / max(radii.z, 0.001)
+        let cX = cos(-rotX), sX = sin(-rotX)
+        let cY = cos(-rotY), sY = sin(-rotY)
+        let cZ = cos(-rotZ), sZ = sin(-rotZ)
+        for z in z0...z1 {
+            let dz = Float(z) + 0.5 - center.z
+            for y in y0...y1 {
+                let dy = Float(y) + 0.5 - center.y
+                for x in x0...x1 {
+                    let dx = Float(x) + 0.5 - center.x
+                    let x1 = dx * cZ - dy * sZ
+                    let y1 = dx * sZ + dy * cZ
+                    let z1 = dz
+                    let x2 = x1 * cY + z1 * sY
+                    let y2 = y1
+                    let z2 = -x1 * sY + z1 * cY
+                    let lx = x2
+                    let ly = y2 * cX - z2 * sX
+                    let lz = y2 * sX + z2 * cX
+                    let nx = lx * irx, ny = ly * iry, nz = lz * irz
+                    if nx * nx + ny * ny + nz * nz <= 1.0 {
+                        clear(x, y, z)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Swept tapered diamond/lenticular blade or spire for sharp curved horns, claws, dorsal fins, armor spikes, and notched blades.
+    /// Shader receives `(x, y, z, tAlong, edgeFactor)` where `edgeFactor` is 0 at the spine and 1 at the cutting edge.
+    mutating func fillSpireBlade(
+        from a: SIMD3<Float>, to b: SIMD3<Float>,
+        widthVec: SIMD3<Float>, thickness: Float,
+        rStart: Float, rEnd: Float,
+        shader: (Int, Int, Int, Float, Float) -> VoxelCell?
+    ) {
+        let axis = b - a
+        let axisLenSq = simd_length_squared(axis)
+        guard axisLenSq > 1e-6 else { return }
+        let axisDir = axis / sqrt(axisLenSq)
+        let wProj = widthVec - axisDir * simd_dot(widthVec, axisDir)
+        let wLen = simd_length(wProj)
+        guard wLen > 1e-6 else { return }
+        let wDir = wProj / wLen
+        let tDir = simd_cross(axisDir, wDir)
+
+        let pad = max(rStart, rEnd) + max(0.5, thickness) + 0.6
+        let lo = simd_min(a, b) - SIMD3<Float>(repeating: pad)
+        let hi = simd_max(a, b) + SIMD3<Float>(repeating: pad)
+        let x0 = max(0, Int(floor(lo.x))), x1 = min(sizeX - 1, Int(ceil(hi.x)))
+        let y0 = max(0, Int(floor(lo.y))), y1 = min(sizeY - 1, Int(ceil(hi.y)))
+        let z0 = max(0, Int(floor(lo.z))), z1 = min(sizeZ - 1, Int(ceil(hi.z)))
+        guard x0 <= x1, y0 <= y1, z0 <= z1 else { return }
+
+        for z in z0...z1 {
+            let pz = Float(z) + 0.5
+            for y in y0...y1 {
+                let py = Float(y) + 0.5
+                for x in x0...x1 {
+                    let pa = SIMD3<Float>(Float(x) + 0.5, py, pz) - a
+                    let t = simd_dot(pa, axis) / axisLenSq
+                    guard t >= 0.0 && t <= 1.0 else { continue }
+                    let width = max(0.25, rStart + (rEnd - rStart) * t)
+                    let thick = max(0.35, thickness * (1.0 - t * 0.48))
+                    let perp = pa - axis * t
+                    let u = abs(simd_dot(perp, wDir)) / width
+                    let v = abs(simd_dot(perp, tDir)) / thick
+                    // Diamond-lenticular cross section (sharp cutting edges, thick central ridge)
+                    if u + v <= 1.05 {
+                        if let cell = shader(x, y, z, t, min(1.0, u)) {
+                            set(x, y, z, cell)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Smooth 3D value noise (0...1) for coherent painterly brushstroke mottling.
+    static func valueNoise3D(_ x: Float, _ y: Float, _ z: Float, seed: Int = 0) -> Float {
+        let xi = Int(floor(x)), yi = Int(floor(y)), zi = Int(floor(z))
+        let fx = x - Float(xi), fy = y - Float(yi), fz = z - Float(zi)
+        let ux = fx * fx * (3.0 - 2.0 * fx)
+        let uy = fy * fy * (3.0 - 2.0 * fy)
+        let uz = fz * fz * (3.0 - 2.0 * fz)
+        @inline(__always)
+        func h(_ ix: Int, _ iy: Int, _ iz: Int) -> Float {
+            var v = UInt32(bitPattern: Int32(truncatingIfNeeded: ix &* 374761393 &+ iy &* 668265263 &+ iz &* 2147483647 &+ seed &* 1274126177))
+            v = (v ^ (v >> 13)) &* 1274126177
+            v = v ^ (v >> 16)
+            return Float(v & 0xFFFF) / 65535.0
+        }
+        let n000 = h(xi, yi, zi), n100 = h(xi + 1, yi, zi)
+        let n010 = h(xi, yi + 1, zi), n110 = h(xi + 1, yi + 1, zi)
+        let n001 = h(xi, yi, zi + 1), n101 = h(xi + 1, yi, zi + 1)
+        let n011 = h(xi, yi + 1, zi + 1), n111 = h(xi + 1, yi + 1, zi + 1)
+        let nx00 = n000 + (n100 - n000) * ux
+        let nx10 = n010 + (n110 - n010) * ux
+        let nx01 = n001 + (n101 - n001) * ux
+        let nx11 = n011 + (n111 - n011) * ux
+        let nxy0 = nx00 + (nx10 - nx00) * uy
+        let nxy1 = nx01 + (nx11 - nx01) * uy
+        return nxy0 + (nxy1 - nxy0) * uz
+    }
+
+    /// Multi-point smooth S-curve tube (Catmull-Rom) for graceful swan/dragon necks, arched backs, antlers, ribbons, and gnarled boughs.
+    mutating func fillSweptCurve(
+        points: [SIMD3<Float>],
+        radii: [Float],
+        stepsPerSegment: Int = 8,
+        shader: (Int, Int, Int, Float) -> VoxelCell?
+    ) {
+        guard points.count >= 2, points.count == radii.count else { return }
+        let n = points.count
+        let segs = max(1, stepsPerSegment)
+        func cr(_ p0: SIMD3<Float>, _ p1: SIMD3<Float>, _ p2: SIMD3<Float>, _ p3: SIMD3<Float>, _ t: Float) -> SIMD3<Float> {
+            let t2 = t * t, t3 = t2 * t
+            return 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+        }
+        var samples: [(SIMD3<Float>, Float, Float)] = []
+        let totalSegs = n - 1
+        for i in 0..<totalSegs {
+            let p0 = points[max(0, i - 1)]
+            let p1 = points[i]
+            let p2 = points[i + 1]
+            let p3 = points[min(n - 1, i + 2)]
+            let r1 = radii[i], r2 = radii[i + 1]
+            for s in 0...segs {
+                if i > 0 && s == 0 { continue }
+                let lt = Float(s) / Float(segs)
+                let gt = (Float(i) + lt) / Float(totalSegs)
+                let r = max(0.35, r1 + (r2 - r1) * lt)
+                samples.append((cr(p0, p1, p2, p3, lt), r, gt))
+            }
+        }
+        guard samples.count >= 2 else { return }
+        for i in 1..<samples.count {
+            let (a, ra, ta) = samples[i - 1]
+            let (b, rb, tb) = samples[i]
+            fillCapsule(from: a, to: b, rStart: ra, rEnd: rb) { x, y, z, lt in
+                shader(x, y, z, ta + (tb - ta) * lt)
+            }
+        }
+    }
+
+    /// Sculpted articulated curved feather or ribbed dragon-membrane wing with scalloped trailing edge.
+    /// Shader receives `(x, y, z, uSpan, vChord)` where u=0 at root -> 1 at tip, v=0 at leading edge -> 1 at trailing edge.
+    mutating func fillFeatheredWing(
+        root: SIMD3<Float>,
+        elbow: SIMD3<Float>,
+        tip: SIMD3<Float>,
+        trailingBack: SIMD3<Float>,
+        thickness: Float,
+        featherCount: Int = 6,
+        isMembrane: Bool = false,
+        shader: (Int, Int, Int, Float, Float) -> VoxelCell?
+    ) {
+        let count = max(3, featherCount)
+        let leadingPts = [root, elbow, tip]
+        let leadingR: [Float] = isMembrane ? [thickness * 1.45, thickness * 1.15, max(0.55, thickness * 0.55)]
+                                           : [thickness * 1.65, thickness * 1.35, max(0.65, thickness * 0.72)]
+        // Sculpted curved leading arm bone / wing spar
+        fillSweptCurve(points: leadingPts, radii: leadingR, stepsPerSegment: 7) { x, y, z, u in
+            shader(x, y, z, u, 0.0)
+        }
+        // Individual sweeping layered feathers or ribbed scalloped membranes
+        for i in 0..<count {
+            let fu = Float(i) / Float(max(1, count - 1))
+            let start: SIMD3<Float>
+            if fu < 0.45 {
+                let k = fu / 0.45
+                start = root + (elbow - root) * k
+            } else {
+                let k = (fu - 0.45) / 0.55
+                start = elbow + (tip - elbow) * k
+            }
+            let archLift = sin(fu * Float.pi) * (isMembrane ? 2.6 : 4.2)
+            let trailBase = trailingBack + (tip - root) * (fu * (isMembrane ? 0.62 : 0.78))
+            let lenScale: Float = isMembrane ? (0.85 + 0.35 * sin(fu * Float.pi * 0.85)) : (0.58 + 0.52 * sin(fu * Float.pi * 0.90))
+            let end = start + (trailBase - start) * lenScale + SIMD3<Float>(0, isMembrane ? 1.8 : 2.6 * fu, -archLift * 0.25)
+            let mid = (start + end) * 0.5 + SIMD3<Float>(0, 0.8, archLift * 0.45)
+            if isMembrane {
+                // Rib finger spar
+                fillSweptCurve(points: [start, mid, end], radii: [max(0.55, thickness * 0.85), max(0.45, thickness * 0.62), 0.45], stepsPerSegment: 6) { x, y, z, v in
+                    shader(x, y, z, fu, v * 0.92)
+                }
+                if i + 1 < count {
+                    let fuN = Float(i + 1) / Float(max(1, count - 1))
+                    let startN: SIMD3<Float>
+                    if fuN < 0.45 {
+                        startN = root + (elbow - root) * (fuN / 0.45)
+                    } else {
+                        startN = elbow + (tip - elbow) * ((fuN - 0.45) / 0.55)
+                    }
+                    let trailN = trailingBack + (tip - root) * (fuN * 0.62)
+                    let lenN: Float = 0.85 + 0.35 * sin(fuN * Float.pi * 0.85)
+                    let endN = startN + (trailN - startN) * lenN + SIMD3<Float>(0, 1.8, -sin(fuN * Float.pi) * 0.65)
+                    // Scalloped recessed membrane webbing between adjacent ribs
+                    let webEnd = (end + endN) * 0.5 + (start + startN - end - endN) * 0.14
+                    let webThick = max(0.45, thickness * 0.48)
+                    fillTrianglePlate(a: start, b: startN, c: webEnd, thickness: webThick) { x, y, z, u, v in
+                        shader(x, y, z, fu + (fuN - fu) * u, min(1.0, v * 0.90))
+                    }
+                    fillTrianglePlate(a: start, b: end, c: webEnd, thickness: webThick) { x, y, z, u, v in
+                        shader(x, y, z, fu, min(1.0, max(u, v) * 0.96))
+                    }
+                    fillTrianglePlate(a: startN, b: endN, c: webEnd, thickness: webThick) { x, y, z, u, v in
+                        shader(x, y, z, fuN, min(1.0, max(u, v) * 0.96))
+                    }
+                }
+            } else {
+                // Broad overlapping primary/secondary plumage feathers!
+                let fWidth = max(1.05, thickness * (1.85 - fu * 0.45))
+                let perp = simd_normalize(simd_cross(end - start, SIMD3<Float>(0, 0, 1)) + SIMD3<Float>(0.01, 0.01, 0.0))
+                fillSpireBlade(
+                    from: start,
+                    to: end,
+                    widthVec: perp,
+                    thickness: max(0.55, thickness * 0.72),
+                    rStart: fWidth * 0.78,
+                    rEnd: max(0.42, fWidth * 0.28)
+                ) { x, y, z, v, edge in
+                    let eFade: Float = edge > 0.72 ? 0.10 : 0.0
+                    return shader(x, y, z, min(1.0, fu + eFade), v)
+                }
+                // Secondary upper covert layer for plush painterly volume
+                if i < count - 1 {
+                    let covEnd = start + (end - start) * 0.56 + SIMD3<Float>(0, 0.4, 0.65)
+                    fillSpireBlade(
+                        from: start + SIMD3<Float>(0, 0, 0.35),
+                        to: covEnd,
+                        widthVec: perp,
+                        thickness: max(0.55, thickness * 0.85),
+                        rStart: fWidth * 0.90,
+                        rEnd: max(0.55, fWidth * 0.50)
+                    ) { x, y, z, v, _ in
+                        shader(x, y, z, max(0.0, fu - 0.08), v * 0.45)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Single-pass painterly surface baker: shifts exposed opaque voxels subtly toward warm sunlight on top/sunward ridges
+    /// and cool dusty shadow in crevices/undersides, adds coherent 3D brushstroke mottling, and quantizes RGB slightly
+    /// so Greedy Meshing compresses efficiently. Always preserves `cell.bone` and `cell.material`!
+    mutating func applyPainterlySurfaceShading(
+        sunDir: SIMD3<Float> = simd_normalize(SIMD3(-0.45, -0.45, 0.78)),
+        warmLightHex: UInt32 = 0xFCEFD6,
+        coolShadowHex: UInt32 = 0x5B648A,
+        strength: Float = 0.18,
+        mottle: Float = 0.10,
+        seed: Int = 17
+    ) {
+        let sx = sizeX, sy = sizeY, sz = sizeZ
+        let snapshot = cells
+        @inline(__always)
+        func isOcc(_ x: Int, _ y: Int, _ z: Int) -> Bool {
+            if x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz { return false }
+            return !snapshot[(z * sy + y) * sx + x].isEmpty
+        }
+        let wR = Float((warmLightHex >> 16) & 0xFF) / 255.0
+        let wG = Float((warmLightHex >> 8) & 0xFF) / 255.0
+        let wB = Float(warmLightHex & 0xFF) / 255.0
+        let cR = Float((coolShadowHex >> 16) & 0xFF) / 255.0
+        let cG = Float((coolShadowHex >> 8) & 0xFF) / 255.0
+        let cB = Float(coolShadowHex & 0xFF) / 255.0
+        @inline(__always)
+        func quant8(_ v: Float) -> UInt8 {
+            let clamped = max(0.0, min(255.0, v * 255.0))
+            return UInt8(min(255, (Int((clamped + 4.0) / 8.0)) * 8))
+        }
+
+        for z in 0..<sz {
+            for y in 0..<sy {
+                let row = (z * sy + y) * sx
+                for x in 0..<sx {
+                    let cell = snapshot[row + x]
+                    guard !cell.isEmpty, cell.material != .emissive, cell.material != .translucent, cell.material != .water else { continue }
+                    // Fast 6-neighbor interior cull
+                    if isOcc(x - 1, y, z) && isOcc(x + 1, y, z) &&
+                       isOcc(x, y - 1, z) && isOcc(x, y + 1, z) &&
+                       isOcc(x, y, z - 1) && isOcc(x, y, z + 1) {
+                        continue
+                    }
+                    // Smooth 3x3x3 outward normal & cavity occlusion
+                    var nx: Float = 0, ny: Float = 0, nz: Float = 0
+                    var occ = 0
+                    for dz in -1...1 {
+                        for dy in -1...1 {
+                            for dx in -1...1 {
+                                if dx == 0 && dy == 0 && dz == 0 { continue }
+                                if isOcc(x + dx, y + dy, z + dz) {
+                                    occ += 1
+                                    nx -= Float(dx); ny -= Float(dy); nz -= Float(dz)
+                                }
+                            }
+                        }
+                    }
+                    let nLen = sqrt(nx * nx + ny * ny + nz * nz)
+                    let ndl: Float
+                    if nLen > 1e-4 {
+                        ndl = ((nx * sunDir.x + ny * sunDir.y + nz * sunDir.z) / nLen) * 0.5 + 0.5
+                    } else {
+                        ndl = 0.5
+                    }
+                    let cavity = Float(occ) / 26.0 // higher = deeper crease
+                    let heightBias = (Float(z) / max(1.0, Float(sz - 1)) - 0.35) * 0.28
+                    let brush = (Self.valueNoise3D(Float(x) * 0.22, Float(y) * 0.22, Float(z) * 0.22, seed: seed) - 0.5) * 2.0
+                    let r0 = Float(cell.r) / 255.0
+                    let g0 = Float(cell.g) / 255.0
+                    let b0 = Float(cell.b) / 255.0
+
+                    let warmMix = max(0.0, min(1.0, (ndl - 0.42) * 1.45 + heightBias - cavity * 0.45)) * strength * 0.58
+                    let coolMix = max(0.0, min(1.0, (0.55 - ndl) * 1.15 + max(0.0, cavity - 0.38) * 1.25)) * strength * 0.62
+                    let shade = max(0.76, min(1.18, 1.0 + brush * mottle + (ndl - 0.5) * strength * 0.42 - max(0.0, cavity - 0.42) * strength * 0.52))
+
+                    let r = ((r0 * (1.0 - coolMix) + cR * coolMix) * (1.0 - warmMix) + wR * warmMix) * shade
+                    let g = ((g0 * (1.0 - coolMix) + cG * coolMix) * (1.0 - warmMix) + wG * warmMix) * shade
+                    let b = ((b0 * (1.0 - coolMix) + cB * coolMix) * (1.0 - warmMix) + wB * warmMix) * shade
+
+                    cells[row + x] = VoxelCell(r: quant8(r), g: quant8(g), b: quant8(b), a: cell.a, material: cell.material, bone: cell.bone)
+                }
+            }
+        }
+    }
+
     func hashNoise(_ x: Int, _ y: Int, _ z: Int = 0) -> Float {
         var h = UInt32(bitPattern: Int32(truncatingIfNeeded: x &* 374761393 &+ y &* 668265263 &+ z &* 2147483647))
         h = (h ^ (h >> 13)) &* 1274126177
         h = h ^ (h >> 16)
         return Float(h & 0xFFFF) / 65535.0
+    }
+}
+
+// MARK: - Painterly Storybook Multi-Tone Color Ramp
+
+/// 5–7 stop hand-painted mineral/velvet pigment ramp with coherent 3D brushstroke noise.
+struct PainterlyRamp {
+    let stops: [(Float, Float, Float)]
+
+    init(_ hexes: [UInt32]) {
+        precondition(!hexes.isEmpty)
+        self.stops = hexes.map { h in
+            (Float((h >> 16) & 0xFF) / 255.0, Float((h >> 8) & 0xFF) / 255.0, Float(h & 0xFF) / 255.0)
+        }
+    }
+
+    func sample(
+        tone: Float,
+        x: Int, y: Int, z: Int,
+        seed: Int = 0,
+        material: VoxelMaterial = .solid,
+        patchScale: Float = 0.24,
+        jitter: Float = 0.24
+    ) -> VoxelCell {
+        let n = (VoxelGrid.valueNoise3D(Float(x) * patchScale, Float(y) * patchScale, Float(z) * patchScale, seed: seed) - 0.5) * 2.0
+        let t = max(0.0, min(1.0, tone + n * jitter))
+        let pos = t * Float(stops.count - 1)
+        let i0 = min(stops.count - 1, max(0, Int(floor(pos))))
+        let i1 = min(stops.count - 1, i0 + 1)
+        let f = pos - Float(i0)
+        let a = stops[i0], b = stops[i1]
+        @inline(__always)
+        func q(_ v: Float) -> UInt8 {
+            UInt8(min(255, max(0, Int((v * 255.0 + 4.0) / 8.0) * 8)))
+        }
+        return VoxelCell(
+            r: q(a.0 + (b.0 - a.0) * f),
+            g: q(a.1 + (b.1 - a.1) * f),
+            b: q(a.2 + (b.2 - a.2) * f),
+            a: 255,
+            material: material
+        )
+    }
+
+    /// Softens harsh primary caller hex tints gently toward sunlit storybook mineral/velvet pigments without greying them out.
+    static func harmonizeStorybookHex(_ hex: UInt32, warmShift: Float = 0.10, desaturate: Float = 0.10) -> UInt32 {
+        var r = Float((hex >> 16) & 0xFF) / 255.0
+        var g = Float((hex >> 8) & 0xFF) / 255.0
+        var b = Float(hex & 0xFF) / 255.0
+        let luma = r * 0.299 + g * 0.587 + b * 0.114
+        // Pull toward warm parchment grey instead of sterile digital grey
+        let pR = luma * 1.06 + 0.03
+        let pG = luma * 1.01 + 0.015
+        let pB = luma * 0.90 + 0.02
+        r = r * (1.0 - desaturate) + pR * desaturate
+        g = g * (1.0 - desaturate) + pG * desaturate
+        b = b * (1.0 - desaturate) + pB * desaturate
+        r = r * (1.0 - warmShift) + 0.92 * warmShift
+        g = g * (1.0 - warmShift) + 0.86 * warmShift
+        b = b * (1.0 - warmShift) + 0.74 * warmShift
+        // Softly lift crushed pure blacks into dusty velvet charcoal
+        let floorL: Float = 0.11
+        r = max(floorL, min(0.94, r))
+        g = max(floorL, min(0.94, g))
+        b = max(floorL + 0.02, min(0.94, b))
+        return (UInt32((r * 255.0).rounded()) << 16) | (UInt32((g * 255.0).rounded()) << 8) | UInt32((b * 255.0).rounded())
     }
 }
 
@@ -590,29 +1001,83 @@ enum VoxelMesher {
             return c.isOpaque ? 1 : 0
         }
 
-        for z in 0..<sz {
-            for y in 0..<sy {
-                let row = (z * sy + y) * sx
-                for x in 0..<sx {
-                    let cell = cells[row + x]
-                    if cell.isEmpty { continue }
+        @inline(__always)
+        func aoForFace(x: Int, y: Int, z: Int, nx: Int, ny: Int, nz: Int, face: FaceSpec, cell: VoxelCell) -> (Float, Float, Float, Float) {
+            if cell.material == .emissive || cell.material == .translucent {
+                return (1, 1, 1, 1)
+            }
+            if cell.material == .water {
+                return (0.96, 0.96, 0.96, 0.96)
+            }
+            func vertAO(_ sign: (Int, Int)) -> Float {
+                let s1 = occludes(nx + face.axisU.x * sign.0, ny + face.axisU.y * sign.0, nz + face.axisU.z * sign.0, matchingBone: cell.bone)
+                let s2 = occludes(nx + face.axisV.x * sign.1, ny + face.axisV.y * sign.1, nz + face.axisV.z * sign.1, matchingBone: cell.bone)
+                let c = occludes(nx + face.axisU.x * sign.0 + face.axisV.x * sign.1, ny + face.axisU.y * sign.0 + face.axisV.y * sign.1, nz + face.axisU.z * sign.0 + face.axisV.z * sign.1, matchingBone: cell.bone)
+                let occ = (s1 == 1 && s2 == 1) ? 3 : (s1 + s2 + c)
+                return aoCurve[occ]
+            }
+            let a0 = vertAO(face.aoSigns[0])
+            let a1 = vertAO(face.aoSigns[1])
+            let a2 = vertAO(face.aoSigns[2])
+            let a3 = vertAO(face.aoSigns[3])
+            if cell.material == .foliage {
+                let avg = (a0 + a1 + a2 + a3) * 0.25
+                let flat: Float = avg >= 0.86 ? 1.0 : 0.76
+                return (flat, flat, flat, flat)
+            }
+            return (a0, a1, a2, a3)
+        }
 
-                    let isTrans = cell.material.isTranslucent
-                    let col = cell.simdColor
-                    let matF = Float(cell.material.rawValue)
-                    let phase = grid.hashNoise(x, y, z) * 6.2831853
-                    let baseWind: Float = cell.material == .foliage ? 1.0 : 0.0
-                    let extraZ: Float = cell.bone > 0 ? Float(cell.bone) : baseWind
+        // AO-safe, bone-safe greedy face merging (preserves per-voxel micro-bevels via tiled UVs 0..w, 0..h!)
+        for face in faces {
+            let dimN: Int
+            let dimU: Int
+            let dimV: Int
+            if face.normal.x != 0 { dimN = sx; dimU = sy; dimV = sz }
+            else if face.normal.y != 0 { dimN = sy; dimU = sx; dimV = sz }
+            else { dimN = sz; dimU = sx; dimV = sy }
 
-                    for face in faces {
-                        if skipBottomFaceAtZ0 && z == 0 && face.normal.z == -1 { continue }
+            @inline(__always)
+            func toXYZ(_ d: Int, _ u: Int, _ v: Int) -> (Int, Int, Int) {
+                if face.normal.x != 0 { return (d, u, v) }
+                if face.normal.y != 0 { return (u, d, v) }
+                return (u, v, d)
+            }
+
+            // Precompute corner dot products with axisU / axisV so merged quads expand along exact tangent axes
+            let dotU = (
+                face.corners[0].x * face.axisU.x + face.corners[0].y * face.axisU.y + face.corners[0].z * face.axisU.z,
+                face.corners[1].x * face.axisU.x + face.corners[1].y * face.axisU.y + face.corners[1].z * face.axisU.z,
+                face.corners[2].x * face.axisU.x + face.corners[2].y * face.axisU.y + face.corners[2].z * face.axisU.z,
+                face.corners[3].x * face.axisU.x + face.corners[3].y * face.axisU.y + face.corners[3].z * face.axisU.z
+            )
+            let dotV = (
+                face.corners[0].x * face.axisV.x + face.corners[0].y * face.axisV.y + face.corners[0].z * face.axisV.z,
+                face.corners[1].x * face.axisV.x + face.corners[1].y * face.axisV.y + face.corners[1].z * face.axisV.z,
+                face.corners[2].x * face.axisV.x + face.corners[2].y * face.axisV.y + face.corners[2].z * face.axisV.z,
+                face.corners[3].x * face.axisV.x + face.corners[3].y * face.axisV.y + face.corners[3].z * face.axisV.z
+            )
+
+            var visited = [Bool](repeating: false, count: dimU * dimV)
+
+            for d in 0..<dimN {
+                if skipBottomFaceAtZ0 && d == 0 && face.normal.z == -1 { continue }
+                for i in 0..<visited.count { visited[i] = false }
+
+                for v in 0..<dimV {
+                    for u in 0..<dimU {
+                        let maskIdx = v * dimU + u
+                        if visited[maskIdx] { continue }
+                        let (x, y, z) = toXYZ(d, u, v)
+                        let cell = cells[(z * sy + y) * sx + x]
+                        if cell.isEmpty { continue }
+
+                        let isTrans = cell.material.isTranslucent
                         let nx = x + face.normal.x
                         let ny = y + face.normal.y
                         let nz = z + face.normal.z
                         let neighbor = cellAt(nx, ny, nz)
-
                         if isTrans {
-                            // Cull internal faces between identical translucent materials on the same bone (keep joint end-caps sealed!)
                             if !neighbor.isEmpty && (neighbor.isOpaque || neighbor.material == cell.material) && neighbor.bone == cell.bone {
                                 continue
                             }
@@ -620,96 +1085,95 @@ enum VoxelMesher {
                             if neighbor.isOpaque && neighbor.bone == cell.bone { continue }
                         }
 
-                        var verts = (
-                            VoxelVertex(position: .zero, normalMat: .zero, color: col, uvExtra: .zero),
-                            VoxelVertex(position: .zero, normalMat: .zero, color: col, uvExtra: .zero),
-                            VoxelVertex(position: .zero, normalMat: .zero, color: col, uvExtra: .zero),
-                            VoxelVertex(position: .zero, normalMat: .zero, color: col, uvExtra: .zero)
-                        )
-                        var aoVals: (Float, Float, Float, Float) = (1, 1, 1, 1)
+                        let aoVals = aoForFace(x: x, y: y, z: z, nx: nx, ny: ny, nz: nz, face: face, cell: cell)
+                        let uniformAO = (aoVals.0 == aoVals.1 && aoVals.1 == aoVals.2 && aoVals.2 == aoVals.3)
+                        let canMerge = uniformAO && cell.material != .water
 
-                        func makeVert(_ i: Int) -> (VoxelVertex, Float) {
-                            let corner = face.corners[i]
-                            let sign = face.aoSigns[i]
-                            let ao: Float
-                            if cell.material == .emissive || cell.material == .translucent {
-                                ao = 1.0
-                            } else if cell.material == .water {
-                                ao = 0.96
-                            } else {
-                                let s1 = occludes(
-                                    nx + face.axisU.x * sign.0,
-                                    ny + face.axisU.y * sign.0,
-                                    nz + face.axisU.z * sign.0,
-                                    matchingBone: cell.bone
-                                )
-                                let s2 = occludes(
-                                    nx + face.axisV.x * sign.1,
-                                    ny + face.axisV.y * sign.1,
-                                    nz + face.axisV.z * sign.1,
-                                    matchingBone: cell.bone
-                                )
-                                let c = occludes(
-                                    nx + face.axisU.x * sign.0 + face.axisV.x * sign.1,
-                                    ny + face.axisU.y * sign.0 + face.axisV.y * sign.1,
-                                    nz + face.axisU.z * sign.0 + face.axisV.z * sign.1,
-                                    matchingBone: cell.bone
-                                )
-                                let occ = (s1 == 1 && s2 == 1) ? 3 : (s1 + s2 + c)
-                                ao = aoCurve[occ]
+                        @inline(__always)
+                        func matchesAt(_ tu: Int, _ tv: Int) -> Bool {
+                            let idx = tv * dimU + tu
+                            if visited[idx] { return false }
+                            let (tx, ty, tz) = toXYZ(d, tu, tv)
+                            let tc = cells[(tz * sy + ty) * sx + tx]
+                            if cell.material == .foliage {
+                                if tc.material != .foliage || tc.bone != cell.bone || tc.a != cell.a { return false }
+                                if abs(Int(tc.r) - Int(cell.r)) > 24 || abs(Int(tc.g) - Int(cell.g)) > 24 || abs(Int(tc.b) - Int(cell.b)) > 24 {
+                                    return false
+                                }
+                            } else if tc != cell {
+                                return false
                             }
-                            let px = (Float(x + corner.x) + originOffset.x) * voxelScale
-                            let py = (Float(y + corner.y) + originOffset.y) * voxelScale
-                            // Slight water surface drop for crisp bank ledges
-                            let waterDip: Float = (cell.material == .water && face.normal.z == 1) ? -0.18 : ((cell.material == .water && corner.z == 1) ? -0.18 : 0.0)
-                            let pz = (Float(z + corner.z) + waterDip + originOffset.z) * voxelScale
-                            let v = VoxelVertex(
+                            let tnx = tx + face.normal.x, tny = ty + face.normal.y, tnz = tz + face.normal.z
+                            let tnb = cellAt(tnx, tny, tnz)
+                            if isTrans {
+                                if !tnb.isEmpty && (tnb.isOpaque || tnb.material == tc.material) && tnb.bone == tc.bone { return false }
+                            } else {
+                                if tnb.isOpaque && tnb.bone == tc.bone { return false }
+                            }
+                            let tao = aoForFace(x: tx, y: ty, z: tz, nx: tnx, ny: tny, nz: tnz, face: face, cell: tc)
+                            return tao.0 == aoVals.0 && tao.1 == aoVals.0 && tao.2 == aoVals.0 && tao.3 == aoVals.0
+                        }
+
+                        var w = 1
+                        var h = 1
+                        if canMerge {
+                            while u + w < dimU && matchesAt(u + w, v) { w += 1 }
+                            outer: while v + h < dimV {
+                                for du in 0..<w {
+                                    if !matchesAt(u + du, v + h) { break outer }
+                                }
+                                h += 1
+                            }
+                            for dv in 0..<h {
+                                for du in 0..<w {
+                                    visited[(v + dv) * dimU + (u + du)] = true
+                                }
+                            }
+                        } else {
+                            visited[maskIdx] = true
+                        }
+
+                        let col = cell.simdColor
+                        let matF = Float(cell.material.rawValue)
+                        let phase = grid.hashNoise(x, y, z) * 6.2831853
+                        let baseWind: Float = cell.material == .foliage ? 1.0 : 0.0
+                        let extraZ: Float = cell.bone > 0 ? Float(cell.bone) : baseWind
+                        let wExp = w - 1
+                        let hExp = h - 1
+
+                        func buildVert(_ corner: SIMD3<Int>, _ cu: Int, _ cv: Int, _ ao: Float) -> VoxelVertex {
+                            let gx = x + corner.x + face.axisU.x * (cu * wExp) + face.axisV.x * (cv * hExp)
+                            let gy = y + corner.y + face.axisU.y * (cu * wExp) + face.axisV.y * (cv * hExp)
+                            let gz = z + corner.z + face.axisU.z * (cu * wExp) + face.axisV.z * (cv * hExp)
+                            let waterDip: Float = (cell.material == .water && (face.normal.z == 1 || corner.z == 1)) ? -0.18 : 0.0
+                            let px = (Float(gx) + originOffset.x) * voxelScale
+                            let py = (Float(gy) + originOffset.y) * voxelScale
+                            let pz = (Float(gz) + waterDip + originOffset.z) * voxelScale
+                            return VoxelVertex(
                                 position: SIMD4(px, py, pz, ao),
                                 normalMat: SIMD4(face.normalF.x, face.normalF.y, face.normalF.z, matF),
                                 color: col,
-                                uvExtra: SIMD4(face.uvs[i].x, face.uvs[i].y, extraZ, phase)
+                                uvExtra: SIMD4(Float(cu * w), Float(cv * h), extraZ, phase)
                             )
-                            return (v, ao)
                         }
 
-                        let r0 = makeVert(0); verts.0 = r0.0; aoVals.0 = r0.1
-                        let r1 = makeVert(1); verts.1 = r1.0; aoVals.1 = r1.1
-                        let r2 = makeVert(2); verts.2 = r2.0; aoVals.2 = r2.1
-                        let r3 = makeVert(3); verts.3 = r3.0; aoVals.3 = r3.1
+                        let v0 = buildVert(face.corners[0], dotU.0, dotV.0, aoVals.0)
+                        let v1 = buildVert(face.corners[1], dotU.1, dotV.1, aoVals.1)
+                        let v2 = buildVert(face.corners[2], dotU.2, dotV.2, aoVals.2)
+                        let v3 = buildVert(face.corners[3], dotU.3, dotV.3, aoVals.3)
 
-                        // Flip quad diagonal to eliminate interpolation anisotropy with corner AO
                         let flip = (aoVals.0 + aoVals.2) < (aoVals.1 + aoVals.3)
                         if isTrans {
                             if flip {
-                                data.translucentVertices.append(verts.1)
-                                data.translucentVertices.append(verts.2)
-                                data.translucentVertices.append(verts.3)
-                                data.translucentVertices.append(verts.1)
-                                data.translucentVertices.append(verts.3)
-                                data.translucentVertices.append(verts.0)
+                                data.translucentVertices.append(contentsOf: [v1, v2, v3, v1, v3, v0])
                             } else {
-                                data.translucentVertices.append(verts.0)
-                                data.translucentVertices.append(verts.1)
-                                data.translucentVertices.append(verts.2)
-                                data.translucentVertices.append(verts.0)
-                                data.translucentVertices.append(verts.2)
-                                data.translucentVertices.append(verts.3)
+                                data.translucentVertices.append(contentsOf: [v0, v1, v2, v0, v2, v3])
                             }
                         } else {
                             if flip {
-                                data.opaqueVertices.append(verts.1)
-                                data.opaqueVertices.append(verts.2)
-                                data.opaqueVertices.append(verts.3)
-                                data.opaqueVertices.append(verts.1)
-                                data.opaqueVertices.append(verts.3)
-                                data.opaqueVertices.append(verts.0)
+                                data.opaqueVertices.append(contentsOf: [v1, v2, v3, v1, v3, v0])
                             } else {
-                                data.opaqueVertices.append(verts.0)
-                                data.opaqueVertices.append(verts.1)
-                                data.opaqueVertices.append(verts.2)
-                                data.opaqueVertices.append(verts.0)
-                                data.opaqueVertices.append(verts.2)
-                                data.opaqueVertices.append(verts.3)
+                                data.opaqueVertices.append(contentsOf: [v0, v1, v2, v0, v2, v3])
                             }
                         }
                     }

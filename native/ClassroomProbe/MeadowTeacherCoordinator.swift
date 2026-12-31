@@ -1530,6 +1530,8 @@ extension MeadowTeacherCoordinator {
         case .mapSkill(let teamIdx, let skill):
             let tName = state.config.mode.isTeamMode ? AutoChessTeamTheme.name(for: teamIdx) : "全班"
             return "\(tName) · \(skill.title)（答对发动）"
+        case .postBattle(let mode):
+            return mode == .revive ? "全班 · 答题复活挑战" : "全班 · 战后高阶加奖"
         case nil:
             return "破盾验收题"
         }
@@ -1567,6 +1569,8 @@ extension MeadowTeacherCoordinator {
             guard state.config.mode.isTeamMode else { return ordered }
             let filtered = ordered.filter { $0.teamIndex == teamIdx }
             return filtered.isEmpty ? ordered : filtered
+        case .postBattle:
+            return ordered
         }
     }
 

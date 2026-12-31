@@ -71,6 +71,79 @@ struct AutoChessStageFX: Identifiable, Equatable {
     }
 }
 
+/// Target slot key used to anchor loot showcase & flight animations to exact roster cards and slots.
+enum AutoChessSlotAnchorKey: Hashable {
+    case heroCard(String)
+    case equipment(String, ItemSlot)
+    case minion(String, Int)
+}
+
+/// Animated loot showcase item: pops in, rotates 3D in spotlight, then arcs directly into the hero's exact slot.
+struct AutoChessLootFlyItem: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case equipment(itemID: String, slot: ItemSlot, name: String, forgeLevel: Int, rarityRank: Int)
+        case minion(species: String, star: Int, slotIndex: Int, name: String, isMerge: Bool)
+        case compactBadge(symbol: String, label: String, tintHex: UInt32)
+    }
+
+    let id: UUID
+    let studentID: String
+    let heroName: String
+    let teamIndex: Int
+    let kind: Kind
+    let createdAt: Date
+    let delay: TimeInterval
+
+    var anchorKey: AutoChessSlotAnchorKey {
+        switch kind {
+        case .equipment(_, let slot, _, _, _): return .equipment(studentID, slot)
+        case .minion(_, _, let slotIndex, _, _): return .minion(studentID, slotIndex)
+        case .compactBadge: return .heroCard(studentID)
+        }
+    }
+
+    var isShowcase: Bool {
+        if case .compactBadge = kind { return false }
+        return true
+    }
+
+    var duration: TimeInterval {
+        isShowcase ? 1.92 : 0.96
+    }
+
+    init(
+        id: UUID = UUID(),
+        studentID: String,
+        heroName: String,
+        teamIndex: Int,
+        kind: Kind,
+        createdAt: Date = Date(),
+        delay: TimeInterval = 0
+    ) {
+        self.id = id
+        self.studentID = studentID
+        self.heroName = heroName
+        self.teamIndex = teamIndex
+        self.kind = kind
+        self.createdAt = createdAt
+        self.delay = delay
+    }
+}
+
+/// Shared progress-bar snapshot for Boss shield-break, defeat revival, and post-battle bonus quizzes.
+struct AutoChessQuizProgressSnapshot: Equatable {
+    let title: String
+    let currentScore: Int
+    let targetScore: Int
+    let isRevive: Bool
+    let isShield: Bool
+    let rewardHint: String
+
+    var fraction: CGFloat {
+        CGFloat(min(1.0, max(0.0, Double(currentScore) / Double(max(1, targetScore)))))
+    }
+}
+
 /// Post-battle settlement card shown on BOTH TV and teacher preview until teacher confirms.
 struct AutoChessBattleSummary: Equatable {
     let stage: Int
@@ -80,11 +153,13 @@ struct AutoChessBattleSummary: Equatable {
     let timeRemaining: Int
     let timeLimit: Int
     let timedOut: Bool
+    let defeated: Bool
     let winningTeamIndex: Int?
     let timeBonusPoints: [Int: Int]
     let interTeamEvents: [String]
     let isFinalStage: Bool
     let heroStats: [String: AutoChessHeroBattleStats]
+    let postBattleChallenge: AutoChessPostBattleChallenge?
 
     init(
         stage: Int,
@@ -98,7 +173,9 @@ struct AutoChessBattleSummary: Equatable {
         timeBonusPoints: [Int: Int],
         interTeamEvents: [String],
         isFinalStage: Bool,
-        heroStats: [String: AutoChessHeroBattleStats] = [:]
+        heroStats: [String: AutoChessHeroBattleStats] = [:],
+        defeated: Bool = false,
+        postBattleChallenge: AutoChessPostBattleChallenge? = nil
     ) {
         self.stage = stage
         self.totalStages = totalStages
@@ -107,11 +184,13 @@ struct AutoChessBattleSummary: Equatable {
         self.timeRemaining = timeRemaining
         self.timeLimit = timeLimit
         self.timedOut = timedOut
+        self.defeated = defeated
         self.winningTeamIndex = winningTeamIndex
         self.timeBonusPoints = timeBonusPoints
         self.interTeamEvents = interTeamEvents
         self.isFinalStage = isFinalStage
         self.heroStats = heroStats
+        self.postBattleChallenge = postBattleChallenge
     }
 }
 
@@ -121,6 +200,7 @@ enum AutoChessQuizContext: Equatable {
     case miniGame(kind: MiniGameModel.Kind)
     case classroomBonus(singleStudentID: String?, flashcardsOnly: Bool)
     case mapSkill(teamIndex: Int, skill: AutoChessDiceSkillKind)
+    case postBattle(mode: AutoChessPostBattleQuizMode)
 
     var title: String {
         switch self {
@@ -128,6 +208,7 @@ enum AutoChessQuizContext: Equatable {
         case .miniGame(let kind): return "\(kind.title) · 本轮出题"
         case .classroomBonus(_, let flash): return flash ? "全班闪卡练习" : "课堂加星题"
         case .mapSkill(_, let skill): return "\(skill.title) · 技能答题"
+        case .postBattle(let mode): return mode == .revive ? "答题复活挑战" : "战后加奖挑战"
         }
     }
 }
@@ -145,6 +226,8 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var topBarCollapsed = false
     @Published var recentToast: AutoChessToast?
     @Published var recentStarBursts: [AutoChessStarBurst] = []
+    @Published var activeLootFlies: [AutoChessLootFlyItem] = []
+    @Published var recentSlotLandings: [AutoChessSlotAnchorKey: Date] = [:]
 
     // V2 World Map auto-march & Branching Expedition Dice state
     @Published var marchActive = false
@@ -186,6 +269,10 @@ final class AutoChessCoordinator: ObservableObject {
     @Published var activeBankQuestion: QuizQuestion?
     @Published var quizOralMode = false
     @Published var quizStartedAt = Date()
+    @Published var quizQuestionDuration: Int = 10
+    @Published var quizTimerEnabled = false
+    @Published var quizTimerStartedAt: Date? = nil
+    @Published var quizIsManualPick = false
     @Published var quizShowAnswer = false
     @Published var quizStars: Int = 2
     @Published var quizSelectedCorrect: Set<String> = []
@@ -267,10 +354,13 @@ final class AutoChessCoordinator: ObservableObject {
         choreographer.reset()
         let created = try AutoChessEngine.newCampaign(config: config, students: students, catalog: catalog)
         engine = created
+        quizQuestionDuration = created.state.config.resolvedQuizQuestionSeconds
         active = true
         showSettlement = false
         pendingBattleSummary = nil
         wheelOpen = false
+        activeLootFlies.removeAll()
+        recentSlotLandings.removeAll()
         clearQuizFields(closeHostDock: true)
         activeQuizLane = nil
         undoStack.removeAll()
@@ -292,10 +382,13 @@ final class AutoChessCoordinator: ObservableObject {
         var restored = AutoChessEngine(state: loaded)
         restored.ensureMapBoard()
         engine = restored
+        quizQuestionDuration = restored.state.config.resolvedQuizQuestionSeconds
         active = true
         showSettlement = false
         pendingBattleSummary = nil
         wheelOpen = false
+        activeLootFlies.removeAll()
+        recentSlotLandings.removeAll()
         clearQuizFields(closeHostDock: true)
         undoStack.removeAll()
         canUndo = false
@@ -553,28 +646,16 @@ final class AutoChessCoordinator: ObservableObject {
         }
         engine = eng
         warmSprites()
-        let names = validIDs.count == eng.state.heroes.count ? "全员" : validIDs.map(heroName).joined(separator: "、")
-        let fallback: String
-        if validIDs.count == 1, let sid = validIDs.first, let hero = eng.state.heroes.first(where: { $0.id == sid }) {
-            if clampedScore > 0 && clampedBatteries == 0 {
-                fallback = "\(hero.name) +\(clampedScore)⭐ 积分（\(heroProgressHint(for: sid, in: eng))）"
-            } else if clampedBatteries > 0 && clampedScore == 0 {
-                let pct = hero.batteries * 60
-                if beforeBatteries[sid] == 3 {
-                    fallback = "\(hero.name) ⚡破盾充能已满（3/3 · 破盾爆发 +180%）"
-                } else {
-                    fallback = "\(hero.name) +\(clampedBatteries)⚡ 破盾充能（\(hero.batteries)/3 · 破盾爆发 +\(pct)%）"
-                }
-            } else {
-                fallback = "\(hero.name) +\(clampedScore)⭐ 积分 · +\(clampedBatteries)⚡ 充能（\(hero.batteries)/3）"
-            }
-        } else {
-            var parts: [String] = []
-            if clampedScore > 0 { parts.append("+\(clampedScore)⭐ 积分（同步涨升星与孵蛋）") }
-            if clampedBatteries > 0 { parts.append("+\(clampedBatteries)⚡ 破盾充能（破盾+60%/格）") }
-            fallback = "\(names) \(parts.joined(separator: " · "))"
+        var badges: [(studentID: String, symbol: String, label: String, tintHex: UInt32)] = []
+        if clampedScore > 0 {
+            for id in validIDs { badges.append((id, "star.fill", "+\(clampedScore)", 0xFFD95A)) }
         }
-        announceEvents(allEvents, fallback: fallback)
+        if clampedBatteries > 0 {
+            for id in validIDs { badges.append((id, "bolt.fill", "+\(clampedBatteries)", 0x62E6FF)) }
+        }
+        emitLootFeedback(from: allEvents, compactBadges: badges)
+        let names = validIDs.count == eng.state.heroes.count ? "全员" : validIDs.map(heroName).joined(separator: "、")
+        statusMessage = "\(names) \(clampedScore > 0 ? "+\(clampedScore)分" : "")\(clampedBatteries > 0 ? " +\(clampedBatteries)⚡" : "")"
         saveNow()
     }
 
@@ -586,7 +667,8 @@ final class AutoChessCoordinator: ObservableObject {
         let events = eng.recordAnswer(studentID: studentID, kind: .bookPraise, catalog: catalog)
         engine = eng
         emitStarBurst(studentID: studentID, points: 1)
-        announceEvents(events, fallback: "\(heroName(studentID)) +1⭐ 积分（\(heroProgressHint(for: studentID, in: eng))）")
+        emitLootFeedback(from: events, compactBadges: [(studentID, "star.fill", "+1", 0xFFD95A)])
+        statusMessage = "\(heroName(studentID)) +1分"
         saveNow()
     }
 
@@ -595,9 +677,9 @@ final class AutoChessCoordinator: ObservableObject {
         pushUndoSnapshot()
         let events = eng.recordAnswer(studentID: studentID, kind: .bookHighlight, catalog: catalog)
         engine = eng
-        let bats = eng.state.heroes.first(where: { $0.id == studentID })?.batteries ?? 0
         emitStarBurst(studentID: studentID, points: 2)
-        announceEvents(events, fallback: "\(heroName(studentID)) +2⭐ 积分 · +1⚡破盾充能（\(bats)/3 · \(heroProgressHint(for: studentID, in: eng))）")
+        emitLootFeedback(from: events, compactBadges: [(studentID, "bolt.fill", "+2分 +1⚡", 0x62E6FF)])
+        statusMessage = "\(heroName(studentID)) +2分 +1⚡"
         saveNow()
     }
 
@@ -606,10 +688,13 @@ final class AutoChessCoordinator: ObservableObject {
         pushUndoSnapshot()
         let events = eng.recordClassRead(catalog: catalog)
         engine = eng
+        var badges: [(studentID: String, symbol: String, label: String, tintHex: UInt32)] = []
         for hero in eng.state.heroes {
             emitStarBurst(studentID: hero.id, points: 1)
+            badges.append((hero.id, "star.fill", "+1", 0xFFD95A))
         }
-        announceEvents(events, fallback: "全班齐读：全员 +1 积分 · 羁绊充能！")
+        emitLootFeedback(from: events, compactBadges: badges)
+        statusMessage = "全班齐读 +1"
         saveNow()
     }
 
@@ -620,7 +705,8 @@ final class AutoChessCoordinator: ObservableObject {
             let events = try eng.ingestMiniGameRewards(rewards, catalog: catalog)
             engine = eng
             warmSprites()
-            announceEvents(events, fallback: summary ?? "小游戏战果已汇入自走棋军团！")
+            emitLootFeedback(from: events)
+            statusMessage = summary ?? "小游戏奖励已入栏"
             saveNow()
         } catch {
             statusMessage = error.localizedDescription
@@ -677,9 +763,12 @@ final class AutoChessCoordinator: ObservableObject {
             return
         }
         pushUndoSnapshot()
+        let beforePrepCount = eng.state.pendingPrepQueue.count
         let result = eng.rollMapDice(forTeam: teamIndex, catalog: catalog)
         engine = eng
         warmSprites()
+        let newPrep = eng.state.pendingPrepQueue.count > beforePrepCount ? Array(eng.state.pendingPrepQueue.suffix(eng.state.pendingPrepQueue.count - beforePrepCount)) : []
+        if !newPrep.isEmpty { emitLootFeedback(from: newPrep) }
         applyMapRollPresentation(result: result, in: eng)
         saveNow()
     }
@@ -687,9 +776,12 @@ final class AutoChessCoordinator: ObservableObject {
     func chooseExpeditionBranch(teamIndex: Int, targetNodeID: Int) {
         guard var eng = engine else { return }
         pushUndoSnapshot()
+        let beforePrepCount = eng.state.pendingPrepQueue.count
         let result = eng.chooseMapBranch(teamIndex: teamIndex, targetNodeID: targetNodeID, catalog: catalog)
         engine = eng
         warmSprites()
+        let newPrep = eng.state.pendingPrepQueue.count > beforePrepCount ? Array(eng.state.pendingPrepQueue.suffix(eng.state.pendingPrepQueue.count - beforePrepCount)) : []
+        if !newPrep.isEmpty { emitLootFeedback(from: newPrep) }
         applyMapRollPresentation(result: result, in: eng)
         saveNow()
     }
@@ -1115,11 +1207,11 @@ final class AutoChessCoordinator: ObservableObject {
         saveNow()
 
         let isFinal = battle.stage >= eng.state.config.totalStages
-        let grade = battle.clearGrade ?? AutoChessEngine.timeGradeAndBonus(
+        let grade = battle.clearGrade ?? (battle.defeated ? "F" : AutoChessEngine.timeGradeAndBonus(
             remaining: battle.timeRemaining,
             limit: battle.timeLimit,
             timedOut: battle.timedOut
-        ).grade
+        ).grade)
         pendingBattleSummary = AutoChessBattleSummary(
             stage: battle.stage,
             totalStages: eng.state.config.totalStages,
@@ -1132,12 +1224,18 @@ final class AutoChessCoordinator: ObservableObject {
             timeBonusPoints: battle.timeBonusPoints,
             interTeamEvents: battle.interTeamEvents,
             isFinalStage: isFinal,
-            heroStats: battle.heroStats
+            heroStats: battle.heroStats,
+            defeated: battle.defeated,
+            postBattleChallenge: battle.postBattleChallenge
         )
-        let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · 剩余 \(Int(battle.timeRemaining.rounded()))s 奖 +\($0) 分" : "" } ?? ""
-        statusMessage = isFinal
-            ? "🏆 终极决战捷报（\(grade) 级\(bonusText)）！请点击确认查看课终荣誉榜"
-            : "🏆 第 \(battle.stage) 关胜利（\(grade) 级\(bonusText)）！请点击确认继续"
+        if battle.defeated {
+            statusMessage = "第 \(battle.stage) 关未通关，可答题复活续战或返回大地图"
+        } else {
+            let bonusText = battle.timeBonusPoints.values.max().map { $0 > 0 ? " · +\($0)分" : "" } ?? ""
+            statusMessage = isFinal
+                ? "终极决战捷报（\(grade)\(bonusText)）· 可答题加奖或查看荣誉榜"
+                : "第 \(battle.stage) 关胜利（\(grade)\(bonusText)）· 可答题加奖或继续"
+        }
     }
 
     enum BattleSummaryNextAction {
@@ -1148,26 +1246,31 @@ final class AutoChessCoordinator: ObservableObject {
 
     func confirmBattleSummary(action: BattleSummaryNextAction, onGoBook: (() -> Void)? = nil) {
         let wasFinal = pendingBattleSummary?.isFinalStage ?? false
+        let wasDefeated = pendingBattleSummary?.defeated ?? false
         pendingBattleSummary = nil
-        // Clear finished activeBattle so World Map sandbox appears cleanly with the new victory flag!
-        if let eng = engine {
-            var st = eng.state
-            if st.activeBattle?.finished == true {
+        clearQuizFields(closeHostDock: true)
+        if var eng = engine {
+            if wasDefeated {
+                eng.abandonFailedBattle()
+                engine = eng
+                saveNow()
+            } else if eng.state.activeBattle?.finished == true {
+                var st = eng.state
                 st.activeBattle = nil
                 engine = AutoChessEngine(state: st)
                 saveNow()
             }
         }
-        if wasFinal {
+        if wasFinal && !wasDefeated {
             showSettlement = true
-            statusMessage = "🏆 课终荣誉榜已展开！"
+            statusMessage = "课终荣誉榜已展开"
             return
         }
         switch action {
         case .worldMap:
             worldMapController.setPaused(false)
             combatStageController.setPaused(true)
-            statusMessage = "已回到战役大地图，随时准备进军下一关"
+            statusMessage = wasDefeated ? "已放弃复活并返回大地图" : "已回到战役大地图"
         case .book:
             worldMapController.setPaused(true)
             combatStageController.setPaused(true)
@@ -1224,6 +1327,9 @@ final class AutoChessCoordinator: ObservableObject {
         quizShowAnswer = false
         quizPickerOpen = false
         quizRevealing = false
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = false
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
         quizSelectedWrong.removeAll()
@@ -1288,11 +1394,14 @@ final class AutoChessCoordinator: ObservableObject {
         quizLastMarkedOrder.removeAll()
         miniGameQuestion = nil
         if let q = initialQuestion {
-            pickBankQuestion(q)
+            pickBankQuestion(q, manual: true)
         } else {
             activeBankQuestion = nil
             quizPickerOpen = !oralMode
             quizStartedAt = Date()
+            quizTimerEnabled = false
+            quizTimerStartedAt = nil
+            quizIsManualPick = false
         }
     }
 
@@ -1311,10 +1420,11 @@ final class AutoChessCoordinator: ObservableObject {
         let candidates = !unseen.isEmpty ? unseen : (!priority.isEmpty ? priority : pool)
         let avoidCurrent = candidates.filter { $0.prompt != activeBankQuestion?.prompt }
         let finalPool = avoidCurrent.isEmpty ? candidates : avoidCurrent
-        pickBankQuestion(finalPool[Int.random(in: 0..<finalPool.count)])
+        pickBankQuestion(finalPool[Int.random(in: 0..<finalPool.count)], manual: false)
     }
 
-    func pickBankQuestion(_ question: QuizQuestion) {
+    /// Selects a question. Manual picks (`manual == true`) NEVER auto-start the countdown timer!
+    func pickBankQuestion(_ question: QuizQuestion, manual: Bool = true) {
         revealWork?.cancel()
         revealWork = nil
         pendingRevealFinish = nil
@@ -1322,7 +1432,16 @@ final class AutoChessCoordinator: ObservableObject {
         quizOralMode = false
         askedQuizPrompts.insert(question.prompt)
         quizStars = max(1, min(3, question.difficulty ?? question.level))
-        quizStartedAt = Date()
+        let now = Date()
+        quizStartedAt = now
+        quizIsManualPick = manual
+        if manual {
+            quizTimerEnabled = false
+            quizTimerStartedAt = nil
+        } else {
+            quizTimerEnabled = true
+            quizTimerStartedAt = now
+        }
         quizShowAnswer = false
         quizRevealing = false
         quizPickerOpen = false
@@ -1333,6 +1452,88 @@ final class AutoChessCoordinator: ObservableObject {
         quizLastMarkedOrder.removeAll()
     }
 
+    func startQuizTimerManually() {
+        quizTimerEnabled = true
+        quizTimerStartedAt = Date()
+    }
+
+    func setQuizQuestionDuration(_ seconds: Int) {
+        let clamped = min(120, max(3, seconds))
+        quizQuestionDuration = clamped
+        if var eng = engine {
+            eng.setQuizQuestionSeconds(clamped)
+            engine = eng
+            saveNow()
+        }
+        if quizTimerEnabled {
+            quizTimerStartedAt = Date()
+        }
+    }
+
+    func setShieldQuizTarget(_ target: Int, laneIndex: Int? = nil) {
+        guard var eng = engine else { return }
+        eng.setShieldQuizTarget(target, laneIndex: laneIndex)
+        engine = eng
+        saveNow()
+    }
+
+    func setPostBattleQuizTarget(_ target: Int) {
+        guard var eng = engine else { return }
+        eng.setPostBattleQuizTarget(target)
+        engine = eng
+        refreshPendingSummaryChallenge()
+        saveNow()
+    }
+
+    var activeQuizProgressSnapshot: AutoChessQuizProgressSnapshot? {
+        guard let eng = engine, let ctx = quizContext else { return nil }
+        switch ctx {
+        case .bossShield(let laneIndex):
+            guard let lane = eng.state.activeBattle?.lanes.first(where: { $0.laneIndex == laneIndex }) else { return nil }
+            let target = max(2, lane.shieldQuizTarget > 0 ? lane.shieldQuizTarget : eng.state.config.resolvedShieldQuizTargetScore)
+            return AutoChessQuizProgressSnapshot(
+                title: "破盾积分",
+                currentScore: lane.shieldQuizScore,
+                targetScore: target,
+                isRevive: false,
+                isShield: true,
+                rewardHint: lane.shieldQuizScore >= target ? "即将碎盾爆发！" : "差 \(max(0, target - lane.shieldQuizScore)) 分碎盾"
+            )
+        case .postBattle:
+            guard let ch = eng.state.activeBattle?.postBattleChallenge ?? pendingBattleSummary?.postBattleChallenge else { return nil }
+            return AutoChessQuizProgressSnapshot(
+                title: ch.mode == .revive ? "复活积分" : "加奖积分",
+                currentScore: ch.accumulatedScore,
+                targetScore: ch.targetScore,
+                isRevive: ch.mode == .revive,
+                isShield: false,
+                rewardHint: ch.mode == .revive ? "满血复活 +35s 狂暴" : ch.rewardTier.rewardPreview
+            )
+        default:
+            return nil
+        }
+    }
+
+    private func refreshPendingSummaryChallenge() {
+        guard let s = pendingBattleSummary, let ch = engine?.state.activeBattle?.postBattleChallenge else { return }
+        pendingBattleSummary = AutoChessBattleSummary(
+            stage: s.stage,
+            totalStages: s.totalStages,
+            kind: s.kind,
+            clearGrade: s.clearGrade,
+            timeRemaining: s.timeRemaining,
+            timeLimit: s.timeLimit,
+            timedOut: s.timedOut,
+            winningTeamIndex: s.winningTeamIndex,
+            timeBonusPoints: s.timeBonusPoints,
+            interTeamEvents: s.interTeamEvents,
+            isFinalStage: s.isFinalStage,
+            heroStats: s.heroStats,
+            defeated: s.defeated,
+            postBattleChallenge: ch
+        )
+    }
+
     func enterOralQuizMode() {
         revealWork?.cancel()
         revealWork = nil
@@ -1340,6 +1541,9 @@ final class AutoChessCoordinator: ObservableObject {
         activeBankQuestion = nil
         quizOralMode = true
         quizStartedAt = Date()
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = true
         quizShowAnswer = false
         quizRevealing = false
         quizPickerOpen = false
@@ -1358,6 +1562,9 @@ final class AutoChessCoordinator: ObservableObject {
         quizOralMode = false
         quizShowAnswer = false
         quizRevealing = false
+        quizTimerEnabled = false
+        quizTimerStartedAt = nil
+        quizIsManualPick = false
         quizPickerOpen = true
         quizChoices.removeAll()
         quizSelectedCorrect.removeAll()
@@ -1586,10 +1793,12 @@ final class AutoChessCoordinator: ObservableObject {
                     self.warmSprites()
                     let firstNote = firstCorrectID.map { " · 首答：\(self.heroName($0)) +\(AutoChessFirstCorrectBonus.score)分+\(AutoChessFirstCorrectBonus.battery)⚡" } ?? (correctIDs.isEmpty ? "" : " · 共答")
                     let names = correctIDs.isEmpty ? "无人答对" : "\(correctIDs.map(self.heroName).joined(separator: "、")) 答对 (+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)分)\(firstNote)"
-                    self.announceEvents(events, fallback: "课堂答题结算：\(names)")
+                    self.announceEvents(events, fallback: "课堂答题：\(correctIDs.count)人答对")
                     self.saveNow()
                 }
                 self.clearQuizFields(closeHostDock: true)
+            case .postBattle:
+                self.submitPostBattleQuiz(correctIDs: correctIDs, wrongIDs: wrongIDs, stars: stars, firstCorrectID: firstCorrectID, prompt: askedPrompt)
             case .mapSkill:
                 self.pushUndoSnapshot()
                 if var eng = self.engine {
@@ -1792,6 +2001,8 @@ final class AutoChessCoordinator: ObservableObject {
             statusMessage = "请至少选择 1 名作答学生"
             return
         }
+        let wasManual = quizIsManualPick
+        let wasOral = quizOralMode
 
         do {
             pushUndoSnapshot()
@@ -1820,9 +2031,7 @@ final class AutoChessCoordinator: ObservableObject {
                     )
                     showToast(banner, tint: .orange)
                 }
-                let reviveText = outcome.revivedStudentIDs.isEmpty ? "" : " · 雪耻复活×200%暴击！"
-                let firstText = outcome.firstCorrectStudentID.map { " · 首答：\(heroName($0)) +1分+1⚡" } ?? ""
-                statusMessage = "破盾碎裂！引爆 \(outcome.batteriesConsumed)⚡ 造成 \(outcome.totalBurstDamage) 点真伤\(firstText)\(reviveText)"
+                statusMessage = "破盾碎裂 · \(outcome.totalBurstDamage) 真伤"
                 clearQuizFields(closeHostDock: true)
                 if let nextWaiting = eng.state.activeBattle?.lanes.first(where: \.shieldActive)?.laneIndex {
                     openShieldQuiz(forLane: nextWaiting)
@@ -1836,14 +2045,100 @@ final class AutoChessCoordinator: ObservableObject {
                 } else {
                     startBattleLoops()
                 }
+            } else if outcome.questionPassed {
+                choreographer.triggerQuizShieldCrack(laneIndex: laneIndex, gainedScore: outcome.gainedShieldScore, bossSpecies: bossSpecies)
+                statusMessage = "破盾进度 \(outcome.shieldQuizScore)/\(outcome.shieldQuizTarget)"
+                if !wasManual && !wasOral {
+                    drawBankQuestionForQuiz(fromTab: quizFilterTab)
+                } else if wasOral {
+                    quizShowAnswer = false
+                    clearQuizMarks()
+                } else {
+                    returnToQuizPicker()
+                }
             } else {
                 choreographer.triggerQuizShieldRebound(
                     laneIndex: laneIndex,
                     bossSpecies: bossSpecies,
                     stunnedIDs: outcome.stunnedStudentIDs
                 )
-                statusMessage = "Boss 护盾反击！震倒前排并回血，请再选一题雪耻复活（×200%爆发）！"
-                returnToQuizPicker()
+                if eng.state.activeBattle?.finished == true {
+                    battleTimer?.invalidate()
+                    battleTimer = nil
+                    clearQuizFields(closeHostDock: true)
+                    onBattleCompleted()
+                } else {
+                    statusMessage = "护盾反击！进度保留 \(outcome.shieldQuizScore)/\(outcome.shieldQuizTarget)"
+                    returnToQuizPicker()
+                }
+            }
+            saveNow()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    func submitPostBattleQuiz(
+        correctIDs: [String],
+        wrongIDs: [String],
+        stars: Int,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil
+    ) {
+        guard var eng = engine else { return }
+        var pairs: [(studentID: String, correct: Bool)] = []
+        pairs.append(contentsOf: correctIDs.map { ($0, true) })
+        pairs.append(contentsOf: wrongIDs.map { ($0, false) })
+        guard !pairs.isEmpty else {
+            statusMessage = "请至少选择 1 名作答学生"
+            return
+        }
+        let wasManual = quizIsManualPick
+        let wasOral = quizOralMode
+        do {
+            pushUndoSnapshot()
+            let outcome = try eng.resolvePostBattleQuiz(
+                answers: pairs,
+                stars: stars,
+                catalog: catalog,
+                firstCorrectID: firstCorrectID,
+                prompt: prompt
+            )
+            engine = eng
+            warmSprites()
+            if outcome.thresholdReached {
+                if outcome.revived {
+                    pendingBattleSummary = nil
+                    clearQuizFields(closeHostDock: true)
+                    choreographer.syncBattleSetup(engine: eng, catalog: catalog)
+                    choreographer.triggerSquadReviveBanner()
+                    statusMessage = "全员满血复活！继续战斗！"
+                    showToast("全员满血复活 · 狂暴续战", tint: .green)
+                    startBattleLoops()
+                } else {
+                    refreshPendingSummaryChallenge()
+                    clearQuizFields(closeHostDock: true)
+                    emitLootFeedback(from: outcome.bonusEvents)
+                    statusMessage = outcome.rewardSummary ?? "战后高阶加奖已解锁！"
+                }
+            } else {
+                refreshPendingSummaryChallenge()
+                if outcome.questionPassed {
+                    let badges = correctIDs.map { ($0, "star.fill", "+\(AutoChessAnswerKind.quiz(stars: stars).scoreValue)", UInt32(0xFFD95A)) }
+                    emitLootFeedback(from: [], compactBadges: badges)
+                    statusMessage = "\(outcome.mode == .revive ? "复活" : "加奖")进度 \(outcome.accumulatedScore)/\(outcome.targetScore)"
+                    if !wasManual && !wasOral {
+                        drawBankQuestionForQuiz(fromTab: quizFilterTab)
+                    } else if wasOral {
+                        quizShowAnswer = false
+                        clearQuizMarks()
+                    } else {
+                        returnToQuizPicker()
+                    }
+                } else {
+                    statusMessage = "未答对，当前进度 \(outcome.accumulatedScore)/\(outcome.targetScore)"
+                    returnToQuizPicker()
+                }
             }
             saveNow()
         } catch {
@@ -1953,8 +2248,8 @@ final class AutoChessCoordinator: ObservableObject {
                 self.wheelLastResult = res
                 self.wheelFlyingRewardAt = Date()
                 self.wheelSpinning = false
-                self.statusMessage = "\(self.heroName(studentID)) 抽中「\(chosen.title)」，已化作流光入阵！"
-                self.showToast("\(self.heroName(studentID))：\(chosen.title)", tint: .orange)
+                self.statusMessage = "\(self.heroName(studentID)) · \(chosen.title)"
+                self.emitLootFeedback(from: events)
             } catch {
                 self.wheelSpinning = false
                 self.statusMessage = error.localizedDescription
@@ -1993,12 +2288,118 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
+    /// Emits crisp animated loot showcase + slot-flight items instead of verbose explanatory text banners.
+    func emitLootFeedback(
+        from events: [AutoChessPrepEvent],
+        compactBadges: [(studentID: String, symbol: String, label: String, tintHex: UInt32)] = []
+    ) {
+        guard let eng = engine else { return }
+        let heroesByID = Dictionary(uniqueKeysWithValues: eng.state.heroes.map { ($0.id, $0) })
+        let now = Date()
+        var queued: [AutoChessLootFlyItem] = []
+        var showcaseCount = 0
+
+        for ev in events {
+            let h = heroesByID[ev.studentID]
+            let hName = h?.name ?? ev.studentID
+            let tIdx = h?.teamIndex ?? ev.teamIndex
+            switch ev.kind {
+            case .gearEquipped, .gearForged, .overflowForgeAndSynergy:
+                guard let slot = ev.slot, let itemID = ev.itemID ?? h?.equipped[slot] else { continue }
+                let itemName = (try? catalog.item(itemID).name) ?? ev.summary
+                let rank = VoxelGearClassifier.rarityRank(for: itemID)
+                let delay = Double(showcaseCount) * 0.28
+                showcaseCount += 1
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID,
+                    heroName: hName,
+                    teamIndex: tIdx,
+                    kind: .equipment(itemID: itemID, slot: slot, name: itemName, forgeLevel: ev.amount ?? 0, rarityRank: rank),
+                    createdAt: now,
+                    delay: delay
+                ))
+            case .minionDropped, .minionMerged, .minionEnhanced:
+                guard let species = ev.species else { continue }
+                let slotIdx = min(2, max(0, ev.minionIndex ?? max(0, (h?.minions.count ?? 1) - 1)))
+                let star = max(1, min(3, ev.star ?? 1))
+                let mName = catalog.monsters.first(where: { $0.id == species })?.name ?? species
+                let delay = Double(showcaseCount) * 0.28
+                showcaseCount += 1
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID,
+                    heroName: hName,
+                    teamIndex: tIdx,
+                    kind: .minion(species: species, star: star, slotIndex: slotIdx, name: mName, isMerge: ev.kind == .minionMerged),
+                    createdAt: now,
+                    delay: delay
+                ))
+            case .heroStarUp:
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID, heroName: hName, teamIndex: tIdx,
+                    kind: .compactBadge(symbol: "crown.fill", label: "升\(ev.star ?? h?.star ?? 2)★", tintHex: 0xFFD95A),
+                    createdAt: now, delay: Double(showcaseCount) * 0.12
+                ))
+            case .heroResonanceUp:
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID, heroName: hName, teamIndex: tIdx,
+                    kind: .compactBadge(symbol: "sparkles", label: "共鸣", tintHex: 0xC88CFF),
+                    createdAt: now, delay: 0
+                ))
+            case .setActivated:
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID, heroName: hName, teamIndex: tIdx,
+                    kind: .compactBadge(symbol: "seal.fill", label: "套装", tintHex: 0x62E6FF),
+                    createdAt: now, delay: 0.1
+                ))
+            case .personalGoalCrown:
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID, heroName: hName, teamIndex: tIdx,
+                    kind: .compactBadge(symbol: "crown.fill", label: "金冠", tintHex: 0xFFCC28),
+                    createdAt: now, delay: 0
+                ))
+            case .synergyUpgraded, .wheelBlessing:
+                queued.append(AutoChessLootFlyItem(
+                    studentID: ev.studentID, heroName: hName, teamIndex: tIdx,
+                    kind: .compactBadge(symbol: "shield.lefthalf.filled", label: "羁绊", tintHex: 0x9EF5B4),
+                    createdAt: now, delay: 0
+                ))
+            }
+        }
+
+        for (bIdx, badge) in compactBadges.prefix(6).enumerated() {
+            let h = heroesByID[badge.studentID]
+            queued.append(AutoChessLootFlyItem(
+                studentID: badge.studentID,
+                heroName: h?.name ?? badge.studentID,
+                teamIndex: h?.teamIndex ?? 0,
+                kind: .compactBadge(symbol: badge.symbol, label: badge.label, tintHex: badge.tintHex),
+                createdAt: now,
+                delay: Double(bIdx) * 0.05
+            ))
+        }
+
+        guard !queued.isEmpty else { return }
+        activeLootFlies.append(contentsOf: queued)
+        if activeLootFlies.count > 12 {
+            activeLootFlies.removeFirst(activeLootFlies.count - 12)
+        }
+        for item in queued {
+            let landTime = item.delay + item.duration - 0.08
+            let removeTime = item.delay + item.duration + 0.55
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landTime)) { [weak self] in
+                self?.recentSlotLandings[item.anchorKey] = Date()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.4, removeTime)) { [weak self] in
+                self?.activeLootFlies.removeAll { $0.id == item.id }
+            }
+        }
+    }
+
     private func announceEvents(_ events: [AutoChessPrepEvent], fallback: String) {
-        if let highlight = events.first(where: { $0.kind == .heroStarUp || $0.kind == .minionMerged || $0.kind == .synergyUpgraded || $0.kind == .personalGoalCrown }) {
-            showToast(highlight.summary, tint: .orange)
-            statusMessage = highlight.summary
+        if !events.isEmpty {
+            emitLootFeedback(from: events)
+            statusMessage = events.first?.summary ?? fallback
         } else {
-            showToast(fallback, tint: GameTheme.primary)
             statusMessage = fallback
         }
     }

@@ -330,74 +330,82 @@ final class VoxelSpriteBaker {
         if let slot = item?.slot {
             switch slot {
             case .weapon:
+                if low.contains("codex") || low.contains("tome") || low.contains("grimoire") { return .codex }
+                if low.contains("crossbow") { return .crossbow }
                 if low.contains("bow") || low.contains("slingshot") { return .bow }
-                if low.contains("staff") || low.contains("wand") || low.contains("scepter") || low.contains("codex") { return .staff }
+                if low.contains("staff") || low.contains("wand") || low.contains("scepter") { return .staff }
                 if low.contains("harp") || low.contains("lute") { return .instrument }
+                if low.contains("hammer") || low.contains("mace") { return .hammer }
+                if low.contains("axe") { return .axe }
                 if low.contains("spear") || low.contains("lance") || low.contains("halberd") { return .spear }
-                if low.contains("axe") || low.contains("hammer") || low.contains("mace") { return .axe }
-                if low.contains("great") || low.contains("claymore") || low.contains("dragon") || low.contains("astral") { return .greatsword }
+                if low.contains("dagger") || low.contains("twinblade") { return .dagger }
+                if low.contains("great") || low.contains("claymore") || low.contains("dragonfang") || low.contains("sunbreaker") { return .greatsword }
                 return .sword
             case .armor:
-                if low.contains("shield") || low.contains("buckler") || low.contains("aegis") { return .shield }
-                if low.contains("robe") || low.contains("cloak") || low.contains("mantle") || low.contains("vestment") || low.contains("tunic") { return .robeArmor }
+                if low.contains("shield") || low.contains("buckler") || low.contains("aegis") && !low.contains("armor") { return .shield }
+                if low.contains("cloak") || low.contains("windrunner") { return .cloak }
+                if low.contains("robe") || low.contains("mantle") || low.contains("vestment") || low.contains("feather") || low.contains("tunic") { return .robeArmor }
                 return .plateArmor
             case .accessory:
-                if low.contains("boot") || low.contains("greave") || low.contains("stride") { return .boots }
-                if low.contains("amulet") || low.contains("charm") || low.contains("pendant") || low.contains("emblem") || low.contains("crest") { return .amulet }
+                if low.contains("crown") { return .crown }
+                if low.contains("hourglass") || low.contains("watch") { return .hourglass }
+                if low.contains("boot") || low.contains("greave") || low.contains("swift") || low.contains("stride") { return .boots }
+                if low.contains("amulet") || low.contains("charm") || low.contains("pendant") || low.contains("emblem") || low.contains("crest") || low.contains("badge") || low.contains("lens") || low.contains("whistle") { return .amulet }
                 return .ring
             }
         }
+        if low.contains("codex") { return .codex }
+        if low.contains("crossbow") { return .crossbow }
         if low.contains("bow") { return .bow }
         if low.contains("staff") || low.contains("wand") || low.contains("scepter") { return .staff }
+        if low.contains("hammer") { return .hammer }
+        if low.contains("axe") { return .axe }
+        if low.contains("dagger") || low.contains("twinblade") { return .dagger }
         if low.contains("shield") { return .shield }
-        if low.contains("robe") || low.contains("cloak") { return .robeArmor }
+        if low.contains("cloak") { return .cloak }
+        if low.contains("robe") || low.contains("mantle") { return .robeArmor }
         if low.contains("armor") || low.contains("plate") || low.contains("mail") { return .plateArmor }
+        if low.contains("crown") { return .crown }
+        if low.contains("hourglass") || low.contains("watch") { return .hourglass }
         if low.contains("boot") { return .boots }
         if low.contains("amulet") || low.contains("charm") { return .amulet }
         if low.contains("ring") { return .ring }
         return .sword
     }
 
-    private static func itemPalette(id: String, item: ItemDefinition?) -> (primary: UInt32, accent: UInt32, gem: UInt32) {
+    private static func itemPalette(id: String, item: ItemDefinition?) -> (primary: UInt32, accent: UInt32, gem: UInt32, rarity: Int, theme: VoxelGearTheme) {
         let low = id.lowercased()
-        let set = item?.setID
-            ?? (low.hasPrefix("starlight") ? "starlight"
-                : low.hasPrefix("dragon") ? "dragonMark"
-                : low.hasPrefix("wildwood") ? "wildwood"
-                : low.hasPrefix("gale") ? "galeHunter"
-                : low.hasPrefix("oak") ? "oakBastion"
-                : low.hasPrefix("ember") ? "emberArcana"
-                : low.hasPrefix("aegis") ? "aegisSeraph"
-                : low.hasPrefix("astral") ? "astralSovereign" : nil)
-        switch set {
-        case "wildwood": return (0x4FB864, 0xA87643, 0x9BFF78)
-        case "galeHunter": return (0x3CC4E6, 0xEAEFF5, 0x8CFFFF)
-        case "oakBastion": return (0x8BA64B, 0xA67542, 0xFFE37A)
-        case "starlight": return (0x54A6FF, 0xF5D26B, 0xB8F0FF)
-        case "emberArcana": return (0xEB6B38, 0xF5BE42, 0xFFE866)
-        case "dragonMark": return (0xD9453B, 0xFFD24D, 0xFF9642)
-        case "aegisSeraph": return (0xF5D86E, 0xFFFFFF, 0xFFF6A8)
-        case "astralSovereign": return (0x9B62FF, 0xFFE27A, 0xE6B8FF)
-        default:
-            if low.contains("large") || low.contains("small") { return (0xFF4757, 0xF2D492, 0xFF9EB0) }
-            if low.contains("shield") { return (0x389BFF, 0xE8F5FF, 0x8AF4FF) }
-            if low.contains("revival") { return (0xFFB830, 0xFFF2C2, 0xFFF8D6) }
+        let theme = VoxelGearTheme.from(itemID: id, setID: item?.setID)
+        let rarity: Int = {
             switch ItemRarity.of(id, item: item) {
-            case .legendary: return (0xFFAE33, 0xFFF2B2, 0xFFE866)
-            case .epic: return (0xA25EFF, 0xFFE07A, 0xDFB8FF)
-            case .rare: return (0x4796FF, 0xDCEAFF, 0x8CE8FF)
-            case .common: return (0x9EADB8, 0xD9B464, 0xEAF4FF)
+            case .legendary: return 5
+            case .epic: return 4
+            case .rare: return 3
+            case .common: return max(1, VoxelGearClassifier.rarityRank(for: id))
             }
+        }()
+        if theme != .neutral {
+            let p = theme.palette
+            return (p.primary, p.accent, p.gem, rarity, theme)
+        }
+        if low.contains("large") || low.contains("small") { return (0xDE5860, 0xDFBC7A, 0xFFAAB4, 2, .ember) }
+        if low.contains("shield") { return (0x5498CC, 0xDFECF5, 0x9CF4FF, 2, .frost) }
+        if low.contains("revival") { return (0xE5B454, 0xF5E7BA, 0xFFF4C8, 4, .aegis) }
+        switch rarity {
+        case 5: return (0xE2AE52, 0xF5E6B8, 0xFFE996, 5, .aegis)
+        case 4: return (0x9268CC, 0xE8C872, 0xDFBFFF, 4, .astral)
+        case 3: return (0x5B92CC, 0xDCE5EE, 0x9DEAFF, 3, .starlight)
+        default: return (0xA4B2BF, 0xC9A860, 0xD8ECF7, 1, .neutral)
         }
     }
 
     func itemIconImage(id: String, item: ItemDefinition?) -> UIImage? {
         let shape = Self.classifyItemShape(id: id, item: item)
         let pal = Self.itemPalette(id: id, item: item)
-        let key = "icon:item:\(shape.rawValue):\(pal.primary):\(pal.accent):\(pal.gem)" as NSString
+        let key = "icon:item2:\(shape.rawValue):\(pal.primary):\(pal.accent):\(pal.gem):\(pal.rarity):\(pal.theme.rawValue)" as NSString
         if let hit = spriteCache.object(forKey: key) { return hit }
-        let mesh = VoxelSculptedLibrary.buildItemIcon(shape: shape, primaryHex: pal.primary, accentHex: pal.accent, gemHex: pal.gem)
-        guard let img = renderMesh(mesh, width: 160, height: 160, yaw: 0.42, pitch: 0.24, fitScale: 1.0, targetZ: 0.0, distance: 37.0, emissiveBoost: 0.52) else {
+        let mesh = VoxelSculptedLibrary.buildItemIcon(shape: shape, primaryHex: pal.primary, accentHex: pal.accent, gemHex: pal.gem, rarityTier: pal.rarity, setTheme: pal.theme)
+        guard let img = renderMesh(mesh, width: 192, height: 192, yaw: 0.44, pitch: 0.25, fitScale: 1.0, targetZ: 0.0, distance: 35.5, emissiveBoost: 0.44) else {
             return nil
         }
         spriteCache.setObject(img, forKey: key)
@@ -440,9 +448,13 @@ final class VoxelSpriteBaker {
         }
     }
 
+    private static func heroCacheTag(for style: VoxelHeroStyle) -> String {
+        "\(style.archetype.rawValue):\(style.bodyHex):\(style.capeHex):\(style.hairHex):\(style.star):w\(style.weaponShape.rawValue)-\(style.weaponTheme.rawValue)-\(style.weaponForge):a\(style.armorStyle.rawValue)-\(style.armorTheme.rawValue):c\(style.accessoryStyle.rawValue)-\(style.accessoryTheme.rawValue):s\(style.activeSetTheme?.rawValue ?? -1)"
+    }
+
     func heroPortraitImage(style: VoxelHeroStyle) -> UIImage? {
         let rev = VoxelCustomAppearanceStore.shared.revision
-        let key = "portrait:\(rev):\(style.archetype.rawValue):\(style.bodyHex):\(style.capeHex):\(style.hairHex):\(style.star)" as NSString
+        let key = "portrait2:\(rev):\(Self.heroCacheTag(for: style))" as NSString
         if let hit = spriteCache.object(forKey: key) { return hit }
         let mesh = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
         let atkSpeed = Self.heroAnimSpeed(for: style.archetype)
@@ -455,7 +467,7 @@ final class VoxelSpriteBaker {
 
     func heroImage(style: VoxelHeroStyle, pose: VoxelSpritePose = .ready, mirrored: Bool = false) -> UIImage? {
         let rev = VoxelCustomAppearanceStore.shared.revision
-        let key = "hero:\(rev):\(style.archetype.rawValue):\(style.bodyHex):\(style.capeHex):\(style.hairHex):\(style.star):\(pose.rawValue):\(mirrored)" as NSString
+        let key = "hero2:\(rev):\(Self.heroCacheTag(for: style)):\(pose.rawValue):\(mirrored)" as NSString
         if let hit = spriteCache.object(forKey: key) { return hit }
 
         let mesh = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)

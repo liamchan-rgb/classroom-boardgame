@@ -44,6 +44,35 @@ struct VoxelRaster {
     float ao;
     float matID;
     float phase;
+    float boneID;
+    uint instanceID [[flat]];
+};
+
+// MARK: - Linear / sRGB & ACES Filmic Helpers
+
+static inline float3 voxelSrgbToLinear(float3 c) {
+    c = max(c, float3(0.0));
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, float3(2.4)), step(float3(0.04045), c));
+}
+
+static inline float3 voxelLinearToSrgb(float3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(c * 12.92, 1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, step(float3(0.0031308), c));
+}
+
+static inline float3 voxelAcesToneMap(float3 x) {
+    const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+static inline float voxelIGN(float2 p) {
+    return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+struct VoxelGBufferOut {
+    float4 color [[color(0)]];      // Linear HDR direct radiance (before GI & ACES)
+    float4 normalMat [[color(1)]];  // xyz = world unit normal, w = matID
+    float4 albedo [[color(2)]];     // rgb = linear albedo for GI bounce multiply, a = ao
 };
 
 // MARK: - Sky Gradient Backdrop (Full-screen triangle)
@@ -57,17 +86,31 @@ vertex VoxelSkyRaster voxelSkyVertex(uint id [[vertex_id]]) {
     return out;
 }
 
+static float3 voxelEvalSkyLinear(float2 uv, constant VoxelFrameUniforms &frame) {
+    float t = clamp(pow(uv.y, 0.85), 0.0, 1.0);
+    float3 topL = voxelSrgbToLinear(frame.skyTop.rgb);
+    float3 horL = voxelSrgbToLinear(frame.skyHorizon.rgb);
+    float3 sky = mix(topL, horL, t);
+    // Warm sunlit parchment-gold Mie horizon scatter glow echoing Iryliaworks storybook skies
+    float2 sunScreen = float2(0.28 + frame.sunDirTime.x * 0.18, 0.22);
+    float sunGlow = exp(-length((uv - sunScreen) * float2(1.25, 1.95)) * 2.0);
+    sky += float3(1.0, 0.84, 0.52) * (sunGlow * 0.42);
+    float horizonMist = smoothstep(0.52, 1.0, uv.y);
+    sky = mix(sky, horL * 1.06, horizonMist * 0.42);
+    return max(sky, float3(0.0));
+}
+
 fragment float4 voxelSkyFragment(VoxelSkyRaster in [[stage_in]], constant VoxelFrameUniforms &frame [[buffer(1)]]) {
-    float t = clamp(pow(in.uv.y, 0.85), 0.0, 1.0);
-    float3 sky = mix(frame.skyTop.rgb, frame.skyHorizon.rgb, t);
-    // Gentle sunlit golden scatter glow matching Meadow afternoon warmth
-    float2 sunScreen = float2(0.28 + frame.sunDirTime.x * 0.18, 0.18);
-    float sunGlow = exp(-length((in.uv - sunScreen) * float2(1.4, 2.2)) * 2.2);
-    sky += float3(1.0, 0.88, 0.62) * (sunGlow * 0.24);
-    // Subtle horizon band haze
-    float horizonMist = smoothstep(0.58, 1.0, in.uv.y);
-    sky = mix(sky, frame.skyHorizon.rgb * 1.04, horizonMist * 0.35);
-    return float4(saturate(sky), 1.0);
+    float3 lin = voxelEvalSkyLinear(in.uv, frame);
+    return float4(voxelLinearToSrgb(voxelAcesToneMap(lin * 0.96)), 1.0);
+}
+
+fragment VoxelGBufferOut voxelSkyFragmentHDR(VoxelSkyRaster in [[stage_in]], constant VoxelFrameUniforms &frame [[buffer(1)]]) {
+    VoxelGBufferOut out;
+    out.color = float4(voxelEvalSkyLinear(in.uv, frame), 1.0);
+    out.normalMat = float4(0.5, 0.5, 1.0, 0.0);
+    out.albedo = float4(0.0, 0.0, 0.0, 1.0);
+    return out;
 }
 
 // MARK: - Shared Vertex Displacement (Foliage Sway, Water Ripple & Full-Species Procedural Animation)
@@ -112,19 +155,60 @@ static void voxelRigRotZ(thread float3 &p, thread float3 &n, float3 pivot, float
     n = float3(n.x * c - n.y * s, n.x * s + n.y * c, n.z);
 }
 
+static void voxelApplyClothWave(
+    thread float3 &p,
+    thread float3 &n,
+    float distFromPin,
+    float maxLen,
+    float t,
+    float phase,
+    float windAmp,
+    float freq,
+    float crossFreq,
+    float outwardBias
+) {
+    float w = clamp(distFromPin / max(maxLen, 0.5), 0.0, 1.35);
+    float w2 = w * w;
+    float gust = 0.72 + 0.28 * sin(t * 1.15 + phase * 1.7);
+    float wave1 = sin(t * freq - distFromPin * 0.55 + p.x * crossFreq + phase);
+    float wave2 = sin(t * (freq * 1.63) - distFromPin * 0.92 - p.x * (crossFreq * 1.4) + phase * 1.3);
+    float dy = (wave1 * 0.72 + wave2 * 0.28 + outwardBias) * windAmp * w2 * gust;
+    float dx = sin(t * (freq * 0.68) - distFromPin * 0.40 + phase * 0.7) * (windAmp * 0.36) * w2 * gust;
+    p.y += dy;
+    p.x += dx;
+    float dSlope = cos(t * freq - distFromPin * 0.55 + p.x * crossFreq + phase) * 0.30 * w;
+    n = normalize(n + float3(dSlope * 0.32, 0.0, dSlope));
+}
+
 static void voxelApplyLocalMotion(
     VoxelVertexIn v,
     constant VoxelFrameUniforms &frame,
-    constant VoxelDrawUniforms &draw,
+    thread const VoxelDrawUniforms &draw,
     thread float3 &p,
     thread float3 &n
 ) {
     p = v.position.xyz;
     n = v.normalMat.xyz;
+    float mode = draw.animParams.x;
+    if (mode < 0.5) {
+        float matID = v.normalMat.w;
+        if (matID > 0.5 && matID < 1.5 && v.uvExtra.z > 0.01 && draw.params.y > 0.001) {
+            float t = frame.sunDirTime.w;
+            float gust = 0.72 + 0.28 * sin(t * 0.85 + p.x * 0.18 + p.y * 0.14);
+            float sway = (sin(t * 1.9 + p.x * 0.42 + p.z * 0.28) + 0.35 * sin(t * 3.1 + p.y * 0.38)) * 0.045 * gust * draw.params.y;
+            p.x += sway * v.uvExtra.z;
+            p.y += sway * 0.55 * v.uvExtra.z;
+        } else if (matID > 1.5 && matID < 2.5 && v.normalMat.z > 0.5) {
+            float t = frame.sunDirTime.w;
+            float wave = sin(t * 2.1 + p.x * 0.75 + p.y * 0.55) * 0.045
+                       + cos(t * 1.5 - p.x * 0.45 + p.y * 0.85) * 0.032;
+            p.z += wave;
+        }
+        return;
+    }
     float t = frame.sunDirTime.w;
     float phase = draw.params.w;
     float matID = v.normalMat.w;
-    float mode = draw.animParams.x;
     float speed = draw.animParams.y;
     float act = draw.animParams.z;
     float moveW = draw.animParams.w;
@@ -198,8 +282,9 @@ static void voxelApplyLocalMotion(
                     }
                     voxelRigRotX(p, n, float3(legS * 2.0, 0.0, 5.0), swing);
                 } else if (bone == 13) {
-                    float capeAng = 0.14 + 0.38 * move + (isMage ? 0.48 * strike : 0.28 * atkEnv) + sin(t * 5.8 + phase) * 0.09;
+                    float capeAng = 0.16 + 0.40 * move + (isMage ? 0.48 * strike : 0.30 * atkEnv) + sin(t * 4.6 + phase) * 0.07;
                     voxelRigRotX(p, n, float3(0.0, 2.2, 11.0), capeAng);
+                    voxelApplyClothWave(p, n, max(0.0, 11.0 - p.z), 9.5, t, phase, 0.85 + 0.75 * move + 0.95 * atkEnv, 5.4 + 2.6 * move, 0.45, 0.28);
                 } else if (bone == 5) {
                     float rx = -sC * 0.64 * move + sin(t * 2.4 + phase) * 0.07;
                     float rz = 0.0;
@@ -247,6 +332,11 @@ static void voxelApplyLocalMotion(
                     voxelRigRotX(p, n, float3(-4.0, -0.5, 9.8), lx);
                     voxelRigRotZ(p, n, float3(-4.0, -0.5, 9.8), lz);
                 } else if (bone == 2) {
+                    if (p.z > 18.2 && p.y > 0.2) {
+                        float hd = p.z - 18.2;
+                        p.x += sin(t * 4.8 + phase - hd * 0.5) * 0.14 * hd;
+                        p.y += cos(t * 3.9 + phase) * 0.08 * hd;
+                    }
                     float headX = isAtk ? (isRanger ? -0.04 * wind : (-0.12 * wind + 0.14 * strike)) : 0.0;
                     float headZ = isAtk && isRanger ? (0.48 * (wind + strike)) : 0.0;
                     voxelRigRotX(p, n, float3(0.0, 0.0, 12.0), headX - 0.25 * hurt);
@@ -296,6 +386,8 @@ static void voxelApplyLocalMotion(
             p.z = max(-0.4, p.z - 0.8 * drop);
         } else {
             bool isTwinSlam = speed <= 2.0;
+            bool isTreant = speed <= 1.85;
+            bool isBehemoth = speed > 2.0 && speed <= 2.2;
             bool isWideAxeBomb = speed > 2.55 && speed <= 3.0;
             bool isScepterCast = speed > 3.0;
             float cyc = t * (speed > 0.01 ? speed : 2.5) + phase;
@@ -363,18 +455,52 @@ static void voxelApplyLocalMotion(
                     float jawAng = max(0.0, sin(cyc * 0.8)) * 0.12 + 0.42 * wind + 0.28 * slam;
                     voxelRigRotX(p, n, float3(0.0, -2.6, 16.5), jawAng);
                 } else if (bone == 2) {
+                    if (isScepterCast) {
+                        float hr = max(0.0, length(p.xy) - 4.5);
+                        p.z += sin(t * 3.2 - hr * 0.45 + phase) * 0.22 * clamp(hr / 8.0, 0.0, 1.0);
+                    }
                     float headAng = -0.18 * wind + 0.22 * slam - 0.26 * hurt + sin(cyc * 0.7) * 0.06;
                     voxelRigRotX(p, n, float3(0.0, -1.0, 17.0), headAng);
                     voxelRigRotZ(p, n, float3(0.0, -1.0, 17.0), sin(t * 44.0 + phase) * 0.14 * hurt);
                 } else if (bone == 13) {
                     float capeAng = 0.12 + 0.28 * move + 0.32 * wind + 0.14 * slam + sin(t * 4.2 + phase) * 0.08;
-                    voxelRigRotX(p, n, float3(0.0, 3.6, 14.2), capeAng);
+                    if (isTreant) {
+                        float dw = max(0.0, 17.6 - p.z);
+                        float w2 = clamp(dw / 8.0, 0.0, 1.25);
+                        w2 *= w2;
+                        p.x += sin(t * 2.5 - dw * 0.45 + p.y * 0.35 + phase) * 0.95 * w2;
+                        p.y += cos(t * 2.1 - dw * 0.40 + p.x * 0.30 + phase) * 0.72 * w2;
+                    } else if (isWideAxeBomb) {
+                        if (p.z > 18.8) {
+                            float df = max(0.0, abs(p.x) - 7.0);
+                            if (df > 0.01) {
+                                float fw = clamp(df / 6.0, 0.0, 1.3);
+                                float fw2 = fw * fw;
+                                float fl = sin(t * 7.2 - df * 0.85 + p.z * 0.25 + phase) * 0.72 + sin(t * 11.4 - df * 1.4 + phase) * 0.28;
+                                p.y += fl * 1.65 * fw2;
+                                p.z += sin(t * 5.2 - df * 0.65 + phase) * 0.45 * fw2;
+                            }
+                        } else {
+                            voxelRigRotX(p, n, float3(0.0, 3.6, 16.5), capeAng);
+                            voxelApplyClothWave(p, n, max(0.0, 16.5 - p.z), 13.5, t, phase, 1.05 + 0.75 * move + 0.85 * wind, 4.8, 0.34, 0.25);
+                        }
+                    } else {
+                        voxelRigRotX(p, n, float3(0.0, 3.6, 16.5), capeAng);
+                        voxelApplyClothWave(p, n, max(0.0, 16.5 - p.z), 14.0, t, phase, 1.15 + 0.85 * move + 0.90 * wind, 4.4, 0.32, 0.28);
+                    }
                 } else if (bone == 14) {
-                    p.z += sin(t * 3.8 + phase) * 0.22 + 0.35 * wind;
+                    if (isBehemoth) {
+                        voxelRigRotY(p, n, float3(0.0, 5.0, 20.0), t * 0.72 + phase + 0.55 * wind);
+                        p.y += sin(t * 2.4 + phase) * 0.24;
+                    } else if (isTwinSlam && !isTreant) {
+                        p.z += sin(t * 3.4 + p.x * 0.32 + phase) * 0.40 + 0.55 * wind;
+                    } else {
+                        p.z += sin(t * 3.8 + phase) * 0.22 + 0.35 * wind;
+                    }
                 }
 
                 if (bone == 1 || bone == 2 || bone == 3 || bone == 4 || bone == 5 || bone == 13 || bone == 14) {
-                    p.z += breathe + abs(sW) * 0.48 * move;
+                    p.z += breathe * 0.35;
                     float leanX = 0.12 * move - (isTwinSlam ? 0.20 : 0.18) * wind + (isTwinSlam ? 0.30 : 0.26) * slam + 0.18 * follow - 0.32 * hurt;
                     float twistZ = sin(cyc * 0.5) * 0.05 + sW * 0.08 * move;
                     if (isAtk) {
@@ -386,7 +512,7 @@ static void voxelApplyLocalMotion(
                     voxelRigRotZ(p, n, float3(0.0, 0.0, 6.4), twistZ + sin(t * 50.0 + phase) * 0.16 * hurt);
                 }
             }
-            p.z += (isScepterCast ? 0.90 : 1.25) * wind - 0.55 * slam;
+            p.z += abs(sW) * 0.32 * move + (isScepterCast ? 0.90 : 1.25) * wind - 0.55 * slam;
             p.y += -1.8 * slam + 1.25 * hurt;
         }
     } else if (mode > 3.5 && mode < 4.5) {
@@ -434,7 +560,11 @@ static void voxelApplyLocalMotion(
                     float jawZ = isLizard ? 4.4 : 8.2;
                     voxelRigRotX(p, n, float3(0.0, jawY, jawZ), jawOpen);
                 } else if (bone == 12) {
-                    // Whipping tail (-Y)
+                    // Whipping tail (-Y) with progressive traveling wave
+                    float dt = max(0.0, -p.y - 4.2);
+                    float tw = clamp(dt / 8.5, 0.0, 1.3);
+                    p.x += sin(t * 6.8 - dt * 0.48 + phase) * (0.85 + 0.65 * move) * tw * tw;
+                    p.z += cos(t * 5.2 - dt * 0.35 + phase) * 0.30 * tw * tw;
                     voxelRigRotZ(p, n, float3(0.0, isLizard ? -3.0 : -4.2, isLizard ? 3.8 : 6.2), sin(t * 7.2 + phase) * (0.28 + 0.24 * move + 0.35 * bite));
                     voxelRigRotX(p, n, float3(0.0, isLizard ? -3.0 : -4.2, isLizard ? 3.8 : 6.2), 0.16 * wind - 0.18 * bite);
                 }
@@ -554,9 +684,11 @@ static void voxelApplyLocalMotion(
                     float legAng = sW * 0.45 * move + 0.14 * wind;
                     voxelRigRotX(p, n, float3(5.4, 3.8, 7.4), legAng);
                 } else if (bone == 10 || bone == 11) {
-                    // 100% rigid bat wings rotating cleanly around shoulder socket (ZERO flattening!)
+                    // 100% rigid bat wings rotating cleanly around shoulder socket with phase-lagged wingtip flex!
                     float sx = (bone == 11) ? 1.0 : -1.0;
-                    float wingFlap = sin(cyc * 1.45) * 0.36 + 0.76 * wind - 0.44 * slam;
+                    float wTip = smoothstep(5.5, 16.5, abs(p.x));
+                    float lagFlap = sin(cyc * 1.45 - 0.58) * 0.24 * wTip;
+                    float wingFlap = sin(cyc * 1.45) * 0.36 + 0.76 * wind - 0.44 * slam + lagFlap;
                     float wingSweep = sin(cyc * 1.45) * 0.10 - 0.22 * wind + 0.18 * slam;
                     voxelRigRotY(p, n, float3(sx * 4.4, -0.8, 12.0), -sx * wingFlap);
                     voxelRigRotZ(p, n, float3(sx * 4.4, -0.8, 12.0), sx * wingSweep);
@@ -565,7 +697,11 @@ static void voxelApplyLocalMotion(
                     float jawOpen = -(max(0.0, sin(cyc * 0.9)) * 0.16 + 0.56 * wind + 0.44 * slam);
                     voxelRigRotX(p, n, float3(0.0, -9.2, 16.2), jawOpen);
                 } else if (bone == 12) {
-                    // Long sinuous spiked dragon tail whips side-to-side & lashes!
+                    // Long sinuous spiked dragon tail whips side-to-side with progressive S-wave!
+                    float dt = max(0.0, length(p.yz - float2(6.0, 7.6)));
+                    float tw = clamp(dt / 15.0, 0.0, 1.3);
+                    p.x += sin(t * 4.6 - dt * 0.38 + phase) * (1.35 + 1.15 * slam) * tw * tw;
+                    p.z += cos(t * 3.4 - dt * 0.30 + phase) * 0.45 * tw * tw;
                     float whip = sin(t * 3.8 + phase) * (0.28 + 0.26 * move + 0.42 * slam);
                     voxelRigRotZ(p, n, float3(0.0, 6.0, 7.6), whip);
                     voxelRigRotX(p, n, float3(0.0, 6.0, 7.6), 0.12 * sin(t * 2.2 + phase) + 0.22 * wind);
@@ -674,14 +810,19 @@ static void voxelApplyLocalMotion(
                     float headZ = isAtk && isBow ? 0.48 * (wind + strike) : 0.0;
                     voxelRigRotX(p, n, float3(0.0, 0.0, 11.0), -0.14 * wind + 0.18 * strike - 0.26 * hurt);
                     voxelRigRotZ(p, n, float3(0.0, 0.0, 11.0), headZ);
-                } else if (bone == 13 || bone == 12) {
-                    float capeAng = 0.16 + 0.36 * move + 0.28 * wind + 0.18 * strike + sin(t * 5.2 + phase) * 0.10;
-                    voxelRigRotX(p, n, float3(0.0, 2.2, 8.8), capeAng);
+                } else if (bone == 13) {
+                    float capeAng = 0.16 + 0.36 * move + 0.28 * wind + 0.18 * strike + sin(t * 5.2 + phase) * 0.08;
+                    voxelRigRotX(p, n, float3(0.0, 2.2, 9.6), capeAng);
+                    voxelApplyClothWave(p, n, max(0.0, 9.6 - p.z), 8.2, t, phase, 0.85 + 0.70 * move + 0.85 * strike, 5.2, 0.42, 0.26);
+                } else if (bone == 12) {
+                    float dt = max(0.0, p.y - 2.2);
+                    float tw = clamp(dt / 5.5, 0.0, 1.3);
+                    p.x += sin(t * 7.4 - dt * 0.65 + phase) * (0.95 + 0.55 * move) * tw * tw;
+                    voxelRigRotX(p, n, float3(0.0, 2.2, 4.6), 0.14 + sin(t * 4.8 + phase) * 0.12);
                 }
 
                 if (bone == 1 || bone == 2 || bone == 4 || bone == 5 || bone == 12 || bone == 13) {
-                    float floatZ = isStaffCast && isAtk ? 0.75 * wind : 0.0;
-                    p.z += sin(t * 3.0 + phase) * 0.20 + abs(sC) * 0.40 * move + 0.38 * wind + floatZ;
+                    p.z += sin(t * 3.0 + phase) * 0.12;
                     float lean = 0.16 * move - (isTwinFist ? 0.18 : 0.16) * wind + (isBow ? -0.12 : (isDualDagger ? 0.30 : 0.24)) * strike + 0.14 * follow - 0.34 * hurt;
                     float twist = sC * 0.10 * move;
                     if (isAtk) {
@@ -693,6 +834,8 @@ static void voxelApplyLocalMotion(
                     voxelRigRotZ(p, n, float3(0.0, 0.0, 4.4), twist + sin(t * 48.0 + phase) * 0.18 * hurt);
                 }
             }
+            float floatZ = isStaffCast && isAtk ? 0.75 * wind : 0.0;
+            p.z += abs(sC) * 0.28 * move + 0.30 * wind + floatZ;
         }
     } else if (mode > 11.5 && mode < 12.5) {
         // Mode 12: Rigid-Bone Winged Predator & Hornet (frostPhoenix, shadowOwl, stingWasp, front -Y)
@@ -713,31 +856,49 @@ static void voxelApplyLocalMotion(
             float strike = isAtk ? (smoothstep(0.34, 0.52, a) * (1.0 - smoothstep(0.70, 1.0, a))) : 0.0;
             float hurt = act < -0.01 ? clamp(-act, 0.0, 1.0) : 0.0;
 
-            float3 wPivot = isPhoenix ? float3(4.6, 0.8, 12.6) : (isWasp ? float3(2.2, -1.2, 6.8) : float3(2.6, 0.2, 7.6));
-            float3 hPivot = isPhoenix ? float3(0.0, -2.6, 15.0) : (isWasp ? float3(0.0, -3.0, 5.2) : float3(0.0, -0.4, 8.8));
-            float3 tPivot = isPhoenix ? float3(0.0, 3.4, 7.8) : (isWasp ? float3(0.0, 1.4, 4.8) : float3(0.0, 2.2, 4.2));
-            float3 lPivot = isPhoenix ? float3(2.2, 0.0, 6.2) : (isWasp ? float3(1.4, -0.6, 4.2) : float3(1.2, -0.4, 3.4));
+            float3 wPivot = isPhoenix ? float3(4.0, 0.6, 14.5) : (isWasp ? float3(2.2, -1.2, 6.8) : float3(2.6, 0.2, 7.6));
+            float3 hPivot = isPhoenix ? float3(0.0, -3.2, 16.5) : (isWasp ? float3(0.0, -3.0, 5.2) : float3(0.0, -0.4, 8.8));
+            float3 tPivot = isPhoenix ? float3(0.0, 3.8, 10.5) : (isWasp ? float3(0.0, 1.4, 4.8) : float3(0.0, 2.2, 4.2));
+            float3 lPivot = isPhoenix ? float3(2.0, 0.5, 10.0) : (isWasp ? float3(1.4, -0.6, 4.2) : float3(1.2, -0.4, 3.4));
 
             if (bone == 10 || bone == 11) {
                 float sx = (bone == 11) ? 1.0 : -1.0;
-                float flapAmp = isWasp ? 0.82 : (isPhoenix ? 0.48 : 0.58);
-                float wingAng = wave * flapAmp * (0.78 + 0.22 * move) + 0.64 * wind - 0.52 * strike;
+                float flapAmp = isWasp ? 0.82 : (isPhoenix ? 0.54 : 0.58);
+                float tipStart = isPhoenix ? 5.5 : 3.2;
+                float tipEnd = isPhoenix ? 16.8 : 10.2;
+                float wTip = isWasp ? 0.0 : smoothstep(tipStart, tipEnd, abs(p.x));
+                float lagAng = sin(cyc - 0.62) * (isPhoenix ? 0.26 : 0.20) * wTip;
+                float wingAng = wave * flapAmp * (0.78 + 0.22 * move) + lagAng + 0.64 * wind - 0.52 * strike;
                 voxelRigRotY(p, n, float3(sx * wPivot.x, wPivot.y, wPivot.z), -sx * wingAng);
                 voxelRigRotX(p, n, float3(sx * wPivot.x, wPivot.y, wPivot.z), wave * 0.08 + 0.14 * strike);
             } else if (bone == 12) {
-                // Phoenix/Owl tail fans counter to beat; Wasp abdomen stinger curls forward to STAB!
-                float stab = isWasp ? (-0.92 * strike + 0.48 * wind + sin(cyc * 0.25) * 0.10) : (-wave * 0.14 + 0.25 * wind - 0.22 * strike);
+                // Phoenix silk-ribbon aurora streamer wave down all 5 long tail plumes!
+                if (isPhoenix) {
+                    float dt = max(0.0, p.y - tPivot.y);
+                    float tw = clamp(dt / 14.5, 0.0, 1.35);
+                    float tw2 = tw * tw;
+                    p.z += (sin(t * 4.4 - dt * 0.42 + p.x * 0.28 + phase) * 1.45 + sin(t * 7.2 - dt * 0.72 + phase) * 0.42) * tw2;
+                    p.x += sin(t * 2.9 - dt * 0.34 + phase * 1.3) * 0.85 * tw2;
+                }
+                float stab = isWasp ? (-0.92 * strike + 0.48 * wind + sin(cyc * 0.25) * 0.10) : (isPhoenix ? (-wave * 0.18 + 0.26 * wind - 0.22 * strike) : (-wave * 0.14 + 0.25 * wind - 0.22 * strike));
                 voxelRigRotX(p, n, tPivot, stab);
             } else if (bone == 6 || bone == 7) {
                 float sx = (bone == 7) ? 1.0 : -1.0;
                 float rake = 0.26 * move - 0.85 * strike + 0.22 * wind + sin(t * 4.0 + phase) * 0.08 * sx;
                 voxelRigRotX(p, n, float3(sx * lPivot.x, lPivot.y, lPivot.z), rake);
             } else if (bone == 2) {
+                if (isPhoenix && p.z > 23.0 && p.y > -5.5) {
+                    float dc = max(0.0, p.y + 5.5) + max(0.0, p.z - 23.5) * 0.4;
+                    float cw = clamp(dc / 10.5, 0.0, 1.3);
+                    float cw2 = cw * cw;
+                    p.x += sin(t * 5.0 - dc * 0.48 + phase) * 0.72 * cw2;
+                    p.z += cos(t * 4.2 - dc * 0.40 + phase) * 0.45 * cw2;
+                }
                 voxelRigRotX(p, n, hPivot, -0.26 * wind + 0.34 * strike - 0.30 * hurt);
             }
 
             // Whole-body soaring hover & dive lunge
-            p.z += -wave * (isPhoenix ? 0.48 : 0.32) + (isWasp ? 0.0 : 0.55) * wind - 0.35 * strike;
+            p.z += -wave * (isPhoenix ? 0.65 : 0.32) + (isWasp ? 0.0 : 0.55) * wind - 0.35 * strike;
             voxelRigRotX(p, n, float3(0.0, 0.0, wPivot.z), 0.14 * move - 0.22 * wind + 0.36 * strike - 0.36 * hurt);
             p.y += -1.35 * strike + 1.0 * hurt;
         }
@@ -802,8 +963,9 @@ vertex float4 voxelShadowVertex(
     constant VoxelDrawUniforms &draw [[buffer(2)]]
 ) {
     VoxelVertexIn v = verts[id];
+    VoxelDrawUniforms drawCopy = draw;
     float3 localPos, localNormal;
-    voxelApplyLocalMotion(v, frame, draw, localPos, localNormal);
+    voxelApplyLocalMotion(v, frame, drawCopy, localPos, localNormal);
     float4 worldPos = draw.model * float4(localPos, 1.0);
     return frame.lightViewProj * worldPos;
 }
@@ -817,6 +979,52 @@ vertex VoxelRaster voxelMainVertex(
     constant VoxelDrawUniforms &draw [[buffer(2)]]
 ) {
     VoxelVertexIn v = verts[id];
+    VoxelDrawUniforms drawCopy = draw;
+    float3 localPos, localNormal;
+    voxelApplyLocalMotion(v, frame, drawCopy, localPos, localNormal);
+    float4 worldPos = draw.model * float4(localPos, 1.0);
+    float3 n = normalize((draw.normalMatrix * float4(localNormal, 0.0)).xyz);
+
+    VoxelRaster out;
+    out.position = frame.viewProj * worldPos;
+    out.worldPos = worldPos.xyz;
+    out.worldNormal = n;
+    out.localPos = localPos;
+    out.color = v.color;
+    out.uv = v.uvExtra.xy;
+    out.ao = v.position.w;
+    out.matID = v.normalMat.w;
+    out.phase = v.uvExtra.w;
+    out.boneID = (draw.animParams.x >= 1.5) ? v.uvExtra.z : 0.0;
+    out.instanceID = 0;
+    return out;
+}
+
+// Hardware-instanced shadow & main entry points (collapses hundreds of static props into ~20 draw calls!)
+vertex float4 voxelShadowInstancedVertex(
+    uint id [[vertex_id]],
+    uint iid [[instance_id]],
+    device const VoxelVertexIn *verts [[buffer(0)]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    device const VoxelDrawUniforms *draws [[buffer(2)]]
+) {
+    VoxelVertexIn v = verts[id];
+    VoxelDrawUniforms draw = draws[iid];
+    float3 localPos, localNormal;
+    voxelApplyLocalMotion(v, frame, draw, localPos, localNormal);
+    float4 worldPos = draw.model * float4(localPos, 1.0);
+    return frame.lightViewProj * worldPos;
+}
+
+vertex VoxelRaster voxelMainInstancedVertex(
+    uint id [[vertex_id]],
+    uint iid [[instance_id]],
+    device const VoxelVertexIn *verts [[buffer(0)]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    device const VoxelDrawUniforms *draws [[buffer(2)]]
+) {
+    VoxelVertexIn v = verts[id];
+    VoxelDrawUniforms draw = draws[iid];
     float3 localPos, localNormal;
     voxelApplyLocalMotion(v, frame, draw, localPos, localNormal);
     float4 worldPos = draw.model * float4(localPos, 1.0);
@@ -832,39 +1040,97 @@ vertex VoxelRaster voxelMainVertex(
     out.ao = v.position.w;
     out.matID = v.normalMat.w;
     out.phase = v.uvExtra.w;
+    out.boneID = (draw.animParams.x >= 1.5) ? v.uvExtra.z : 0.0;
+    out.instanceID = iid;
     return out;
 }
 
-// 9-tap Gaussian-weighted PCF shadow sampling (mirrors ShadowLabShaders soft shadow feel)
+// Precomputed 8-tap rotated Vogel-disk soft penumbra shadow PCF (zero sin/cos/sqrt inside loop!)
+constant float2 kVoxelVogel8[8] = {
+    float2( 0.2500,  0.0000),
+    float2(-0.3192,  0.2928),
+    float2( 0.0487, -0.5569),
+    float2( 0.4366,  0.4969),
+    float2(-0.7495, -0.0564),
+    float2( 0.5621, -0.6095),
+    float2(-0.0721,  0.8992),
+    float2(-0.6251, -0.7445)
+};
+
+constant float2 kVoxelVogel4[4] = {
+    float2( 0.3536,  0.0000),
+    float2(-0.4514,  0.4140),
+    float2( 0.0689, -0.7875),
+    float2( 0.6174,  0.7027)
+};
+
 static float voxelShadowVisibility(
     float3 worldPos,
     float3 worldNormal,
+    float2 fragPos,
     constant VoxelFrameUniforms &frame,
     depth2d<float> shadowMap
 ) {
     if (frame.options.x < 0.5) return 1.0;
     float3 sunDir = normalize(frame.sunDirTime.xyz);
-    float ndl = max(dot(worldNormal, sunDir), 0.0);
-    // Normal offset eliminates self-shadow acne on flat faces while keeping contact shadows crisp
-    float3 biasedPos = worldPos + worldNormal * mix(0.095, 0.035, ndl);
+    float rawNdl = dot(worldNormal, sunDir);
+    if (rawNdl < -0.18) return 0.0;
+    float ndl = max(rawNdl, 0.0);
+    float3 biasedPos = worldPos + worldNormal * mix(0.11, 0.04, ndl);
     float4 clip = frame.lightViewProj * float4(biasedPos, 1.0);
     float3 p = clip.xyz / max(clip.w, 1e-5);
     float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     if (any(uv < 0.002) || any(uv > 0.998) || p.z < 0.0 || p.z > 1.0) return 1.0;
 
     constexpr sampler comparison(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less_equal);
-    float texel = frame.options.y * 1.15;
-    float refDepth = p.z - 0.00045;
-    float v = shadowMap.sample_compare(comparison, uv, refDepth) * 4.0;
-    v += shadowMap.sample_compare(comparison, uv + float2(-texel, 0.0), refDepth) * 2.0;
-    v += shadowMap.sample_compare(comparison, uv + float2( texel, 0.0), refDepth) * 2.0;
-    v += shadowMap.sample_compare(comparison, uv + float2(0.0, -texel), refDepth) * 2.0;
-    v += shadowMap.sample_compare(comparison, uv + float2(0.0,  texel), refDepth) * 2.0;
-    v += shadowMap.sample_compare(comparison, uv + float2(-texel, -texel), refDepth);
-    v += shadowMap.sample_compare(comparison, uv + float2( texel, -texel), refDepth);
-    v += shadowMap.sample_compare(comparison, uv + float2(-texel,  texel), refDepth);
-    v += shadowMap.sample_compare(comparison, uv + float2( texel,  texel), refDepth);
-    return v * (1.0 / 16.0);
+    float radius = frame.options.y * 2.65;
+    float refDepth = p.z - 0.00055;
+    float rot = voxelIGN(fragPos) * 6.2831853;
+    float cr = cos(rot), sr = sin(rot);
+    float sum = 0.0;
+    if (frame.options.x >= 1.5) {
+        for (int i = 0; i < 8; i++) {
+            float2 d = kVoxelVogel8[i];
+            float2 rd = float2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+            sum += shadowMap.sample_compare(comparison, uv + rd * radius, refDepth);
+        }
+        return sum * 0.125;
+    } else {
+        for (int i = 0; i < 4; i++) {
+            float2 d = kVoxelVogel4[i];
+            float2 rd = float2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+            sum += shadowMap.sample_compare(comparison, uv + rd * radius, refDepth);
+        }
+        return sum * 0.25;
+    }
+}
+
+static float voxelShadowVisibilityFast(
+    float3 worldPos,
+    float3 worldNormal,
+    float2 fragPos,
+    constant VoxelFrameUniforms &frame,
+    depth2d<float> shadowMap
+) {
+    if (frame.options.x < 0.5) return 1.0;
+    float3 biasedPos = worldPos + worldNormal * 0.08;
+    float4 clip = frame.lightViewProj * float4(biasedPos, 1.0);
+    float3 p = clip.xyz / max(clip.w, 1e-5);
+    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if (any(uv < 0.002) || any(uv > 0.998) || p.z < 0.0 || p.z > 1.0) return 1.0;
+
+    constexpr sampler comparison(coord::normalized, address::clamp_to_edge, filter::linear, compare_func::less_equal);
+    float radius = frame.options.y * 2.4;
+    float refDepth = p.z - 0.00055;
+    float rot = voxelIGN(fragPos) * 6.2831853;
+    float cr = cos(rot), sr = sin(rot);
+    float sum = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float2 d = kVoxelVogel4[i];
+        float2 rd = float2(d.x * cr - d.y * sr, d.x * sr + d.y * cr);
+        sum += shadowMap.sample_compare(comparison, uv + rd * radius, refDepth);
+    }
+    return sum * 0.25;
 }
 
 static void voxelLightingMood(
@@ -873,51 +1139,300 @@ static void voxelLightingMood(
     thread float3 &sunCol,
     thread float3 &ambLow,
     thread float3 &ambHigh,
-    thread float3 &shadowTint
+    thread float3 &shadowTint,
+    thread float3 &rimCol
 ) {
+    // Linear HDR mood palettes matched to VoxelStorybookMetal's sunlit Iryliaworks golden look
     if (moodCode < 1.5) {
-        // Default bright sunlit daylight (identical to Auto-Chess World Map & Combat Stage!)
-        sunCol = float3(1.12, 1.02, 0.84);
-        ambLow = isTerrain > 0.5 ? float3(0.34, 0.39, 0.46) : float3(0.24, 0.29, 0.36);
-        ambHigh = isTerrain > 0.5 ? float3(0.44, 0.49, 0.53) : float3(0.45, 0.50, 0.54);
-        shadowTint = isTerrain > 0.5 ? float3(0.69, 0.79, 0.94) : float3(0.72, 0.81, 0.95);
+        // 1.0 Sunlit Meadow (honey-gold sun, warm sage ground bounce, soft periwinkle-lavender sky shadows!)
+        sunCol = float3(1.58, 1.30, 0.88);
+        ambLow = isTerrain > 0.5 ? float3(0.19, 0.22, 0.16) : float3(0.20, 0.20, 0.16);
+        ambHigh = float3(0.32, 0.40, 0.56);
+        shadowTint = float3(0.68, 0.75, 0.96);
+        rimCol = float3(1.0, 0.88, 0.62);
     } else if (moodCode < 2.5) {
-        // 2.0 Twilight / Moonlit Sanctum (Boss Raid, Tower Floor 6)
-        sunCol = float3(0.86, 0.90, 1.15);
-        ambLow = float3(0.16, 0.19, 0.30);
-        ambHigh = float3(0.34, 0.40, 0.56);
-        shadowTint = float3(0.60, 0.68, 0.92);
+        // 2.0 Starlit Velvet Night (deep indigo + silver moon + warm lantern contrast)
+        sunCol = float3(0.68, 0.76, 1.18);
+        ambLow = float3(0.08, 0.09, 0.20);
+        ambHigh = float3(0.18, 0.22, 0.42);
+        shadowTint = float3(0.56, 0.62, 0.94);
+        rimCol = float3(0.74, 0.70, 1.0);
     } else if (moodCode < 3.5) {
-        // 3.0 Volcanic Ember Sanctum & Brawl Chasm (Tower Floor 8, Brawl)
-        sunCol = float3(1.18, 0.84, 0.58);
-        ambLow = float3(0.36, 0.16, 0.12);
-        ambHigh = float3(0.42, 0.30, 0.28);
-        shadowTint = float3(0.76, 0.52, 0.46);
+        // 3.0 Terracotta & Ember Sanctum (copper-amber sun, velvet plum shadows — NO muddy orange wash!)
+        sunCol = float3(1.62, 0.82, 0.44);
+        ambLow = float3(0.14, 0.07, 0.09);
+        ambHigh = float3(0.24, 0.18, 0.30);
+        shadowTint = float3(0.74, 0.52, 0.68);
+        rimCol = float3(1.0, 0.56, 0.28);
     } else if (moodCode < 4.5) {
-        // 4.0 Glacial Frost Sanctum (Tower Floor 9)
-        sunCol = float3(0.98, 1.06, 1.16);
-        ambLow = float3(0.28, 0.40, 0.52);
-        ambHigh = float3(0.56, 0.68, 0.80);
-        shadowTint = float3(0.66, 0.80, 0.98);
+        // 4.0 Serene Glacier-Pearl Frost Sanctum (crisp sunlit ice azure, zero clipping!)
+        sunCol = float3(1.18, 1.32, 1.48);
+        ambLow = float3(0.14, 0.22, 0.36);
+        ambHigh = float3(0.30, 0.42, 0.62);
+        shadowTint = float3(0.64, 0.78, 0.98);
+        rimCol = float3(0.72, 0.88, 1.0);
     } else if (moodCode < 5.5) {
-        // 5.0 Golden Dusk / Sunset Arena (Tower Floor 5)
-        sunCol = float3(1.24, 0.86, 0.52);
-        ambLow = float3(0.28, 0.22, 0.28);
-        ambHigh = float3(0.54, 0.44, 0.40);
-        shadowTint = float3(0.74, 0.60, 0.72);
+        // 5.0 French-Impressionist Apricot-Rose Dusk / Autumn Outpost
+        sunCol = float3(1.75, 0.92, 0.48);
+        ambLow = float3(0.18, 0.13, 0.22);
+        ambHigh = float3(0.36, 0.26, 0.42);
+        shadowTint = float3(0.72, 0.58, 0.86);
+        rimCol = float3(1.0, 0.76, 0.44);
     } else if (moodCode < 6.5) {
-        // 6.0 Cosmic Astral Sanctum (Tower Floor 10)
-        sunCol = float3(1.02, 0.90, 1.18);
-        ambLow = float3(0.22, 0.15, 0.36);
-        ambHigh = float3(0.42, 0.34, 0.60);
-        shadowTint = float3(0.64, 0.54, 0.88);
+        // 6.0 Velvet Astral & Antique Gold
+        sunCol = float3(1.12, 0.94, 1.42);
+        ambLow = float3(0.10, 0.08, 0.24);
+        ambHigh = float3(0.24, 0.20, 0.46);
+        shadowTint = float3(0.62, 0.54, 0.92);
+        rimCol = float3(0.90, 0.74, 1.0);
+    } else if (moodCode < 7.5) {
+        // 7.0 Misty Botanical Eucalyptus Woods
+        sunCol = float3(1.14, 1.34, 0.96);
+        ambLow = float3(0.08, 0.14, 0.12);
+        ambHigh = float3(0.22, 0.34, 0.30);
+        shadowTint = float3(0.58, 0.78, 0.72);
+        rimCol = float3(0.52, 0.92, 0.66);
     } else {
-        // 7.0 Mystic Emerald Twilight Woods / Abyss (Tower Floor 3, Floor 7)
-        sunCol = float3(0.88, 1.04, 0.92);
-        ambLow = float3(0.14, 0.26, 0.24);
-        ambHigh = float3(0.34, 0.48, 0.44);
-        shadowTint = float3(0.56, 0.78, 0.72);
+        // 8.0 Sky Celestial Porcelain-Cream (airy warm gold sun, rich azure sky fill, ZERO whiteout!)
+        sunCol = float3(1.36, 1.24, 1.02);
+        ambLow = float3(0.16, 0.24, 0.40);
+        ambHigh = float3(0.32, 0.46, 0.68);
+        shadowTint = float3(0.66, 0.78, 0.98);
+        rimCol = float3(1.0, 0.94, 0.80);
     }
+}
+
+static void voxelEvalMainLinear(
+    VoxelRaster in,
+    constant VoxelFrameUniforms &frame,
+    thread const VoxelDrawUniforms &draw,
+    depth2d<float> shadowMap,
+    thread float3 &outColor,
+    thread float &outAlpha,
+    thread float3 &outAlbedoLinear
+) {
+    float3 n = normalize(in.worldNormal);
+    float3 sunDir = normalize(frame.sunDirTime.xyz);
+    float3 viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    float t = frame.sunDirTime.w;
+
+    float3 srgbAlbedo = saturate(in.color.rgb * draw.tint.rgb);
+    float3 albedo = voxelSrgbToLinear(srgbAlbedo);
+    float alpha = in.color.a * draw.tint.w;
+    outAlbedoLinear = albedo;
+
+    float2 cellUV = fract(in.uv);
+    float edgeDist = min(min(cellUV.x, 1.0 - cellUV.x), min(cellUV.y, 1.0 - cellUV.y));
+    float bevelMask = 1.0 - smoothstep(0.0, 0.11, edgeDist);
+    float bevelStrength = frame.options.w;
+
+    bool isArticulated = (draw.animParams.x >= 1.5);
+    int boneID = int(round(in.boneID));
+    bool isWeaponOrCrest = isArticulated && (boneID == 4 || boneID == 5 || boneID == 14);
+    float actProg = draw.animParams.z;
+    float atkSurge = (isArticulated && actProg > 0.01 && actProg <= 1.2) ? sin(clamp(actProg, 0.0, 1.0) * 3.14159265) : 0.0;
+
+    // Emissive HDR radiance (drives real SSGI color bleeding + atmospheric harmonic shimmer on weapons!)
+    if (in.matID > 2.5 && in.matID < 3.5) {
+        float3 emSun, emAmbL, emAmbH, emShad, emRim;
+        voxelLightingMood(frame.skyHorizon.w, 0.0, emSun, emAmbL, emAmbH, emShad, emRim);
+        float3 atmoEm = normalize(max(mix(albedo * 1.25, mix(emSun, emRim, 0.42), 0.34), float3(0.08)));
+        float3 glow;
+        if (isArticulated) {
+            float waveA = 0.5 + 0.5 * sin(in.localPos.z * 0.42 - t * 3.8 + draw.params.w + in.localPos.y * 0.28);
+            float waveB = 0.5 + 0.5 * sin(in.localPos.x * 0.55 + t * 2.5 - draw.params.w * 0.7);
+            float shimmer = waveA * 0.65 + waveB * 0.35;
+            float crestGlint = pow(shimmer, 2.8);
+            float3 facetCell = floor(in.localPos * 1.45);
+            float cellHash = fract(sin(dot(facetCell, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+            float twinkle = pow(max(0.0, sin(t * (2.6 + cellHash * 3.4) + cellHash * 29.0)), 14.0);
+            float pulse = isWeaponOrCrest
+                ? (0.84 + 0.30 * crestGlint + 0.36 * atkSurge)
+                : (0.86 + 0.18 * shimmer + 0.20 * atkSurge);
+            glow = albedo * (1.58 + draw.params.x * 1.02) * pulse;
+            if (isWeaponOrCrest) {
+                glow += atmoEm * (crestGlint * 0.34 + twinkle * 0.42 + atkSurge * 0.44);
+            }
+        } else {
+            float pulse = 0.90 + 0.10 * sin(t * 3.1 + in.phase);
+            glow = albedo * (1.55 + draw.params.x * 1.05) * pulse;
+            glow += atmoEm * (0.12 * pow(max(0.0, sin(t * 2.2 + in.phase * 1.7)), 6.0));
+        }
+        glow = mix(glow, float3(2.2), draw.params.z);
+        outColor = glow;
+        outAlpha = alpha;
+        return;
+    }
+
+    // Translucent 3-mode routing via draw.params.y:
+    //   < -1.5: luminous translucent VFX (filigree rings, slash arcs, shockwaves, orb halos, waterfall mist)
+    //   < -0.5: neutral soft alpha-blended contact shadows & dust puffs (ZERO glow!)
+    //   default: Boss spherical glass shield dome / potions / sky waterfall ribbons
+    if (in.matID > 3.5 && in.matID < 4.5) {
+        if (draw.params.y < -1.5) {
+            float3 fxCol = albedo * (1.10 + draw.params.x * 0.90);
+            fxCol = mix(fxCol, float3(2.2), draw.params.z);
+            outColor = fxCol;
+            outAlpha = clamp(alpha, 0.0, 0.88);
+            return;
+        }
+        if (draw.params.y < -0.5) {
+            outColor = albedo * (0.28 + draw.params.x * 0.42);
+            outAlpha = clamp(alpha, 0.0, 0.72);
+            return;
+        }
+        float3 localDir = length(in.localPos) > 1e-4 ? normalize(in.localPos) : float3(0.0, 0.0, 1.0);
+        float3 sphereN = normalize((draw.normalMatrix * float4(localDir, 0.0)).xyz);
+        float3 smoothN = normalize(mix(n, sphereN, 0.78));
+        float ndv = abs(dot(smoothN, viewDir));
+        float fresnel = pow(1.0 - ndv, 2.75);
+        float lattice = smoothstep(0.86, 0.96, abs(sin(in.localPos.z * 0.95 + in.localPos.x * 0.45))) * 0.22;
+        float rimGlow = smoothstep(0.45, 0.94, 1.0 - ndv);
+        float3 pearlTint = mix(albedo, float3(0.95, 0.88, 0.62), lattice * 0.85 + 0.25);
+        float3 shieldCol = mix(pearlTint, float3(0.88, 0.98, 1.0), fresnel * 0.58) * (1.15 + rimGlow * 0.85);
+        float shieldAlpha = clamp(alpha * (0.025 + fresnel * 0.42 + rimGlow * 0.12 + bevelMask * 0.04 + lattice * 0.08), 0.0, 0.46);
+        outColor = shieldCol;
+        outAlpha = shieldAlpha;
+        return;
+    }
+
+    bool isFoliage = (in.matID > 0.5 && in.matID < 1.5);
+    bool isWater = (in.matID > 1.5 && in.matID < 2.5);
+    bool isMetal = (in.matID > 4.5 && in.matID < 5.5);
+    bool isCrystal = (in.matID > 5.5);
+
+    float visibility = isFoliage
+        ? voxelShadowVisibilityFast(in.worldPos, n, in.position.xy, frame, shadowMap)
+        : voxelShadowVisibility(in.worldPos, n, in.position.xy, frame, shadowMap);
+    float ndv = max(dot(n, viewDir), 0.0);
+
+    float3 sunColor, ambLow, ambHigh, shadowTint, rimCol;
+    voxelLightingMood(frame.skyHorizon.w, 0.0, sunColor, ambLow, ambHigh, shadowTint, rimCol);
+
+    float hemiT = n.z * 0.5 + 0.5;
+    float3 ambient = mix(ambLow, ambHigh, hemiT) * mix(shadowTint, float3(1.0), 0.45 + 0.55 * visibility);
+    float3 groundBounce = ambLow * (max(0.0, -n.z) * 0.85);
+
+    // Wrap-diffuse on clay/porcelain solids & rich backlit SSS on foliage/petals!
+    float ndlEff = clamp((dot(n, sunDir) + 0.16) / 1.16, 0.0, 1.0);
+    float sss = 0.0;
+    if (isFoliage) {
+        ndlEff = clamp((dot(n, sunDir) + 0.36) / 1.36, 0.0, 1.0);
+        float backSun = pow(clamp(dot(-viewDir, sunDir), 0.0, 1.0), 2.2);
+        sss = (0.14 + 0.42 * backSun) * (0.40 + 0.60 * visibility);
+    }
+
+    float ao = mix(1.0, in.ao, frame.options.z * 0.72);
+    float faceLift = n.z > 0.5 ? 1.06 : (n.z < -0.5 ? 0.76 : (n.y < -0.5 ? 0.98 : 0.88));
+    float3 diffuseAlb = isMetal ? albedo * 0.28 : albedo;
+    float3 col = diffuseAlb * faceLift * (ambient + groundBounce + sunColor * (ndlEff * visibility) * 0.82 + float3(1.0, 0.90, 0.56) * sss) * ao;
+
+    if (isWater) {
+        float ripple = sin(in.worldPos.x * 1.9 + t * 2.2) * cos(in.worldPos.y * 1.7 - t * 1.6);
+        float sparkle = pow(smoothstep(0.62, 0.98, ripple * 0.5 + 0.5), 3.0);
+        float fresnel = pow(1.0 - ndv, 3.0);
+        float3 reflectSky = voxelSrgbToLinear(frame.skyHorizon.rgb) * 1.15;
+        col = mix(col, reflectSky, fresnel * 0.48);
+        col += sunColor * (sparkle * 0.55 * visibility);
+        alpha = clamp(alpha * (0.74 + fresnel * 0.18), 0.54, 0.94);
+    } else {
+        // Delicate handcrafted micro-bevel seam darkening (MagicaVoxel/Caelix feel)
+        col *= (1.0 - bevelMask * (isMetal ? 0.025 : 0.04) * bevelStrength);
+        float3 edgeTint = isMetal ? albedo * 1.5 : (isCrystal ? albedo * 1.4 + float3(0.2) : float3(1.0, 0.94, 0.82));
+        col += edgeTint * (bevelMask * (n.z > 0.5 ? 0.032 : 0.012) * bevelStrength * (0.35 + 0.65 * visibility));
+    }
+
+    // GGX Microfacet Specular for antique gold, metals, and jewels!
+    float3 halfVec = normalize(sunDir + viewDir);
+    float ndh = max(dot(n, halfVec), 0.0);
+    if (isMetal) {
+        float rough = 0.24;
+        float a2 = rough * rough * rough * rough;
+        float denom = (ndh * ndh * (a2 - 1.0) + 1.0);
+        float D = a2 / max(0.0001, 3.14159265 * denom * denom);
+        float3 F0 = mix(float3(0.95, 0.78, 0.36), albedo, 0.80);
+        float3 F = F0 + (float3(1.0) - F0) * pow(1.0 - max(dot(halfVec, viewDir), 0.0), 5.0);
+        col += sunColor * F * min(D, 6.0) * (0.28 + 0.72 * visibility) * 0.42;
+        col += mix(ambHigh, albedo * 1.3, 0.55) * pow(1.0 - ndv, 3.0) * 0.55;
+        // Elemental & scene-mood fused atmospheric tint (eliminates monotonous flat white sheen!)
+        float3 elemHue = mix(albedo * 1.35, float3(1.0, 0.90, 0.68), 0.24);
+        float isWarm = smoothstep(0.10, 0.45, albedo.r - albedo.b);
+        float isGreen = smoothstep(0.08, 0.35, albedo.g - max(albedo.r, albedo.b));
+        float isViolet = smoothstep(0.06, 0.30, min(albedo.r, albedo.b) - albedo.g);
+        float3 moodTint = mix(sunColor, rimCol, 0.42 + 0.28 * (1.0 - visibility));
+        float3 atmoTint = mix(elemHue, moodTint, 0.38);
+        atmoTint = mix(atmoTint, float3(1.0, 0.64, 0.30), isWarm * 0.42);
+        atmoTint = mix(atmoTint, float3(0.56, 0.96, 0.72), isGreen * 0.46);
+        atmoTint = mix(atmoTint, float3(0.82, 0.62, 1.0), isViolet * 0.46);
+        atmoTint = clamp(atmoTint, float3(0.2), float3(1.25));
+
+        if (isArticulated) {
+            float animMode = draw.animParams.x;
+            bool isMetalBlade = false;
+            bool isMetalCrest = (boneID == 14);
+            if (animMode >= 1.5 && animMode < 2.5) {
+                isMetalBlade = (boneID == 5) && (in.localPos.y < -1.85) && (in.localPos.z > 7.2);
+            } else if (animMode >= 2.5 && animMode < 3.5) {
+                isMetalBlade = (boneID == 5) && (in.localPos.y < -3.0) && (in.localPos.z > 11.2);
+            } else if (animMode >= 10.5 && animMode < 11.5) {
+                isMetalBlade = ((boneID == 5) || (boneID == 4)) && (in.localPos.y < -2.0) && (in.localPos.z > 4.5);
+            }
+            if (isMetalBlade || isMetalCrest) {
+                // Layer 1: diagonal grazing Fresnel luster along the blade bevel
+                float diag = dot(in.localPos, float3(0.42, -0.26, 0.86));
+                float silkA = 0.5 + 0.5 * sin(diag * 0.42 - t * 2.4 + draw.params.w * 1.1);
+                float silkB = 0.5 + 0.5 * sin(diag * 0.88 + t * 1.7 + ndv * 3.1 + draw.params.w * 0.6);
+                float silkSheen = pow(silkA * 0.65 + silkB * 0.35, 2.4);
+                // Layer 2: view-dependent quantized micro-sparkle star-glints (never washes out!)
+                float3 facetIdx = floor(in.localPos * 1.55);
+                float fHash = fract(sin(dot(facetIdx, float3(12.9898, 78.233, 53.719))) * 43758.5453);
+                float fView = pow(max(0.0, sin(t * (2.2 + fHash * 3.2) + fHash * 37.0 + ndv * 4.5)), 16.0);
+                float sparkle = fView * step(0.55, fHash);
+                float rimFresnel = pow(1.0 - ndv, 2.3);
+                if (isMetalBlade) {
+                    col += atmoTint * (silkSheen * (0.28 + 0.52 * atkSurge) + rimFresnel * (0.24 + 0.30 * atkSurge))
+                         + mix(atmoTint, float3(1.0, 0.98, 0.92), 0.35) * (sparkle * (0.52 + 0.38 * atkSurge));
+                } else {
+                    col += atmoTint * (silkSheen * 0.14 + rimFresnel * 0.18 + sparkle * 0.28);
+                }
+            }
+        } else {
+            // Subtle angled sheen & micro-sparkle on baked 3D equipment icons (non-articulated!)
+            float diag = dot(in.localPos, float3(0.52, -0.24, 0.82));
+            float silk = pow(0.5 + 0.5 * sin(diag * 0.55 - t * 2.0 + in.phase), 3.0);
+            float3 facetIdx = floor(in.localPos * 1.45);
+            float fHash = fract(sin(dot(facetIdx, float3(12.9898, 78.233, 53.719))) * 43758.5453);
+            float sparkle = pow(max(0.0, sin(t * 2.6 + fHash * 31.0 + ndv * 3.2)), 14.0) * step(0.60, fHash);
+            col += atmoTint * (silk * 0.18 + pow(1.0 - ndv, 2.6) * 0.22 + sparkle * 0.38);
+        }
+    } else if (isCrystal) {
+        float diag = dot(in.localPos, float3(0.38, -0.22, 0.90));
+        float cWave = isArticulated
+            ? (0.5 + 0.5 * sin(diag * 0.38 - t * 3.2 + draw.params.w))
+            : (0.5 + 0.5 * sin(t * 2.2 + in.phase));
+        float3 prismCool = mix(albedo * 1.25, rimCol, 0.52);
+        float3 prismWarm = mix(albedo * 1.15, sunColor, 0.42);
+        float3 dispCol = mix(prismCool, prismWarm, clamp(pow(1.0 - ndv, 1.4) * 0.85, 0.0, 1.0));
+        float3 facetIdx = floor(in.localPos * 1.35);
+        float fHash = fract(sin(dot(facetIdx, float3(19.31, 73.17, 41.93))) * 43758.5453);
+        float twinkle = pow(max(0.0, sin(t * (2.4 + fHash * 2.8) + fHash * 23.0 + ndv * 4.0)), 14.0) * step(0.52, fHash);
+        float pulse = 0.84 + 0.22 * pow(cWave, 2.0) + 0.30 * atkSurge;
+        col += albedo * (0.28 * pulse)
+             + dispCol * pow(1.0 - ndv, 2.1) * 0.62
+             + mix(dispCol, float3(1.0, 0.97, 0.92), 0.35) * (twinkle * (isWeaponOrCrest ? 0.54 : 0.30))
+             + sunColor * pow(ndh, 54.0) * (0.35 + 0.65 * visibility) * 1.05;
+    } else if (!isWater) {
+        col += sunColor * pow(ndh, 30.0) * visibility * 0.055;
+    }
+
+    if (!isWater) {
+        float envRim = pow(1.0 - ndv, 3.2) * (0.14 + 0.12 * (1.0 - visibility)) * (0.55 + 0.45 * max(0.0, hemiT));
+        col += rimCol * envRim;
+    }
+
+    col = mix(col, float3(2.2), draw.params.z);
+    outColor = max(col, float3(0.0));
+    outAlpha = alpha;
 }
 
 fragment float4 voxelMainFragment(
@@ -926,104 +1441,74 @@ fragment float4 voxelMainFragment(
     constant VoxelDrawUniforms &draw [[buffer(2)]],
     depth2d<float> shadowMap [[texture(0)]]
 ) {
-    float3 n = normalize(in.worldNormal);
-    float3 sunDir = normalize(frame.sunDirTime.xyz);
-    float3 viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
-    float t = frame.sunDirTime.w;
-
-    float3 albedo = in.color.rgb * draw.tint.rgb;
-    float alpha = in.color.a * draw.tint.w;
-
-    // Tactile micro-bevel on individual voxel cubes (subtle sunlit top edge + softly defined seams)
-    float edgeDist = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
-    float bevelMask = 1.0 - smoothstep(0.0, 0.14, edgeDist);
-    float bevelStrength = frame.options.w;
-
-    // Special Material: Emissive (lanterns, campfire, runes, crystals) -> pushes over Bloom threshold!
-    if (in.matID > 2.5 && in.matID < 3.5) {
-        float pulse = 0.88 + 0.12 * sin(t * 3.8 + in.phase);
-        float3 glow = albedo * (1.28 + draw.params.x * 0.45) * pulse;
-        glow = mix(glow, float3(1.0), draw.params.z);
-        return float4(saturate(glow), alpha);
-    }
-
-    // Special Material: Translucent Spherical Energy Shield / Crystal
-    if (in.matID > 3.5) {
-        float3 localDir = length(in.localPos) > 1e-4 ? normalize(in.localPos) : float3(0.0, 0.0, 1.0);
-        float3 sphereN = normalize((draw.normalMatrix * float4(localDir, 0.0)).xyz);
-        // Blend voxel face normal with radial spherical normal for a crisp circular glowing orb with delicate micro-facets
-        float3 smoothN = normalize(mix(n, sphereN, 0.72));
-        float ndv = abs(dot(smoothN, viewDir));
-        float fresnel = pow(1.0 - ndv, 2.35);
-        float scan = 0.5 + 0.5 * sin(in.localPos.z * 1.4 - t * 3.8);
-        float rimGlow = smoothstep(0.32, 0.92, 1.0 - ndv);
-        float edgeGlint = bevelMask * 0.22;
-        float3 shieldCol = mix(albedo, float3(0.84, 0.99, 1.0), fresnel * 0.65 + edgeGlint + scan * 0.14);
-        shieldCol += float3(0.38, 0.85, 1.0) * (rimGlow * 0.36);
-        // Ultra-clean transparent center (~0.07) and luminous circular rim (~0.68)
-        float shieldAlpha = clamp(alpha * (0.07 + fresnel * 0.62 + rimGlow * 0.18 + edgeGlint * 0.28 + scan * 0.04), 0.0, 0.72);
-        return float4(saturate(shieldCol), shieldAlpha);
-    }
-
-    float visibility = voxelShadowVisibility(in.worldPos, n, frame, shadowMap);
-    float ndl = max(dot(n, sunDir), 0.0);
-
-    // Subtle directional face separation gives voxel geometry instant architectural readability
-    float faceLift = n.z > 0.5 ? 1.03 : (n.z < -0.5 ? 0.58 : (n.x > 0.5 ? 0.90 : (n.x < -0.5 ? 0.74 : (n.y < -0.5 ? 0.94 : 0.72))));
-
-    // Hemisphere ambient & directional lighting mood driven by frame.skyHorizon.w (1.0 = classic daylight)
-    float hemiT = n.z * 0.5 + 0.5;
-    float3 sunColor, ambLow, ambHigh, shadowTint;
-    voxelLightingMood(frame.skyHorizon.w, 0.0, sunColor, ambLow, ambHigh, shadowTint);
-    float3 ambient = mix(ambLow, ambHigh, hemiT);
-
-    // Foliage soft subsurface scattering glow when sunlit
-    float sss = 0.0;
-    if (in.matID > 0.5 && in.matID < 1.5) {
-        float backSun = pow(clamp(dot(-viewDir, sunDir), 0.0, 1.0), 2.5);
-        sss = (0.12 + 0.18 * backSun) * visibility;
-    }
-
-    float directTerm = ndl * visibility;
-    float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(visibility * 0.5 + 0.5, 0.0, 1.0))
-                    + sunColor * directTerm * 0.62
-                    + float3(1.0, 0.92, 0.58) * sss;
-
-    // Corner AO softens creases between blocks without crushing dark tones
-    float ao = mix(1.0, in.ao, frame.options.z);
-
-    float3 col = albedo * faceLift * lightSum * ao;
-
-    // Water material: animated crisp ripple highlights, Fresnel sky reflection, crystal alpha
-    if (in.matID > 1.5 && in.matID < 2.5) {
-        float ripple = sin(in.worldPos.x * 1.9 + t * 2.2) * cos(in.worldPos.y * 1.7 - t * 1.6);
-        float sparkle = pow(smoothstep(0.60, 0.98, ripple * 0.5 + 0.5), 3.0);
-        float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-        float3 reflectSky = mix(frame.skyHorizon.rgb, float3(1.0, 0.97, 0.88), 0.35);
-        col = mix(col, reflectSky, fresnel * 0.42);
-        col += float3(0.95, 0.98, 1.0) * (sparkle * 0.30 * visibility);
-        alpha = clamp(alpha * (0.76 + fresnel * 0.16), 0.55, 0.95);
-    } else {
-        // Subtle voxel cube edge highlight on top/side seams for handcrafted toy-block charm
-        float edgeShade = (n.z > 0.5 ? 1.0 : 0.4) * bevelMask * bevelStrength;
-        col *= (1.0 - bevelMask * 0.055 * bevelStrength);
-        col += float3(1.0, 0.97, 0.90) * (edgeShade * 0.065 * clamp(visibility + 0.25, 0.0, 1.0));
-    }
-
-    // Subtle warm sunlit specular pop on top faces (makes miniature diorama look sunlit)
-    float3 halfVec = normalize(sunDir + viewDir);
-    float spec = pow(max(dot(n, halfVec), 0.0), 28.0) * visibility * (in.matID > 1.5 && in.matID < 2.5 ? 0.55 : 0.09);
-    col += sunColor * spec;
-
-    // Hit flash support for future combat effects
-    col = mix(col, float3(1.0), draw.params.z);
-
-    // Gentle aerial distance fog blending edges into sky horizon
+    float3 lin, alb;
+    float alpha;
+    VoxelDrawUniforms drawCopy = draw;
+    voxelEvalMainLinear(in, frame, drawCopy, shadowMap, lin, alpha, alb);
     float dist = length(frame.cameraPos.xyz - in.worldPos);
     float fogT = 1.0 - exp(-pow(dist * frame.cameraPos.w, 2.0));
-    col = mix(col, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.65));
+    lin = mix(lin, voxelSrgbToLinear(frame.skyHorizon.rgb), clamp(fogT, 0.0, 0.55));
+    return float4(voxelLinearToSrgb(voxelAcesToneMap(lin * 0.94)), alpha);
+}
 
-    return float4(saturate(col), alpha);
+fragment VoxelGBufferOut voxelMainFragmentHDR(
+    VoxelRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelDrawUniforms &draw [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]]
+) {
+    float3 lin, alb;
+    float alpha;
+    VoxelDrawUniforms drawCopy = draw;
+    voxelEvalMainLinear(in, frame, drawCopy, shadowMap, lin, alpha, alb);
+    VoxelGBufferOut out;
+    out.color = float4(lin, alpha);
+    out.normalMat = float4(normalize(in.worldNormal) * 0.5 + 0.5, in.matID * 0.125);
+    out.albedo = float4(alb, in.ao);
+    return out;
+}
+
+fragment float4 voxelTranslucentFragmentHDR(
+    VoxelRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelDrawUniforms &draw [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]]
+) {
+    float3 lin, alb;
+    float alpha;
+    VoxelDrawUniforms drawCopy = draw;
+    voxelEvalMainLinear(in, frame, drawCopy, shadowMap, lin, alpha, alb);
+    return float4(lin, alpha);
+}
+
+fragment VoxelGBufferOut voxelMainInstancedFragmentHDR(
+    VoxelRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    device const VoxelDrawUniforms *draws [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]]
+) {
+    VoxelDrawUniforms draw = draws[in.instanceID];
+    float3 lin, alb;
+    float alpha;
+    voxelEvalMainLinear(in, frame, draw, shadowMap, lin, alpha, alb);
+    VoxelGBufferOut out;
+    out.color = float4(lin, alpha);
+    out.normalMat = float4(normalize(in.worldNormal) * 0.5 + 0.5, in.matID * 0.125);
+    out.albedo = float4(alb, in.ao);
+    return out;
+}
+
+fragment float4 voxelTranslucentInstancedFragmentHDR(
+    VoxelRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    device const VoxelDrawUniforms *draws [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]]
+) {
+    VoxelDrawUniforms draw = draws[in.instanceID];
+    float3 lin, alb;
+    float alpha;
+    voxelEvalMainLinear(in, frame, draw, shadowMap, lin, alpha, alb);
+    return float4(lin, alpha);
 }
 
 // =============================================================================
@@ -1116,6 +1601,10 @@ fragment float4 voxelTerrainFragment(
     float waterDepth = mask.b;
     float islandA = mask.a;
     bool isSky = tu.biomeParams.y > 0.5;
+    float groundStyle = tu.biomeParams.w > 0.5 ? tu.bossPoints[2].x : 0.0;
+    float mood = frame.skyHorizon.w;
+    bool isDarkSanctum = (!isSky && groundStyle >= 1.5 && groundStyle < 2.5);
+    bool isFrost = (mood > 3.5 && mood < 4.5);
     float phase = tu.biomeParams.x;
     float2 wp = in.worldXY;
 
@@ -1134,58 +1623,111 @@ fragment float4 voxelTerrainFragment(
     float3 surfNormal = normalize(geomN + float3(-(hX - hC) * 0.38, -(hY - hC) * 0.38, 0.0) * microFade);
 
     if (isSky) {
-        // Zelda TotK-inspired sunlit golden-emerald highland turf
-        float3 baseGreen = float3(0.44, 0.72, 0.31);
-        float3 goldenTurf = float3(0.72, 0.74, 0.33);
-        float3 mintBlossom = float3(0.46, 0.74, 0.54);
+        // Serene storybook porcelain-sage highland turf (glacier-pearl in Frost Sanctum!)
+        float3 baseGreen = isFrost ? float3(0.52, 0.65, 0.78) : float3(0.38, 0.54, 0.38);
+        float3 goldenTurf = isFrost ? float3(0.66, 0.77, 0.88) : float3(0.60, 0.64, 0.42);
+        float3 mintBlossom = isFrost ? float3(0.44, 0.59, 0.74) : float3(0.45, 0.61, 0.51);
         float goldNoise = vtNoise(wp * 0.085 + phase) * 0.62 + vtNoise(wp * 0.24 - phase) * 0.38;
-        col = mix(baseGreen, goldenTurf, smoothstep(0.44, 0.80, goldNoise) * 0.62);
-        col = mix(col, mintBlossom, (1.0 - smoothstep(0.18, 0.46, goldNoise)) * 0.34);
+        col = mix(baseGreen, goldenTurf, smoothstep(0.44, 0.80, goldNoise) * 0.56);
+        col = mix(col, mintBlossom, (1.0 - smoothstep(0.18, 0.46, goldNoise)) * 0.30);
 
         // Pale celestia sanctum glow around Boss island
         float sanctumW = 0.0;
         for (int bi = 0; bi < 4; bi++) {
             if (tu.bossPoints[bi].z > 0.5) {
                 float d = length(wp - tu.bossPoints[bi].xy) + (vtNoise(wp * 0.22) - 0.5) * 3.0;
-                sanctumW = max(sanctumW, (1.0 - smoothstep(5.0, 12.5, d)) * 0.65);
+                sanctumW = max(sanctumW, (1.0 - smoothstep(5.0, 12.5, d)) * 0.58);
             }
         }
-        col = mix(col, float3(0.84, 0.83, 0.69), sanctumW);
+        col = mix(col, isFrost ? float3(0.68, 0.80, 0.92) : float3(0.72, 0.75, 0.70), sanctumW);
 
         // Micro grass blades & tiny gold/sky/white flower flecks
         float micro = vtNoise(wp * float2(3.4, 2.2));
         col *= (0.93 + micro * 0.14);
-        float2 flCell = floor(wp * 2.2), flFrac = fract(wp * 2.2) - 0.5;
-        float flPick = vtHash(flCell + 17.3);
-        float flDot = step(0.93, flPick) * (1.0 - smoothstep(0.12, 0.32, length(flFrac)));
-        float3 flCol = flPick > 0.975 ? float3(1.0, 0.90, 0.44) : (flPick > 0.955 ? float3(0.98, 0.99, 0.96) : float3(0.60, 0.88, 1.0));
-        col = mix(col, flCol, flDot * 0.68);
+        if (!isFrost) {
+            float2 flCell = floor(wp * 2.2), flFrac = fract(wp * 2.2) - 0.5;
+            float flPick = vtHash(flCell + 17.3);
+            float flDot = step(0.935, flPick) * (1.0 - smoothstep(0.12, 0.32, length(flFrac)));
+            float3 flCol = flPick > 0.975 ? float3(0.98, 0.86, 0.38) : (flPick > 0.955 ? float3(0.92, 0.94, 0.90) : float3(0.54, 0.82, 0.96));
+            col = mix(col, flCol, flDot * 0.62);
+        }
 
         // Crisp carved white-stone cliff rim right along island perimeter
         float rimBand = (1.0 - smoothstep(0.08, 0.32, islandA));
-        col = mix(col, float3(0.83, 0.80, 0.72), rimBand * 0.85);
+        col = mix(col, isFrost ? float3(0.56, 0.70, 0.84) : float3(0.66, 0.70, 0.74), rimBand * 0.88);
 
-        // Carved ancient white-marble flagstones with tarnished-gold & turquoise mortar (roads & plazas)
+        // Luminous cool alabaster white-marble flagstones with tarnished-gold & sky-teal mortar (balanced against bloom!)
         float edgeN = vtNoise(wp * 1.45) * 0.62 + vtNoise(wp * 3.8) * 0.38;
-        float pavedMask = max(smoothstep(0.18 + edgeN * 0.14, 0.56 + edgeN * 0.10, roadCov),
+        float pavedMask = max(smoothstep(0.18 + edgeN * 0.16, 0.56 + edgeN * 0.10, roadCov),
                               smoothstep(0.20, 0.56, plazaCov));
         if (pavedMask > 0.01) {
-            float2 cuv = wp * float2(1.05, 1.25);
+            float2 cuv = wp * float2(1.02, 1.18);
             float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
             float2 tileP = float2(cuv.x + rowShift, cuv.y);
             float2 cid = floor(tileP), cf = fract(tileP);
-            float2 wobble = (float2(vtNoise(wp * 1.9), vtNoise(wp * 1.9 + 9.7)) - 0.5) * 0.07;
+            float2 wobble = (float2(vtNoise(wp * 1.9), vtNoise(wp * 1.9 + 9.7)) - 0.5) * 0.06;
             float2 cfw = clamp(cf + wobble, 0.0, 1.0);
             float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
-            float mortar = 1.0 - smoothstep(0.035, 0.095, edgeD);
+            float mortar = 1.0 - smoothstep(0.032, 0.092, edgeD);
             float tone = vtHash(cid * 1.9 + 5.1);
-            float3 marble = mix(float3(0.77, 0.76, 0.71), float3(0.89, 0.87, 0.80), tone);
+            float3 marble = isFrost
+                ? mix(float3(0.58, 0.69, 0.81), float3(0.73, 0.81, 0.90), tone)
+                : mix(float3(0.68, 0.69, 0.67), float3(0.79, 0.78, 0.74), tone);
             float goldAccent = step(0.62, vtHash(cid + 12.4));
-            float3 mortarCol = mix(float3(0.46, 0.58, 0.49), float3(0.78, 0.62, 0.25), goldAccent * 0.75);
+            float3 mortarCol = isFrost
+                ? mix(float3(0.34, 0.49, 0.66), float3(0.56, 0.70, 0.82), goldAccent * 0.55)
+                : mix(float3(0.44, 0.53, 0.59), float3(0.72, 0.59, 0.32), goldAccent * 0.72);
             float3 paved = mix(marble, mortarCol, mortar * 0.78);
             float kerb = smoothstep(0.05, 0.26, pavedMask) * (1.0 - smoothstep(0.32, 0.64, pavedMask));
-            paved = mix(paved, float3(0.62, 0.63, 0.52), kerb * 0.52);
-            col = mix(col, paved, pavedMask * 0.94);
+            paved = mix(paved, isFrost ? float3(0.42, 0.58, 0.74) : float3(0.52, 0.58, 0.64), kerb * 0.58);
+            col = mix(col, paved, pavedMask * 0.95);
+        }
+    } else if (isDarkSanctum) {
+        // Smoky velvet-slate / ancient mineral sanctum ground (ZERO green grass or neon hues!)
+        float vCrack = 1.0 - vtVoronoi(wp * 0.30 + vtNoise(wp * 0.55) * 0.35);
+        float texA = vtNoise(wp * 0.22 + phase);
+        float texB = vtNoise(wp * 0.85 - phase * 0.5);
+        float3 rockBase = mix(float3(0.15, 0.14, 0.20), float3(0.25, 0.23, 0.31), texA * 0.65 + texB * 0.35);
+        if (mood > 6.5 && mood < 7.5) {
+            // Emerald Abyss: muted eucalyptus slate-jade
+            rockBase = mix(rockBase, float3(0.14, 0.24, 0.22), 0.54);
+        } else if (mood > 2.5 && mood < 3.5) {
+            // Ember Sanctum: warm smoked-plum terracotta basalt
+            rockBase = mix(rockBase, float3(0.22, 0.16, 0.18), 0.48);
+        } else if (mood > 5.5 && mood < 6.5) {
+            // Cosmic Astral: velvet dusty-indigo slate
+            rockBase = mix(rockBase, float3(0.20, 0.17, 0.32), 0.54);
+        } else {
+            // Moonlit Ruins: velvet navy-indigo slate
+            rockBase = mix(rockBase, float3(0.16, 0.19, 0.31), 0.50);
+        }
+        col = rockBase * mix(0.88, 1.08, smoothstep(0.0, 0.55, 1.0 - vCrack));
+
+        // Carved weathered obsidian temple flagstones with antique muted rune mortar
+        float edgeN = vtNoise(wp * 1.4) * 0.62 + vtNoise(wp * 3.5) * 0.38;
+        float pavedMask = max(smoothstep(0.18 + edgeN * 0.14, 0.56 + edgeN * 0.10, roadCov),
+                              smoothstep(0.18, 0.54, plazaCov));
+        if (pavedMask > 0.01) {
+            float2 cuv = wp * float2(1.06, 1.24);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 cid = floor(tileP), cf = fract(tileP);
+            float2 wobble = (float2(vtNoise(wp * 2.1), vtNoise(wp * 2.1 + 7.3)) - 0.5) * 0.07;
+            float2 cfw = clamp(cf + wobble, 0.0, 1.0);
+            float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
+            float mortar = 1.0 - smoothstep(0.04, 0.10, edgeD);
+            float tone = vtHash(cid * 2.1 + 3.7);
+            float3 slabCol = mix(float3(0.20, 0.19, 0.27), float3(0.31, 0.28, 0.38), tone);
+            float3 runeSeam = (mood > 6.5 && mood < 7.5)
+                ? float3(0.34, 0.66, 0.54)
+                : ((mood > 2.5 && mood < 3.5)
+                    ? float3(0.84, 0.56, 0.30)
+                    : float3(0.64, 0.52, 0.80));
+            float runePulse = 0.45 + 0.30 * sin(tu.biomeParams.z * 1.9 + vtHash(cid) * 6.28);
+            float isGlowSeam = step(0.56, vtHash(cid + 9.2)) * runePulse;
+            float3 mortarCol = mix(float3(0.10, 0.09, 0.14), runeSeam, isGlowSeam * 0.42);
+            float3 paved = mix(slabCol, mortarCol, mortar * 0.82);
+            col = mix(col, paved, pavedMask * 0.95);
         }
     } else {
         // LivingWorld 4-Biome Meadow Ground Blending (matches ShadowLabShaders.metal:545!)
@@ -1197,11 +1739,13 @@ fragment float4 voxelTerrainFragment(
         float blossomW = (1.0 - smoothstep(0.24, 0.43, bVal)) * 0.74;
         float highlandW = 0.0;
         float sanctumW = 0.0;
+        float stoneStyle = 0.0;
         if (tu.biomeParams.w > 0.5) {
             // In combat arena mode, tu.bossPoints[0] carries local map biome biases: (autumn, blossom, highland, stoneStyle)
             autumnW = clamp(tu.bossPoints[0].x + (vtNoise(wp * 0.12 + phase) - 0.5) * 0.25, 0.0, 1.0);
             blossomW = clamp(tu.bossPoints[0].y + (vtNoise(wp * 0.14 - phase) - 0.5) * 0.25, 0.0, 1.0);
             highlandW = clamp(tu.bossPoints[0].z, 0.0, 1.0);
+            stoneStyle = tu.bossPoints[0].w;
         } else {
             for (int bi = 0; bi < 4; bi++) {
                 if (tu.bossPoints[bi].z > 0.5) {
@@ -1211,11 +1755,11 @@ fragment float4 voxelTerrainFragment(
             }
         }
 
-        float3 meadowCol   = mix(float3(0.29, 0.52, 0.21), float3(0.41, 0.64, 0.26), vtNoise(wp * 0.14));
-        float3 autumnCol   = mix(float3(0.58, 0.44, 0.16), float3(0.76, 0.51, 0.19), vtNoise(wp * 0.16 + 3.1));
-        float3 blossomCol  = mix(float3(0.32, 0.59, 0.28), float3(0.50, 0.72, 0.36), vtNoise(wp * 0.18 + 7.4));
-        float3 highlandCol = mix(float3(0.20, 0.36, 0.26), float3(0.29, 0.46, 0.34), vtNoise(wp * 0.16 + 5.7));
-        float3 sanctumCol  = mix(float3(0.20, 0.33, 0.24), float3(0.27, 0.40, 0.30), vtNoise(wp * 0.15 + 11.2));
+        float3 meadowCol   = mix(float3(0.38, 0.49, 0.34), float3(0.58, 0.63, 0.42), vtNoise(wp * 0.14));
+        float3 autumnCol   = mix(float3(0.58, 0.47, 0.30), float3(0.72, 0.55, 0.34), vtNoise(wp * 0.16 + 3.1));
+        float3 blossomCol  = mix(float3(0.42, 0.54, 0.40), float3(0.58, 0.66, 0.50), vtNoise(wp * 0.18 + 7.4));
+        float3 highlandCol = mix(float3(0.30, 0.40, 0.36), float3(0.42, 0.50, 0.45), vtNoise(wp * 0.16 + 5.7));
+        float3 sanctumCol  = mix(float3(0.28, 0.36, 0.34), float3(0.38, 0.44, 0.42), vtNoise(wp * 0.15 + 11.2));
 
         col = meadowCol;
         col = mix(col, autumnCol, autumnW);
@@ -1223,48 +1767,70 @@ fragment float4 voxelTerrainFragment(
         col = mix(col, highlandCol, highlandW * 0.88);
         col = mix(col, sanctumCol, sanctumW);
 
-        // Rich clover cushions, micro grass-blade texture & biome petals/wildflowers
+        // Rich clover cushions, micro grass-blade texture & dreamy pastel lavender/blush/buttercream petals!
         float cloverPatch = smoothstep(0.45, 0.78, vtNoise(wp * 0.48 + 4.1));
         float microBlade = vtNoise(wp * float2(3.6, 2.3));
-        col = mix(col, float3(0.18, 0.31, 0.12), cloverPatch * 0.16 * (1.0 - autumnW * 0.5));
-        col *= (0.91 + microBlade * 0.18);
+        col = mix(col, float3(0.30, 0.40, 0.28), cloverPatch * 0.16 * (1.0 - autumnW * 0.5));
+        col *= (0.94 + microBlade * 0.12);
 
         float2 flCell = floor(wp * 2.1), flFrac = fract(wp * 2.1) - 0.5;
         float flPick = vtHash(flCell + 13.7);
-        float flDot = step(0.925, flPick) * (1.0 - smoothstep(0.10, 0.32, length(flFrac)));
+        float flDot = step(0.905, flPick) * (1.0 - smoothstep(0.10, 0.36, length(flFrac)));
         float3 flHue = autumnW > 0.35
-            ? (flPick > 0.96 ? float3(0.96, 0.62, 0.22) : float3(0.86, 0.32, 0.18))
+            ? (flPick > 0.96 ? float3(0.93, 0.78, 0.52) : float3(0.84, 0.58, 0.44))
             : (blossomW > 0.35
-                ? (flPick > 0.96 ? float3(1.0, 0.80, 0.88) : float3(0.98, 0.92, 0.96))
-                : (flPick > 0.975 ? float3(0.98, 0.88, 0.44) : (flPick > 0.95 ? float3(0.94, 0.96, 0.90) : float3(0.70, 0.82, 0.98))));
-        col = mix(col, flHue, flDot * 0.64);
+                ? (flPick > 0.955 ? float3(0.95, 0.82, 0.86) : (flPick > 0.93 ? float3(0.80, 0.76, 0.90) : float3(0.96, 0.94, 0.89)))
+                : (flPick > 0.965 ? float3(0.95, 0.89, 0.66) : (flPick > 0.935 ? float3(0.78, 0.76, 0.90) : float3(0.94, 0.83, 0.82))));
+        col = mix(col, flHue, flDot * 0.66);
 
-        // Smooth organic cobblestone roads & warm flagstone landmark plazas (zero blocky steps!)
-        float edgeN = vtNoise(wp * 1.5) * 0.62 + vtNoise(wp * 3.8) * 0.38;
-        float roadMask = smoothstep(0.16 + edgeN * 0.15, 0.56 + edgeN * 0.11, roadCov);
-        float plazaMask = smoothstep(0.18, 0.56, plazaCov);
+        // Biome-matched organic paving stones with softened painterly mortar & mossy edge breakup!
+        float edgeN = vtNoise(wp * 1.35) * 0.58 + vtNoise(wp * 3.6) * 0.42;
+        float roadMask = smoothstep(0.12 + edgeN * 0.24, 0.58 + edgeN * 0.14, roadCov);
+        float plazaMask = smoothstep(0.14 + edgeN * 0.16, 0.56, plazaCov);
         float pavedMask = max(roadMask, plazaMask);
         if (pavedMask > 0.01) {
             float2 cuv = wp * float2(1.18, 1.38);
             float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
             float2 tileP = float2(cuv.x + rowShift, cuv.y);
             float2 cid = floor(tileP), cf = fract(tileP);
-            float2 wobble = (float2(vtNoise(wp * 2.2), vtNoise(wp * 2.2 + 7.3)) - 0.5) * 0.09;
+            float2 wobble = (float2(vtNoise(wp * 2.2), vtNoise(wp * 2.2 + 7.3)) - 0.5) * 0.10;
             float2 cfw = clamp(cf + wobble, 0.0, 1.0);
             float edgeD = min(min(cfw.x, 1.0 - cfw.x), min(cfw.y, 1.0 - cfw.y));
             float mortar = 1.0 - smoothstep(0.05, 0.13, edgeD);
             float tone = vtHash(cid * 2.1 + 3.7);
-            float3 stone = plazaMask > roadMask
-                ? mix(float3(0.68, 0.66, 0.59), float3(0.80, 0.77, 0.69), tone)
-                : mix(float3(0.73, 0.62, 0.44), float3(0.85, 0.75, 0.56), tone);
-            float3 mortarCol = plazaMask > roadMask
-                ? float3(0.42, 0.46, 0.36)
-                : float3(0.49, 0.39, 0.25);
-            float3 paved = mix(stone, mortarCol, mortar * 0.72);
-            // Soft damp soil kerb along grass transition
-            float kerb = smoothstep(0.04, 0.26, pavedMask) * (1.0 - smoothstep(0.32, 0.68, pavedMask));
-            paved = mix(paved, float3(0.46, 0.37, 0.22), kerb * 0.45);
-            col = mix(col, paved, pavedMask * 0.94);
+            float3 stone, mortarCol;
+            if (stoneStyle >= 1.5) {
+                // Highland Fortress: cool weathered alpine slate flagstones
+                stone = mix(float3(0.48, 0.52, 0.56), float3(0.62, 0.65, 0.68), tone);
+                mortarCol = float3(0.32, 0.39, 0.33);
+            } else if (blossomW > 0.50) {
+                // Blossom Shrine / Woodland Trail: calm zen granite slabs (no bloom blowout!)
+                stone = mix(float3(0.58, 0.60, 0.62), float3(0.70, 0.72, 0.73), tone);
+                mortarCol = float3(0.40, 0.49, 0.40);
+            } else if (autumnW > 0.50) {
+                // Autumn Outpost / Dusk Arena: warm ochre sandstone & parchment earth
+                stone = mix(float3(0.60, 0.51, 0.39), float3(0.73, 0.62, 0.47), tone);
+                mortarCol = float3(0.45, 0.38, 0.29);
+            } else {
+                // Classic Meadow: warm French limestone flagstones with soft olive-moss mortar
+                stone = plazaMask > roadMask
+                    ? mix(float3(0.64, 0.61, 0.53), float3(0.76, 0.72, 0.62), tone)
+                    : mix(float3(0.65, 0.58, 0.46), float3(0.76, 0.68, 0.54), tone);
+                mortarCol = plazaMask > roadMask
+                    ? float3(0.46, 0.49, 0.40)
+                    : float3(0.50, 0.44, 0.34);
+            }
+            float3 paved = mix(stone, mortarCol, mortar * 0.52);
+            // Scattered fallen biome petals / autumn leaves on paving stones!
+            if (blossomW > 0.50 && flPick > 0.945) {
+                paved = mix(paved, float3(1.0, 0.84, 0.90), flDot * 0.78);
+            } else if (autumnW > 0.50 && flPick > 0.945) {
+                paved = mix(paved, float3(0.95, 0.56, 0.24), flDot * 0.78);
+            }
+            // Soft mossy creeping kerb along grass transition
+            float kerb = smoothstep(0.04, 0.30, pavedMask) * (1.0 - smoothstep(0.36, 0.74, pavedMask));
+            paved = mix(paved, stoneStyle >= 1.5 ? float3(0.34, 0.42, 0.32) : float3(0.46, 0.42, 0.28), kerb * 0.42);
+            col = mix(col, paved, pavedMask * 0.90);
         }
 
         // Gentle sandy-pebble wet shoreline -> submerged river pebbles (no stretched dark rock!)
@@ -1345,40 +1911,45 @@ fragment float4 voxelTerrainFragment(
         col = mix(col, tu.bossPoints[1].rgb, clamp(tu.bossPoints[1].w, 0.0, 0.85));
     }
 
-    // Receive real 2048×2048 9-tap Gaussian PCF shadows from all 3D trees, buildings, mountains, cliffs & heroes!
-    float vis = voxelShadowVisibility(in.worldPos, geomN, frame, shadowMap);
+    // Quantize paving & wildflower sampling subtly onto a crisp 3.0 micro-voxel sub-grid for pure voxel cohesion!
+    float2 vCell = fract(wp * 3.0);
+    float vSeam = 1.0 - smoothstep(0.0, 0.08, min(min(vCell.x, 1.0 - vCell.x), min(vCell.y, 1.0 - vCell.y)));
+    col *= (1.0 - vSeam * 0.035);
+
+    // Receive real 2048×2048 16-tap Vogel-disk soft penumbra shadows from all 3D trees, buildings, mountains & heroes!
+    float vis = voxelShadowVisibility(in.worldPos, geomN, in.position.xy, frame, shadowMap);
     float3 sunDir = normalize(frame.sunDirTime.xyz);
     float ndl = max(dot(surfNormal, sunDir), 0.0);
-    float3 sunCol, ambLow, ambHigh, shadowTint;
-    voxelLightingMood(frame.skyHorizon.w, 1.0, sunCol, ambLow, ambHigh, shadowTint);
+    float3 sunCol, ambLow, ambHigh, shadowTint, terrainRim;
+    voxelLightingMood(frame.skyHorizon.w, 1.0, sunCol, ambLow, ambHigh, shadowTint, terrainRim);
     float3 ambient = mix(ambLow, ambHigh, clamp(geomN.z * 0.5 + 0.5, 0.0, 1.0));
     float3 lightSum = ambient * mix(shadowTint, float3(1.0), clamp(vis * 0.55 + 0.45, 0.0, 1.0))
-                    + sunCol * (ndl * vis * 0.64);
-    col *= lightSum;
+                    + sunCol * (ndl * vis * 0.78);
+    float3 srgbCol = saturate(col);
+    float3 linAlb = voxelSrgbToLinear(srgbCol);
+    col = linAlb * lightSum;
 
     // Combat ground details driven by tu.bossPoints[2].x:
     //   0 = open wilderness / forest glade / country road / sky archipelago (no oval ring!)
     //   1 = rectilinear stone courtyard / shrine terrace / fortress court / sky citadel
-    //   2 = volcanic obsidian causeway with jagged branching magma fissures
+    //   2 = volcanic obsidian causeway with jagged fractured Voronoi magma cracks
     //   3 = classic circular PvP tournament ring (explicitly reserved for arenaTournament / sunlitArena)
     if (tu.biomeParams.w > 0.5) {
-        float groundStyle = tu.bossPoints[2].x;
         float ct = tu.biomeParams.z;
         float2 ac = wp - float2(0.0, -1.5);
         float stoneStyle = tu.bossPoints[0].w;
         float pulse = 0.62 + 0.38 * sin(ct * 2.2 - length(ac) * 0.16);
-        float3 curbTint = groundStyle > 1.5 && groundStyle < 2.5
-            ? float3(0.18, 0.14, 0.22)
-            : (isSky ? float3(0.88, 0.82, 0.62)
-            : (stoneStyle > 1.5 ? float3(0.42, 0.46, 0.52)
-            : (stoneStyle > 0.5 ? float3(0.64, 0.48, 0.32) : float3(0.56, 0.52, 0.44))));
-        float mood = frame.skyHorizon.w;
+        float3 curbTint = isDarkSanctum
+            ? float3(0.14, 0.11, 0.19)
+            : (isSky ? (isFrost ? float3(0.68, 0.84, 0.96) : float3(0.84, 0.78, 0.56))
+            : (stoneStyle > 1.5 ? float3(0.38, 0.42, 0.48)
+            : (stoneStyle > 0.5 ? float3(0.58, 0.42, 0.26) : float3(0.52, 0.48, 0.40))));
         float3 fissureCol = (mood > 6.5 && mood < 7.5)
-            ? float3(0.24, 0.96, 0.66)
+            ? float3(0.42, 0.80, 0.64)
             : ((mood > 1.5 && mood < 2.5) || (mood > 5.5 && mood < 6.5)
-                ? float3(0.62, 0.36, 1.0)
-                : float3(1.0, 0.36, 0.14));
-        float3 runeCol = (groundStyle > 1.5 && groundStyle < 2.5)
+                ? float3(0.74, 0.60, 0.90)
+                : float3(0.92, 0.62, 0.34));
+        float3 runeCol = isDarkSanctum
             ? fissureCol
             : (isSky ? float3(0.36, 0.92, 1.0)
             : (stoneStyle > 1.5 ? float3(0.55, 0.82, 1.0)
@@ -1397,19 +1968,23 @@ fragment float4 voxelTerrainFragment(
             col = mix(col, curbTint, max(outerBorder * 0.78, max(innerBorder * 0.36, tileInlay)));
             col += runeCol * ((innerBorder * 0.22 + outerBorder * cornerMask * 0.65) * pulse);
         } else if (groundStyle >= 1.5 && groundStyle < 2.5) {
-            // Style 2: Volcanic obsidian causeway & organic branching glowing magma fissures
+            // Style 2: Volcanic obsidian causeway with crisp fractured Voronoi tectonic magma fissures (NO swirly sin stripes!)
             float boxD = max(abs(ac.x) / 25.5, abs(ac.y) / 10.2);
-            float obsRim = smoothstep(0.86, 1.12, boxD) * (1.0 - smoothstep(1.36, 1.72, boxD));
-            col = mix(col, float3(0.14, 0.10, 0.17) * max(lightSum.r, 0.55), obsRim * 0.82);
-            float borderLine = smoothstep(0.034, 0.0, abs(boxD - 0.94));
-            float dash = smoothstep(0.25, 0.72, sin((ac.x + ac.y) * 1.4 - ct * 0.9));
-            col = mix(col, curbTint, borderLine * 0.80);
-            col += runeCol * (borderLine * dash * 0.52 * pulse);
-            // Branching volcanic magma veins radiating outside the straight obsidian causeway
-            float crackA = smoothstep(0.83, 0.965, abs(sin(wp.x * 0.42 + vtNoise(wp * 0.34) * 4.4)));
-            float crackB = smoothstep(0.86, 0.975, abs(sin((wp.x * 0.22 + wp.y * 0.62) + vtNoise(wp * 0.28 + 5.7) * 4.1)));
-            float magmaMask = smoothstep(0.92, 1.08, boxD) * (1.0 - smoothstep(1.38, 1.66, boxD)) * max(crackA, crackB * 0.78);
-            col += fissureCol * (magmaMask * (0.52 + 0.32 * sin(ct * 3.4 + wp.x * 0.25)));
+            float rimMask = smoothstep(0.88, 1.04, boxD) * (1.0 - smoothstep(1.38, 1.75, boxD));
+            col = mix(col, float3(0.08, 0.06, 0.11), rimMask * 0.68);
+            float borderLine = smoothstep(0.032, 0.0, abs(boxD - 0.95));
+            float dash = smoothstep(0.22, 0.74, sin((ac.x + ac.y) * 1.35 - ct * 0.8));
+            col = mix(col, curbTint, borderLine * 0.85);
+            col += runeCol * (borderLine * dash * 0.62 * pulse);
+            // Sparse, razor-thin, patch-masked tectonic fault lines radiating outside the causeway (moody obsidian, NOT neon web!)
+            float vCrack = 1.0 - vtVoronoi(wp * 0.28 + vtNoise(wp * 0.55) * 0.42);
+            float patchMask = smoothstep(0.36, 0.78, vtNoise(wp * 0.14 + 3.1));
+            float crackCore = smoothstep(0.925, 0.988, vCrack) * patchMask;
+            float crackHalo = smoothstep(0.82, 0.96, vCrack) * 0.26 * patchMask;
+            float fissurePulse = 0.76 + 0.24 * sin(ct * 2.6 + wp.x * 0.22 + wp.y * 0.18);
+            float outerArea = smoothstep(0.95, 1.10, boxD) * (1.0 - smoothstep(1.52, 1.95, boxD));
+            col += fissureCol * (crackHalo * outerArea * 0.44 * fissurePulse);
+            col += mix(fissureCol, float3(1.0, 0.90, 0.64), 0.48) * (crackCore * outerArea * 0.85 * fissurePulse);
         } else if (groundStyle >= 2.5) {
             // Style 3: Classic circular PvP tournament ring (only on explicitly circular arenas)
             float dEll = length(float2(ac.x / 27.5, (wp.y + 2.0) / 11.8));
@@ -1430,9 +2005,159 @@ fragment float4 voxelTerrainFragment(
     float dist = length(frame.cameraPos.xyz - in.worldPos);
     float fogStart = frame.skyTop.w > 1.0 ? frame.skyTop.w : 76.0;
     float fogT = 1.0 - exp(-pow(max(0.0, dist - fogStart) * frame.cameraPos.w * 2.0, 2.0));
-    col = mix(col, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.46));
+    col = mix(col, voxelSrgbToLinear(frame.skyHorizon.rgb), clamp(fogT, 0.0, 0.46));
 
-    return float4(saturate(col), 1.0);
+    return float4(voxelLinearToSrgb(voxelAcesToneMap(col * 0.94)), 1.0);
+}
+
+fragment VoxelGBufferOut voxelTerrainFragmentHDR(
+    VoxelTerrainRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelTerrainUniforms &tu [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]],
+    texture2d<float> terrainMask [[texture(1)]]
+) {
+    constexpr sampler maskSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float4 mask = terrainMask.sample(maskSamp, in.maskUV);
+    float roadCov = mask.r;
+    float plazaCov = mask.g;
+    float waterDepth = mask.b;
+    float islandA = mask.a;
+    bool isSky = tu.biomeParams.y > 0.5;
+    if (isSky && islandA < 0.08) { discard_fragment(); }
+
+    float groundStyle = tu.biomeParams.w > 0.5 ? tu.bossPoints[2].x : 0.0;
+    float mood = frame.skyHorizon.w;
+    bool isDarkSanctum = (!isSky && groundStyle >= 1.5 && groundStyle < 2.5);
+    bool isFrost = (mood > 3.5 && mood < 4.5);
+    float phase = tu.biomeParams.x;
+    float2 wp = in.worldXY;
+    float3 geomN = normalize(in.worldNormal);
+
+    float2 snapWP = floor(wp * 3.0) / 3.0 + (1.0 / 6.0);
+    float2 vCell = fract(wp * 3.0);
+    float vSeam = 1.0 - smoothstep(0.0, 0.085, min(min(vCell.x, 1.0 - vCell.x), min(vCell.y, 1.0 - vCell.y)));
+
+    float3 srgbCol;
+    if (isSky) {
+        float3 baseGreen = isFrost ? float3(0.44, 0.58, 0.74) : float3(0.32, 0.50, 0.34);
+        float3 goldenTurf = isFrost ? float3(0.58, 0.70, 0.84) : float3(0.54, 0.58, 0.36);
+        float goldNoise = vtNoise(snapWP * 0.09 + phase) * 0.65 + vtNoise(snapWP * 0.24 - phase) * 0.35;
+        srgbCol = mix(baseGreen, goldenTurf, smoothstep(0.42, 0.78, goldNoise) * 0.58);
+        float edgeN = vtNoise(wp * 1.4) * 0.6 + vtNoise(wp * 3.6) * 0.4;
+        float paved = max(smoothstep(0.18 + edgeN * 0.14, 0.56 + edgeN * 0.10, roadCov), smoothstep(0.20, 0.56, plazaCov));
+        if (paved > 0.01) {
+            float2 cuv = wp * float2(1.05, 1.22);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 tid = floor(tileP), tf = fract(tileP);
+            float mortar = 1.0 - smoothstep(0.04, 0.11, min(min(tf.x, 1.0 - tf.x), min(tf.y, 1.0 - tf.y)));
+            float3 marble = isFrost ? mix(float3(0.50, 0.62, 0.76), float3(0.66, 0.74, 0.84), vtHash(tid)) : mix(float3(0.60, 0.62, 0.60), float3(0.74, 0.72, 0.66), vtHash(tid));
+            float3 mortarCol = isFrost ? float3(0.32, 0.44, 0.58) : float3(0.52, 0.46, 0.34);
+            srgbCol = mix(srgbCol, mix(marble, mortarCol, mortar * 0.62), paved * 0.94);
+        }
+        float rimBand = 1.0 - smoothstep(0.08, 0.30, islandA);
+        srgbCol = mix(srgbCol, float3(0.64, 0.67, 0.68), rimBand * 0.85);
+    } else if (isDarkSanctum) {
+        float tex = vtNoise(snapWP * 0.25 + phase);
+        srgbCol = mix(float3(0.18, 0.15, 0.25), float3(0.30, 0.25, 0.38), tex);
+        float paved = max(smoothstep(0.20, 0.56, roadCov), smoothstep(0.20, 0.56, plazaCov));
+        if (paved > 0.01) {
+            srgbCol = mix(srgbCol, mix(float3(0.26, 0.22, 0.34), float3(0.38, 0.32, 0.44), vtHash(floor(wp * 1.1))), paved * 0.92);
+        }
+    } else {
+        float n1 = sin(snapWP.x * 0.068 + phase) * cos(snapWP.y * 0.072 - phase * 0.7);
+        float bVal = clamp(0.5 + 0.42 * n1 + (vtNoise(snapWP * 0.25) - 0.5) * 0.20, 0.0, 1.0);
+        float autumnW = tu.biomeParams.w > 0.5 ? clamp(tu.bossPoints[0].x, 0.0, 1.0) : smoothstep(0.56, 0.74, bVal) * 0.82;
+        float blossomW = tu.biomeParams.w > 0.5 ? clamp(tu.bossPoints[0].y, 0.0, 1.0) : (1.0 - smoothstep(0.24, 0.42, bVal)) * 0.74;
+        // Sunlit sage & warm meadow-gold base (balanced luminance for crisp ACES daylight!)
+        float3 meadowCol = mix(float3(0.32, 0.48, 0.28), float3(0.54, 0.57, 0.32), vtNoise(snapWP * 0.14));
+        float3 autumnCol = mix(float3(0.52, 0.38, 0.22), float3(0.68, 0.48, 0.28), vtNoise(snapWP * 0.16 + 3.1));
+        float3 blossomCol = mix(float3(0.36, 0.52, 0.34), float3(0.52, 0.60, 0.38), vtNoise(snapWP * 0.18 + 7.4));
+        srgbCol = mix(mix(meadowCol, autumnCol, autumnW), blossomCol, blossomW);
+        // Scattered crisp storybook micro-voxel wildflower tufts (daisy cream, periwinkle, blush pink!)
+        float2 flCell = floor(wp * 3.0);
+        float flPick = vtHash(flCell + 13.7);
+        if (flPick > 0.925 && waterDepth < 0.03) {
+            float3 flHue = flPick > 0.975 ? float3(0.95, 0.84, 0.48) : (flPick > 0.955 ? float3(0.94, 0.92, 0.84) : (blossomW > 0.3 ? float3(0.94, 0.70, 0.80) : float3(0.58, 0.68, 0.92)));
+            srgbCol = mix(srgbCol, flHue, 0.86);
+        }
+        float paved = max(smoothstep(0.18, 0.56, roadCov), smoothstep(0.18, 0.56, plazaCov));
+        if (paved > 0.01) {
+            float2 cuv = wp * float2(1.15, 1.32);
+            float rowShift = fract(floor(cuv.y) * 0.5) * 0.5;
+            float2 tileP = float2(cuv.x + rowShift, cuv.y);
+            float2 tid = floor(tileP), tf = fract(tileP);
+            float edgeD = min(min(tf.x, 1.0 - tf.x), min(tf.y, 1.0 - tf.y));
+            float mortar = 1.0 - smoothstep(0.05, 0.13, edgeD);
+            float tone = vtHash(tid * 1.9 + 3.7);
+            float3 stone = tu.bossPoints[0].w >= 1.5
+                ? mix(float3(0.42, 0.46, 0.52), float3(0.56, 0.59, 0.62), tone)
+                : mix(float3(0.56, 0.46, 0.33), float3(0.68, 0.58, 0.42), tone);
+            float3 mortarCol = tu.bossPoints[0].w >= 1.5 ? float3(0.26, 0.30, 0.34) : float3(0.36, 0.31, 0.23);
+            srgbCol = mix(srgbCol, mix(stone, mortarCol, mortar * 0.68), paved * 0.92);
+        }
+        if (waterDepth > 0.008) {
+            float3 sandBank = float3(0.76, 0.66, 0.48);
+            float3 bedCol = float3(0.24, 0.36, 0.38);
+            srgbCol = mix(srgbCol, sandBank, smoothstep(0.008, 0.075, waterDepth) * (1.0 - smoothstep(0.10, 0.24, waterDepth)) * 0.78);
+            srgbCol = mix(srgbCol, bedCol, smoothstep(0.10, 0.28, waterDepth) * 0.85);
+        }
+    }
+
+    float cliffSlope = smoothstep(0.86, 0.62, geomN.z) * (isSky ? 1.0 : (1.0 - smoothstep(0.01, 0.14, waterDepth)));
+    if (cliffSlope > 0.02) {
+        float strata = sin(in.worldPos.z * 2.8 + vtNoise(snapWP * 0.6) * 1.4) * 0.5 + 0.5;
+        float3 rock = isSky ? mix(float3(0.74, 0.72, 0.65), float3(0.90, 0.87, 0.78), strata)
+                            : mix(float3(0.42, 0.36, 0.30), float3(0.66, 0.56, 0.44), strata);
+        srgbCol = mix(srgbCol, rock, cliffSlope * 0.92);
+    }
+
+    if (tu.biomeParams.w > 0.5 && tu.bossPoints[1].w > 0.05) {
+        srgbCol = mix(srgbCol, tu.bossPoints[1].rgb, clamp(tu.bossPoints[1].w, 0.0, 0.85));
+    }
+    srgbCol *= (1.0 - vSeam * 0.042);
+
+    float3 linAlb = voxelSrgbToLinear(saturate(srgbCol));
+    float3 sunDir = normalize(frame.sunDirTime.xyz);
+    float rawNdl = dot(geomN, sunDir);
+    float vis = (rawNdl > 0.0) ? voxelShadowVisibility(in.worldPos, geomN, in.position.xy, frame, shadowMap) : 0.0;
+    float ndl = max(rawNdl, 0.0);
+    float3 sunCol, ambLow, ambHigh, shadowTint, terrainRim;
+    voxelLightingMood(frame.skyHorizon.w, 1.0, sunCol, ambLow, ambHigh, shadowTint, terrainRim);
+    float3 ambient = mix(ambLow, ambHigh, clamp(geomN.z * 0.5 + 0.5, 0.0, 1.0)) * mix(shadowTint, float3(1.0), 0.45 + 0.55 * vis);
+    float3 lin = linAlb * (ambient + sunCol * (ndl * vis * 0.84));
+
+    if (tu.biomeParams.w > 0.5) {
+        float2 ac = wp - float2(0.0, -1.5);
+        float ct = tu.biomeParams.z;
+        float pulse = 0.65 + 0.35 * sin(ct * 2.2 - length(ac) * 0.16);
+        if (groundStyle >= 0.5 && groundStyle < 1.5) {
+            float boxD = max(abs(ac.x) / 24.5, abs(ac.y) / 9.8);
+            float border = smoothstep(0.036, 0.0, abs(boxD - 0.95));
+            lin = mix(lin, voxelSrgbToLinear(float3(0.84, 0.68, 0.36)) * (0.4 + 0.6 * vis), border * 0.72);
+        } else if (groundStyle >= 1.5 && groundStyle < 2.5) {
+            float boxD = max(abs(ac.x) / 25.5, abs(ac.y) / 10.2);
+            float outer = smoothstep(0.95, 1.12, boxD) * (1.0 - smoothstep(1.52, 1.95, boxD));
+            if (outer > 0.001) {
+                float vCrack = 1.0 - vtVoronoi(wp * 0.28 + vtNoise(wp * 0.55) * 0.42);
+                float crackCore = smoothstep(0.925, 0.988, vCrack) * smoothstep(0.36, 0.78, vtNoise(wp * 0.14 + 3.1));
+                float3 fissCol = (mood > 6.5 && mood < 7.5) ? float3(0.22, 0.90, 0.62) : float3(1.15, 0.56, 0.20);
+                lin += fissCol * (crackCore * outer * 1.45 * pulse);
+            }
+        } else if (groundStyle >= 2.5) {
+            float dEll = length(float2(ac.x / 27.5, (wp.y + 2.0) / 11.8));
+            float outerRing = smoothstep(0.034, 0.0, abs(dEll - 0.95));
+            float innerRing = smoothstep(0.026, 0.0, abs(dEll - 0.47));
+            lin = mix(lin, float3(0.92, 0.76, 0.38) * (0.45 + 0.55 * vis), max(outerRing * 0.75, innerRing * 0.42));
+        }
+    }
+
+    VoxelGBufferOut out;
+    out.color = float4(max(lin, float3(0.0)), 1.0);
+    out.normalMat = float4(geomN * 0.5 + 0.5, 0.0);
+    out.albedo = float4(linAlb, 1.0);
+    return out;
 }
 
 fragment float4 voxelWaterFragment(
@@ -1461,25 +2186,25 @@ fragment float4 voxelWaterFragment(
     float wave = w1 * 0.46 + w2 * 0.34 + w3 * 0.20;
     float3 waveN = normalize(float3((w2 - 0.5) * 0.22, (w3 - 0.5) * 0.22, 1.0));
 
-    // Crystal-teal shallow shoreline -> rich serene turquoise deep water
-    float3 shallowCol = float3(0.32, 0.77, 0.80);
-    float3 deepCol = float3(0.11, 0.44, 0.58);
+    // Serene storybook porcelain-cerulean shallow -> dusty Prussian-teal deep (matches painted wave crest palette!)
+    float3 shallowCol = float3(0.34, 0.60, 0.68);
+    float3 deepCol = float3(0.17, 0.38, 0.50);
     float3 waterCol = mix(shallowCol, deepCol, smoothstep(0.12, 0.78, depth));
 
     // Sky reflection & Fresnel shimmer
     float fresnel = pow(1.0 - max(dot(waveN, viewDir), 0.0), 3.0);
-    float3 skyRefl = mix(frame.skyHorizon.rgb, float3(0.68, 0.89, 0.98), 0.55);
-    waterCol = mix(waterCol, skyRefl, fresnel * 0.44);
+    float3 skyRefl = mix(frame.skyHorizon.rgb, float3(0.84, 0.90, 0.94), 0.48);
+    waterCol = mix(waterCol, skyRefl, fresnel * 0.42);
 
-    // Soft animated shoreline foam ribbon & sunlit crest glints
+    // Warm cream-white painted foam ribbon & sunlit crest glints
     float foamEdge = (1.0 - smoothstep(0.05, 0.21, depth)) * smoothstep(0.03, 0.09, depth);
     float foamBreak = smoothstep(0.32, 0.68, wave + foamEdge * 0.25);
-    float vis = voxelShadowVisibility(in.worldPos, float3(0.0, 0.0, 1.0), frame, shadowMap);
+    float vis = voxelShadowVisibilityFast(in.worldPos, float3(0.0, 0.0, 1.0), in.position.xy, frame, shadowMap);
     float3 halfVec = normalize(sunDir + viewDir);
-    float sparkle = pow(max(dot(waveN, halfVec), 0.0), 48.0) * vis;
-    float crest = smoothstep(0.68, 0.92, wave) * 0.16 * vis;
+    float sparkle = pow(max(dot(waveN, halfVec), 0.0), 44.0) * vis;
+    float crest = smoothstep(0.68, 0.92, wave) * 0.18 * vis;
 
-    waterCol = mix(waterCol, float3(0.92, 0.98, 1.0), clamp(foamEdge * foamBreak * 0.82 + crest, 0.0, 0.92));
+    waterCol = mix(waterCol, float3(0.95, 0.94, 0.89), clamp(foamEdge * foamBreak * 0.80 + crest, 0.0, 0.90));
     waterCol *= mix(0.62, 1.04, vis);
     waterCol += float3(1.0, 0.97, 0.88) * (sparkle * 0.85);
 
@@ -1492,4 +2217,43 @@ fragment float4 voxelWaterFragment(
     waterCol = mix(waterCol, frame.skyHorizon.rgb, clamp(fogT, 0.0, 0.46));
 
     return float4(saturate(waterCol), alpha);
+}
+
+fragment float4 voxelWaterFragmentHDR(
+    VoxelTerrainRaster in [[stage_in]],
+    constant VoxelFrameUniforms &frame [[buffer(1)]],
+    constant VoxelTerrainUniforms &tu [[buffer(2)]],
+    depth2d<float> shadowMap [[texture(0)]],
+    texture2d<float> terrainMask [[texture(1)]]
+) {
+    constexpr sampler maskSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float4 mask = terrainMask.sample(maskSamp, in.maskUV);
+    float depth = mask.b;
+    if (tu.biomeParams.y > 0.5 || depth < 0.04) { discard_fragment(); }
+
+    float t = tu.biomeParams.z;
+    float2 wp = in.worldXY;
+    float3 viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    float3 sunDir = normalize(frame.sunDirTime.xyz);
+    float w1 = vtNoise(floor(wp * 3.0) / 3.0 * float2(0.55, 0.85) + float2(-t * 0.62, t * 0.18));
+    float w2 = vtNoise(wp * float2(1.25, 0.95) + float2(-t * 0.95, -t * 0.34) + 5.7);
+    float wave = w1 * 0.56 + w2 * 0.44;
+    float3 waveN = normalize(float3((w2 - 0.5) * 0.24, (w1 - 0.5) * 0.24, 1.0));
+
+    float3 shallowCol = voxelSrgbToLinear(float3(0.32, 0.66, 0.80));
+    float3 deepCol = voxelSrgbToLinear(float3(0.14, 0.38, 0.56));
+    float3 waterCol = mix(shallowCol, deepCol, smoothstep(0.10, 0.72, depth));
+    float fresnel = pow(1.0 - max(dot(waveN, viewDir), 0.0), 3.0);
+    waterCol = mix(waterCol, voxelSrgbToLinear(frame.skyHorizon.rgb) * 1.15, fresnel * 0.45);
+
+    float foamEdge = (1.0 - smoothstep(0.05, 0.20, depth)) * smoothstep(0.03, 0.09, depth);
+    float foamBreak = smoothstep(0.32, 0.66, wave + foamEdge * 0.28);
+    float vis = voxelShadowVisibilityFast(in.worldPos, float3(0.0, 0.0, 1.0), in.position.xy, frame, shadowMap);
+    float3 halfVec = normalize(sunDir + viewDir);
+    float sparkle = pow(max(dot(waveN, halfVec), 0.0), 52.0) * vis;
+    waterCol = mix(waterCol, voxelSrgbToLinear(float3(0.96, 0.95, 0.88)), clamp(foamEdge * foamBreak * 0.86, 0.0, 0.92));
+    waterCol *= mix(0.42, 1.25, vis);
+    waterCol += float3(1.6, 1.45, 1.10) * sparkle;
+    float alpha = smoothstep(0.04, 0.16, depth) * clamp(0.68 + depth * 0.24 + foamEdge * 0.20, 0.0, 0.94);
+    return float4(max(waterCol, float3(0.0)), alpha);
 }

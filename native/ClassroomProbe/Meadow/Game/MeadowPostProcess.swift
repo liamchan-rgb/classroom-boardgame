@@ -37,6 +37,44 @@ final class MeadowPostProcess {
         var shaftColor = SIMD3<Float>(255 / 255, 225 / 255, 170 / 255)
 
         static let hd2d = Settings()
+
+        /// Painterly warm-GI voxel preset inspired by soft-shaded micro-voxel dioramas while preserving crisp tilt-shift DOF.
+        static func voxelPainterly(
+            haze: SIMD4<Float>,
+            shaftColor: SIMD3<Float> = SIMD3(1.0, 0.90, 0.68),
+            shaftIntensity: Float = 0.02,
+            focus: Float = 0.52,
+            clearHalfBand: Float = 0.20,
+            bloomThreshold: Float = 0.78,
+            bloomKnee: Float = 0.22,
+            bloomSmall: Float = 0.28,
+            bloomLarge: Float = 0.16
+        ) -> Settings {
+            var s = Settings()
+            s.focus = focus
+            s.clearHalfBand = clearHalfBand
+            s.smallReached = min(0.50, clearHalfBand + 0.15)
+            s.largeReached = min(0.76, clearHalfBand + 0.37)
+            s.tiltSmallSigma = 0.0026
+            s.tiltLargeSigma = 0.0068
+            s.bloomThreshold = 0.88
+            s.bloomKnee = 0.20
+            s.bloomSmall = 0.20
+            s.bloomLarge = 0.12
+            s.sCurve = 0.26
+            s.saturation = 1.12
+            s.warmHighlights = 0.036
+            s.coolShadows = 0.022
+            s.vignette = 0.16
+            s.vignetteInner = 0.54
+            s.vignetteOuter = 1.14
+            s.haze = haze
+            s.shaftIntensity = min(shaftIntensity, 0.035)
+            s.shaftPeriod = 220
+            s.shaftDrift = 0.14
+            s.shaftColor = shaftColor
+            return s
+        }
     }
 
     private struct Uniforms {
@@ -139,7 +177,7 @@ final class MeadowPostProcess {
     private func makeTexture(_ label: String, _ width: Int, _ height: Int) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
         descriptor.storageMode = .private
-        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw ShadowLabError.setup("后处理目标分配失败") }
         texture.label = label
         return texture

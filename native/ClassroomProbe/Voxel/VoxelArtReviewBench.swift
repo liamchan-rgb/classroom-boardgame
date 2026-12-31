@@ -51,6 +51,7 @@ enum VoxelArtLightingMood: Int, CaseIterable, Identifiable {
     case dusk = 5
     case astral = 6
     case emerald = 7
+    case skyCelestial = 8
 
     var id: Int { rawValue }
 
@@ -63,6 +64,7 @@ enum VoxelArtLightingMood: Int, CaseIterable, Identifiable {
         case .dusk: return "黄昏"
         case .astral: return "星穹"
         case .emerald: return "翡翠"
+        case .skyCelestial: return "苍穹"
         }
     }
 
@@ -77,30 +79,33 @@ enum VoxelArtLightingMood: Int, CaseIterable, Identifiable {
         case .dusk: return Color(red: 0.96, green: 0.62, blue: 0.30)
         case .astral: return Color(red: 0.64, green: 0.42, blue: 0.92)
         case .emerald: return Color(red: 0.28, green: 0.78, blue: 0.56)
+        case .skyCelestial: return Color(red: 0.52, green: 0.84, blue: 1.0)
         }
     }
 
     var skyTop: SIMD3<Float> {
         switch self {
-        case .sunlit: return SIMD3(0.28, 0.56, 0.86)
-        case .moonlit: return SIMD3(0.08, 0.12, 0.26)
-        case .ember: return SIMD3(0.24, 0.08, 0.09)
-        case .frost: return SIMD3(0.18, 0.36, 0.62)
-        case .dusk: return SIMD3(0.36, 0.22, 0.38)
-        case .astral: return SIMD3(0.09, 0.05, 0.26)
-        case .emerald: return SIMD3(0.06, 0.20, 0.18)
+        case .sunlit: return SIMD3(0.46, 0.60, 0.74)
+        case .moonlit: return SIMD3(0.14, 0.17, 0.34)
+        case .ember: return SIMD3(0.20, 0.13, 0.18)
+        case .frost: return SIMD3(0.28, 0.42, 0.60)
+        case .dusk: return SIMD3(0.40, 0.30, 0.46)
+        case .astral: return SIMD3(0.14, 0.10, 0.30)
+        case .emerald: return SIMD3(0.12, 0.24, 0.23)
+        case .skyCelestial: return SIMD3(0.34, 0.56, 0.78)
         }
     }
 
     var skyHorizon: SIMD3<Float> {
         switch self {
-        case .sunlit: return SIMD3(0.76, 0.86, 0.95)
-        case .moonlit: return SIMD3(0.22, 0.28, 0.46)
-        case .ember: return SIMD3(0.68, 0.26, 0.14)
-        case .frost: return SIMD3(0.72, 0.86, 0.98)
-        case .dusk: return SIMD3(0.92, 0.54, 0.30)
-        case .astral: return SIMD3(0.32, 0.18, 0.56)
-        case .emerald: return SIMD3(0.16, 0.44, 0.36)
+        case .sunlit: return SIMD3(0.90, 0.87, 0.80)
+        case .moonlit: return SIMD3(0.28, 0.30, 0.48)
+        case .ember: return SIMD3(0.54, 0.32, 0.26)
+        case .frost: return SIMD3(0.76, 0.84, 0.92)
+        case .dusk: return SIMD3(0.90, 0.68, 0.52)
+        case .astral: return SIMD3(0.36, 0.28, 0.54)
+        case .emerald: return SIMD3(0.26, 0.44, 0.40)
+        case .skyCelestial: return SIMD3(0.84, 0.89, 0.94)
         }
     }
 
@@ -115,6 +120,7 @@ enum VoxelArtLightingMood: Int, CaseIterable, Identifiable {
         case .dusk: return simd_normalize(SIMD3(-0.82, -0.35, 0.52))
         case .astral: return simd_normalize(SIMD3(0.35, -0.55, 0.90))
         case .emerald: return simd_normalize(SIMD3(-0.40, -0.45, 1.10))
+        case .skyCelestial: return simd_normalize(SIMD3(-0.48, -0.44, 1.16))
         }
     }
 }
@@ -190,10 +196,16 @@ struct VoxelArtMeshSpec {
     var windScale: Float = 0
     var emissiveBoost: Float = 0.24
     var showShieldOverlay: Bool = false
+    var translucentVFX: Bool = false
     var defaultMood: VoxelArtLightingMood = .sunlit
     var plinthEnabledByDefault: Bool = true
     var pitchBias: Float = 0.0
     var yawBias: Float = 0.0
+    var auraSpecies: String? = nil
+    var auraIsBoss: Bool = false
+    var heroAuraArchetype: VoxelHeroArchetype? = nil
+    var heroAuraStar: Int = 1
+    var heroAuraStyle: VoxelHeroStyle? = nil
 }
 
 enum VoxelArtStageSource {
@@ -354,7 +366,9 @@ enum VoxelArtCatalog {
                     animMoveOrWing: p.animMoveOrWing,
                     frontIsPosY: p.frontIsPosY,
                     emissiveBoost: c.isBoss ? 0.34 : 0.24,
-                    defaultMood: mood
+                    defaultMood: mood,
+                    auraSpecies: c.species,
+                    auraIsBoss: c.isBoss
                 )
             })
         }
@@ -375,14 +389,17 @@ enum VoxelArtCatalog {
                 badge: "英雄",
                 tags: tags + ["hero", "class"]
             ) { star, palette in
-                let style = VoxelHeroStyle.fromGeneric(archetype: arch, sideIndex: palette, star: star)
+                let style = VoxelHeroStyle.fromGeneric(archetype: arch, sideIndex: palette, star: star, weaponID: (star <= 1 ? nil : (arch == .knight ? (star >= 4 ? "dragonFangSword" : "flameAxe") : (arch == .paladin ? (star >= 4 ? "aegisLance" : "oakHammer") : (arch == .mage ? (star >= 4 ? "astralCodex" : "emberStaff") : (star >= 4 ? "astralGreatbow" : "wildwoodSpear"))))), armorID: (star <= 1 ? nil : (arch == .knight ? "dragonArmor" : (arch == .paladin ? (star >= 4 ? "aegisArmor" : "mithrilPlate") : (arch == .mage ? (star >= 4 ? "astralArmor" : "emberArmor") : (star >= 4 ? "galeArmor" : "wildwoodArmor"))))), accessoryID: (star <= 1 ? nil : (arch == .knight ? (star >= 4 ? "crownOfValor" : "actionRing") : (arch == .paladin ? (star >= 4 ? "crownOfValor" : "rubyHeartPendant") : (arch == .mage ? (star >= 4 ? "astralCharm" : "emberCharm") : (star >= 4 ? "galeCharm" : "swiftBootsCharm"))))), weaponForge: star >= 4 ? 3 : (star >= 3 ? 2 : 0))
                 return VoxelArtMeshSpec(
                     mesh: VoxelSculptedLibrary.buildSculptedHero(style: style),
                     animMode: 2,
                     animSpeed: spd,
                     animMoveOrWing: 0,
                     frontIsPosY: false,
-                    emissiveBoost: 0.26
+                    emissiveBoost: 0.26,
+                    heroAuraArchetype: arch,
+                    heroAuraStar: star,
+                    heroAuraStyle: style
                 )
             })
         }
@@ -464,10 +481,15 @@ enum VoxelArtCatalog {
             ("lm.mountainPeak", "远景山峰", "buildMountainPeak", "地形", { VoxelSculptedLibrary.buildMountainPeak() }),
             ("lm.waterfallGorge", "瀑布岩峡", "buildWaterfallGorge", "地形", { VoxelSculptedLibrary.buildWaterfallGorge() }),
             ("lm.cliffBluff", "林地岩壁高台", "buildVoxelCliffBluff(false)", "地形", { VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: false) }),
+            ("lm.terraceStairs", "林地石阶梯", "buildStoneTerraceStairs(false)", "地形", { VoxelSculptedLibrary.buildStoneTerraceStairs(isSky: false) }),
             ("lm.skyCliffBluff", "空岛白岩浮台", "buildVoxelCliffBluff(true)", "空岛", { VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: true) }),
             ("lm.floatingBase", "浮空岛底岩", "buildFloatingIslandBase", "空岛", { VoxelSculptedLibrary.buildFloatingIslandBase() }),
             ("lm.skyWaterfall", "浮空飞瀑", "buildSkyWaterfallRibbon", "空岛", { VoxelSculptedLibrary.buildSkyWaterfallRibbon() }),
             ("lm.skyCrystal", "苍穹晶簇", "buildSkyCrystalCluster", "空岛", { VoxelSculptedLibrary.buildSkyCrystalCluster() }),
+            ("lm.obsidianSpire", "黑曜晶簇", "buildObsidianSpireCluster", "建筑", { VoxelSculptedLibrary.buildObsidianSpireCluster() }),
+            ("lm.ruinedPillar", "残破石柱", "buildRuinedStonePillar", "建筑", { VoxelSculptedLibrary.buildRuinedStonePillar() }),
+            ("lm.paverMeadow", "青苔石阶簇", "buildSteppingPaverCluster(0)", "地形", { VoxelSculptedLibrary.buildSteppingPaverCluster(style: 0) }),
+            ("lm.paverObsidian", "黑曜石阶簇", "buildSteppingPaverCluster(2)", "建筑", { VoxelSculptedLibrary.buildSteppingPaverCluster(style: 2) }),
             ("lm.cloudCluster", "立体云团", "buildCloudCluster", "空岛", { VoxelSculptedLibrary.buildCloudCluster() }),
             ("lm.rockCluster", "岩石簇", "buildRockCluster", "地形", { VoxelSculptedLibrary.buildRockCluster() }),
             ("lm.lanternWarm", "暖光路灯柱", "buildLanternPost(false)", "建筑", { VoxelSculptedLibrary.buildLanternPost(cyan: false) }),
@@ -489,6 +511,7 @@ enum VoxelArtCatalog {
             (.oak, "青翠橡树"),
             (.birch, "白桦树"),
             (.willow, "垂柳"),
+            (.wisteria, "垂藤紫藤树"),
             (.autumnOak, "金秋橡树"),
             (.autumnMaple, "赤红枫树"),
             (.blossom, "樱花树"),
@@ -510,6 +533,9 @@ enum VoxelArtCatalog {
             (.fernCluster, "蕨类簇"),
             (.cattailReeds, "香蒲芦苇"),
             (.wildflowerBed, "野花花坛"),
+            (.lupineSpires, "鲁冰花穗簇"),
+            (.hedgerowMound, "繁花绿篱丛"),
+            (.hangingVines, "悬崖垂藤花瀑"),
             (.mossyLogMushroom, "苔藓倒木菇"),
             (.lilyPadLotus, "荷叶莲花"),
             (.riverBoulders, "溪畔鹅卵石")
@@ -586,28 +612,35 @@ enum VoxelArtCatalog {
             })
         }
 
-        // 7. 3D Equipment Icons (15), UI Emblems (5) & 3D VFX Meshes (11)
-        let iconShapes: [(VoxelSculptedLibrary.VoxelItemIconShape, String, UInt32, UInt32, UInt32)] = [
-            (.sword, "装备·单手剑", 0xDCE9F5, 0xF5C542, 0x5CE0FF),
-            (.greatsword, "装备·双手巨剑", 0xFF8A4C, 0xFFD95A, 0xFFE97D),
-            (.bow, "装备·长弓", 0xB8E07A, 0xF2C94C, 0x5CF2A0),
-            (.staff, "装备·法杖", 0x8C6CFF, 0xF2C94C, 0x62E6FF),
-            (.spear, "装备·长枪", 0xD8E8F8, 0xF2C94C, 0x68D8FF),
-            (.axe, "装备·战斧", 0xCFD8E3, 0xD48A45, 0xFF6B4A),
-            (.instrument, "装备·吟游竖琴", 0xF5D26B, 0xD49B45, 0x7DF4FF),
-            (.plateArmor, "装备·重装板甲", 0x6A8AC2, 0xF2C94C, 0x5CE0FF),
-            (.robeArmor, "装备·奥术法袍", 0x6E4EC7, 0xF2C94C, 0x7DF4FF),
-            (.shield, "装备·骑士圆盾", 0x3D8BF5, 0xF2EFE6, 0x6FF2FF),
-            (.ring, "饰品·魔力戒指", 0xF5C542, 0xFFF2B2, 0x6FF2FF),
-            (.amulet, "饰品·守护护符", 0xE6B84C, 0xFFF2B2, 0xFF62B8),
-            (.boots, "饰品·疾风战靴", 0x5EB87A, 0xE6C275, 0x6FF2FF),
-            (.potion, "消耗·治疗药水", 0xFF5A6E, 0xE8EEF5, 0xFF9EB0),
-            (.revivalStone, "消耗·复活石", 0xA8F0FF, 0xF5C542, 0xFFFFFF)
+        // 7. 3D Equipment Icons (22), UI Emblems (5) & 3D VFX Meshes (17)
+        let iconShapes: [(VoxelSculptedLibrary.VoxelItemIconShape, String, UInt32, UInt32, UInt32, Int, VoxelGearTheme)] = [
+            (.sword, "装备·单手剑", 0xBCC7D4, 0xCFA856, 0x7CE6FF, 2, .neutral),
+            (.greatsword, "装备·龙牙巨剑", 0xC9453B, 0xEBC254, 0xFF9C4B, 4, .dragon),
+            (.dagger, "装备·暗影双匕", 0x7F54CC, 0xEBC968, 0xDFB8FF, 4, .astral),
+            (.axe, "装备·炎铁战斧", 0xD46238, 0xE0AE46, 0xFFDC78, 3, .ember),
+            (.hammer, "装备·橡木战锤", 0x7E964C, 0xA07040, 0xF5DA7A, 3, .oak),
+            (.spear, "装备·苍穹圣枪", 0xE6C96E, 0xEFEAE0, 0xFFF3B8, 4, .aegis),
+            (.bow, "装备·疾风长弓", 0x4FB6CF, 0xDCE5EE, 0x9CF7FF, 3, .gale),
+            (.crossbow, "装备·迅雷手弩", 0x568EE0, 0xE5C163, 0xB8EFFF, 3, .starlight),
+            (.staff, "装备·秘焰法杖", 0xD46238, 0xE0AE46, 0xFFDC78, 4, .ember),
+            (.codex, "装备·星辰魔典", 0x7F54CC, 0xEBC968, 0xDFB8FF, 5, .astral),
+            (.instrument, "装备·吟游竖琴", 0xE6C96E, 0xA07040, 0x9CF7FF, 3, .aegis),
+            (.plateArmor, "装备·龙纹重甲", 0xC9453B, 0xEBC254, 0xFF9C4B, 4, .dragon),
+            (.robeArmor, "装备·星辉法袍", 0x568EE0, 0xE5C163, 0xB8EFFF, 4, .starlight),
+            (.cloak, "装备·疾风斗篷", 0x5AA36A, 0x9C6E42, 0x9EF5B4, 3, .wildwood),
+            (.shield, "装备·苍穹圆盾", 0x6FAFD6, 0xDFEBF5, 0xB5F6FF, 3, .frost),
+            (.ring, "饰品·魔力戒指", 0xE6C96E, 0xEFEAE0, 0xB8EFFF, 3, .starlight),
+            (.amulet, "饰品·林野橡果坠", 0x5AA36A, 0x9C6E42, 0x9EF5B4, 3, .wildwood),
+            (.crown, "饰品·勇者金冠", 0xE6C96E, 0xFFF2C2, 0xFF9C4B, 5, .aegis),
+            (.hourglass, "饰品·永恒星漏", 0x7F54CC, 0xEBC968, 0xB8EFFF, 5, .astral),
+            (.boots, "饰品·疾风战靴", 0x4FB6CF, 0xDCE5EE, 0x9CF7FF, 3, .gale),
+            (.potion, "消耗·治疗药水", 0xDE5860, 0xDFBC7A, 0xFFAAB4, 2, .ember),
+            (.revivalStone, "消耗·复活石", 0x6FAFD6, 0xEBC254, 0xFFF4C8, 4, .aegis)
         ]
-        for (shape, name, p, a, g) in iconShapes {
-            list.append(meshAsset(id: "icon.\(shape.rawValue)", category: .iconsVfx, name: name, subtitle: "itemIcon.\(shape.rawValue)", badge: "图标", tags: ["icon", "装备", name]) { _, _ in
+        for (shape, name, p, a, g, rarity, theme) in iconShapes {
+            list.append(meshAsset(id: "icon.\(shape.rawValue)", category: .iconsVfx, name: name, subtitle: "itemIcon.\(shape.rawValue)", badge: rarity >= 4 ? "传说" : "图标", tags: ["icon", "装备", name]) { _, _ in
                 VoxelArtMeshSpec(
-                    mesh: VoxelSculptedLibrary.buildItemIcon(shape: shape, primaryHex: p, accentHex: a, gemHex: g),
+                    mesh: VoxelSculptedLibrary.buildItemIcon(shape: shape, primaryHex: p, accentHex: a, gemHex: g, rarityTier: rarity, setTheme: theme),
                     emissiveBoost: 0.36
                 )
             })
@@ -627,9 +660,15 @@ enum VoxelArtCatalog {
         }
 
         let vfxMeshes: [(String, String, String, String, Bool, () -> VoxelMeshData)] = [
+            ("vfx.flameWisp", "特效·微体素火舌", "buildFXFlameWisp", "精雕FX", false, { VoxelSculptedLibrary.buildFXFlameWisp() }),
+            ("vfx.frostPlume", "特效·极光冰翎", "buildFXFrostPlume", "精雕FX", false, { VoxelSculptedLibrary.buildFXFrostPlume() }),
+            ("vfx.starCross", "特效·六芒星芒", "buildFXStarCross", "精雕FX", false, { VoxelSculptedLibrary.buildFXStarCross() }),
+            ("vfx.runeRing", "特效·细线法阵环", "buildFXRuneRing", "精雕FX", false, { VoxelSculptedLibrary.buildFXRuneRing() }),
+            ("vfx.petalLeaf", "特效·樱瓣落叶", "buildFXPetalLeaf", "精雕FX", false, { VoxelSculptedLibrary.buildFXPetalLeaf() }),
+            ("vfx.prismShard", "特效·六棱晶柱", "buildFXPrismShard", "精雕FX", false, { VoxelSculptedLibrary.buildFXPrismShard() }),
             ("vfx.bolt", "特效·破空箭矢光束", "buildVoxelFXBolt", "特效", false, { VoxelSculptedLibrary.buildVoxelFXBolt() }),
             ("vfx.orb", "特效·奥术能量球", "buildVoxelFXOrb", "特效", false, { VoxelSculptedLibrary.buildVoxelFXOrb() }),
-            ("vfx.spark", "特效·击打火花块", "buildVoxelFXSparkCube", "特效", false, { VoxelSculptedLibrary.buildVoxelFXSparkCube() }),
+            ("vfx.spark", "特效·星芒碎晶", "buildVoxelFXSparkCube", "特效", false, { VoxelSculptedLibrary.buildVoxelFXSparkCube() }),
             ("vfx.shockRing", "特效·冲击波圆环", "buildVoxelFXShockRing", "特效", false, { VoxelSculptedLibrary.buildVoxelFXShockRing() }),
             ("vfx.pillar", "特效·天降光柱", "buildVoxelFXPillar", "特效", false, { VoxelSculptedLibrary.buildVoxelFXPillar() }),
             ("vfx.barrierRing", "特效·符文结界环", "buildVoxelFXBarrierRing", "特效", false, { VoxelSculptedLibrary.buildVoxelFXBarrierRing() }),
@@ -643,8 +682,9 @@ enum VoxelArtCatalog {
             list.append(meshAsset(id: id, category: .iconsVfx, name: name, subtitle: sub, badge: badge, tags: ["vfx", "特效", name]) { _, _ in
                 VoxelArtMeshSpec(
                     mesh: fn(),
-                    emissiveBoost: 0.72,
+                    emissiveBoost: id == "vfx.petalLeaf" ? 0.16 : 0.72,
                     showShieldOverlay: isShield,
+                    translucentVFX: !isShield,
                     defaultMood: .moonlit,
                     plinthEnabledByDefault: false
                 )
@@ -686,10 +726,12 @@ private struct BenchGPUMesh {
 
 final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
-    let shadowSize = 2048
+    let shadowSize = 1024
 
     private let queue: MTLCommandQueue
     private let postProcess: MeadowPostProcess
+    private let hybridGI: VoxelHybridGIPass
+    private let pathTracer: VoxelBenchPathTracer
     private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
     private let opaquePipeline: MTLRenderPipelineState
@@ -703,6 +745,12 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
     private let plinthGPU: BenchGPUMesh
     private let shieldShellGPU: BenchGPUMesh
     private let shieldRingGPU: BenchGPUMesh
+    private let fxFlameWispGPU: BenchGPUMesh
+    private let fxFrostPlumeGPU: BenchGPUMesh
+    private let fxStarCrossGPU: BenchGPUMesh
+    private let fxRuneRingGPU: BenchGPUMesh
+    private let fxPetalLeafGPU: BenchGPUMesh
+    private let fxPrismShardGPU: BenchGPUMesh
     private var currentGPU: BenchGPUMesh?
     private var currentSpec: VoxelArtMeshSpec?
     private var currentCenter = SIMD3<Float>(0, 0, 8)
@@ -710,24 +758,43 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
     private var currentBaseZShift: Float = 0
     private var currentAssetKey: String = ""
 
-    // Interactive state
-    var yaw: Float = -0.48
-    var pitch: Float = 0.34
-    var zoom: Float = 1.0
-    var autoSpin: Bool = true
-    var isDragging: Bool = false
-    var showPlinth: Bool = true
-    var showBossShield: Bool = false
-    var shadowsEnabled: Bool = true
-    var aoEnabled: Bool = true
-    var bevelEnabled: Bool = true
+    // Interactive state (dirty tracking enables 0% GPU idle when static!)
+    var staticDirty: Bool = true
+    var yaw: Float = -0.48 { didSet { if yaw != oldValue { staticDirty = true } } }
+    var pitch: Float = 0.34 { didSet { if pitch != oldValue { staticDirty = true } } }
+    var zoom: Float = 1.0 { didSet { if zoom != oldValue { staticDirty = true } } }
+    var autoSpin: Bool = true { didSet { if autoSpin != oldValue { staticDirty = true } } }
+    var isDragging: Bool = false { didSet { if isDragging != oldValue { staticDirty = true } } }
+    var showPlinth: Bool = true { didSet { if showPlinth != oldValue { staticDirty = true } } }
+    var showBossShield: Bool = false { didSet { if showBossShield != oldValue { staticDirty = true } } }
+    var shadowsEnabled: Bool = true { didSet { if shadowsEnabled != oldValue { staticDirty = true } } }
+    var aoEnabled: Bool = true { didSet { if aoEnabled != oldValue { staticDirty = true } } }
+    var bevelEnabled: Bool = true { didSet { if bevelEnabled != oldValue { staticDirty = true } } }
     var postProcessEnabled: Bool = true {
-        didSet { postProcess.isEnabled = postProcessEnabled }
+        didSet {
+            postProcess.isEnabled = postProcessEnabled
+            if postProcessEnabled != oldValue { staticDirty = true }
+        }
     }
-    var lightingMood: VoxelArtLightingMood = .sunlit
-    var actionPose: VoxelArtActionPose = .idle
-    var playing: Bool = true
-    var playbackSpeed: Float = 1.0
+    var pathTraceEnabled: Bool = false {
+        didSet {
+            if pathTraceEnabled != oldValue {
+                pathTracer.resetAccumulation()
+                staticDirty = true
+            }
+        }
+    }
+    var lightingMood: VoxelArtLightingMood = .sunlit {
+        didSet {
+            if lightingMood != oldValue {
+                pathTracer.resetAccumulation()
+                staticDirty = true
+            }
+        }
+    }
+    var actionPose: VoxelArtActionPose = .idle { didSet { if actionPose != oldValue { staticDirty = true } } }
+    var playing: Bool = true { didSet { if playing != oldValue { staticDirty = true } } }
+    var playbackSpeed: Float = 1.0 { didSet { if playbackSpeed != oldValue { staticDirty = true } } }
 
     var onMetrics: ((VoxelArtMeshMetrics, Double) -> Void)?
 
@@ -746,22 +813,19 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         }
         self.queue = q
         self.postProcess = try MeadowPostProcess(device: device, library: lib, enabled: true)
+        self.hybridGI = try VoxelHybridGIPass(device: device, library: lib)
+        self.pathTracer = try VoxelBenchPathTracer(device: device, library: lib)
         var s = MeadowPostProcess.Settings.hd2d
-        s.focus = 0.50
-        s.clearHalfBand = 0.34
-        s.smallReached = 0.52
-        s.largeReached = 0.78
-        s.tiltSmallSigma = 0.0014
-        s.tiltLargeSigma = 0.0036
-        s.bloomThreshold = 0.82
-        s.bloomKnee = 0.16
-        s.bloomSmall = 0.22
-        s.bloomLarge = 0.12
-        s.sCurve = 0.24
-        s.saturation = 1.12
-        s.vignette = 0.22
-        s.shaftIntensity = 0.04
-        self.postProcess.settings = s
+        self.postProcess.settings = MeadowPostProcess.Settings.voxelPainterly(
+            haze: SIMD4(0.84, 0.90, 0.96, 0.14),
+            shaftColor: SIMD3(1.0, 0.94, 0.80),
+            shaftIntensity: 0.08,
+            focus: 0.50,
+            clearHalfBand: 0.30,
+            bloomThreshold: 0.72,
+            bloomSmall: 0.24,
+            bloomLarge: 0.14
+        )
 
         let sDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: shadowSize, height: shadowSize, mipmapped: false)
         sDesc.storageMode = .private
@@ -773,9 +837,8 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
 
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.vertexFunction = lib.makeFunction(name: "voxelSkyVertex")
-        skyDesc.fragmentFunction = lib.makeFunction(name: "voxelSkyFragment")
-        skyDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        skyDesc.depthAttachmentPixelFormat = .depth32Float
+        skyDesc.fragmentFunction = lib.makeFunction(name: "voxelSkyFragmentHDR")
+        VoxelHybridGIPass.configureMRTPipeline(skyDesc)
         self.skyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
 
         let shDesc = MTLRenderPipelineDescriptor()
@@ -786,23 +849,14 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
 
         let opDesc = MTLRenderPipelineDescriptor()
         opDesc.vertexFunction = lib.makeFunction(name: "voxelMainVertex")
-        opDesc.fragmentFunction = lib.makeFunction(name: "voxelMainFragment")
-        opDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        opDesc.depthAttachmentPixelFormat = .depth32Float
+        opDesc.fragmentFunction = lib.makeFunction(name: "voxelMainFragmentHDR")
+        VoxelHybridGIPass.configureMRTPipeline(opDesc)
         self.opaquePipeline = try device.makeRenderPipelineState(descriptor: opDesc)
 
         let trDesc = MTLRenderPipelineDescriptor()
         trDesc.vertexFunction = lib.makeFunction(name: "voxelMainVertex")
-        trDesc.fragmentFunction = lib.makeFunction(name: "voxelMainFragment")
-        trDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        trDesc.depthAttachmentPixelFormat = .depth32Float
-        if let ca = trDesc.colorAttachments[0] {
-            ca.isBlendingEnabled = true
-            ca.sourceRGBBlendFactor = .sourceAlpha
-            ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
-            ca.sourceAlphaBlendFactor = .one
-            ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        }
+        trDesc.fragmentFunction = lib.makeFunction(name: "voxelTranslucentFragmentHDR")
+        VoxelHybridGIPass.configureTranslucentHDRPipeline(trDesc)
         self.translucentPipeline = try device.makeRenderPipelineState(descriptor: trDesc)
 
         let dW = MTLDepthStencilDescriptor()
@@ -823,6 +877,12 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         self.plinthGPU = Self.makeGPUMesh(device: device, data: Self.buildStudioPlinthMesh())
         self.shieldShellGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildCombatShieldShell())
         self.shieldRingGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildCombatShieldRing())
+        self.fxFlameWispGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXFlameWisp())
+        self.fxFrostPlumeGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXFrostPlume())
+        self.fxStarCrossGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXStarCross())
+        self.fxRuneRingGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXRuneRing())
+        self.fxPetalLeafGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXPetalLeaf())
+        self.fxPrismShardGPU = Self.makeGPUMesh(device: device, data: VoxelSculptedLibrary.buildFXPrismShard())
         super.init()
     }
 
@@ -916,6 +976,7 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         currentRadius = bounds.radius
         currentBaseZShift = baseShift
         currentAssetKey = key
+        staticDirty = true
         if resetCamera {
             yaw = VoxelArtCameraPreset.threeQuarter.yaw + spec.yawBias
             pitch = VoxelArtCameraPreset.threeQuarter.pitch + spec.pitchBias
@@ -1030,7 +1091,7 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: width, height: height, mipmapped: false)
         desc.storageMode = .private
-        desc.usage = .renderTarget
+        desc.usage = [.renderTarget, .shaderRead]
         guard let tex = device.makeTexture(descriptor: desc) else {
             throw ShadowLabError.setup("无法创建审核台深度缓冲区")
         }
@@ -1046,8 +1107,22 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let dt = Float(min(0.08, max(0.0, now - lastFrameTime)))
         lastFrameTime = now
-        if playing { elapsed += dt * playbackSpeed }
-        if autoSpin && !isDragging { yaw += dt * 0.42 }
+        if pathTraceEnabled {
+            if isDragging || autoSpin {
+                if autoSpin && !isDragging { yaw += dt * 0.35 }
+                pathTracer.resetAccumulation()
+            } else if pathTracer.isConverged {
+                // Zero-GPU idle once 64 spp converges!
+                return
+            }
+        } else {
+            if playing { elapsed += dt * playbackSpeed }
+            if autoSpin && !isDragging { yaw += dt * 0.42 }
+            if !playing && !autoSpin && !isDragging && !staticDirty {
+                // Zero-GPU idle sleep when viewing a static paused model!
+                return
+            }
+        }
 
         guard inFlight.wait(timeout: .now()) == .success else { return }
         guard let drawable = view.currentDrawable,
@@ -1064,7 +1139,23 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         }
 
         do {
-            try encodeFrame(command: command, finalPass: passDescriptor, width: w, height: h, time: elapsed)
+            if pathTraceEnabled, let spec = currentSpec {
+                let sig = "\(currentAssetKey):\(spec.mesh.opaqueVertices.count)"
+                pathTracer.uploadMesh(spec.mesh, signature: sig, frontIsPosY: spec.frontIsPosY)
+                try pathTracer.encode(
+                    command: command,
+                    outputTexture: drawable.texture,
+                    yaw: yaw,
+                    pitch: pitch,
+                    zoom: zoom,
+                    mood: lightingMood,
+                    samplesThisFrame: isDragging ? 1 : 2,
+                    skipIfConverged: true
+                )
+            } else {
+                staticDirty = false
+                try encodeFrame(command: command, finalPass: passDescriptor, width: w, height: h, time: elapsed)
+            }
             let sem = inFlight
             command.addCompletedHandler { _ in sem.signal() }
             command.present(drawable)
@@ -1132,7 +1223,7 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
             cameraPos: SIMD4(eye, 0.0),
             skyTop: SIMD4(mood.skyTop, max(120, fitDist * 2.4)),
             skyHorizon: SIMD4(mood.skyHorizon, mood.code),
-            options: SIMD4(shadowsEnabled ? 1.0 : 0.0, 1.0 / Float(shadowSize), aoEnabled ? 0.68 : 0.0, bevelEnabled ? 0.72 : 0.0)
+            options: SIMD4(shadowsEnabled ? 2.0 : 0.0, 1.0 / Float(shadowSize), aoEnabled ? 0.68 : 0.0, bevelEnabled ? 0.72 : 0.0)
         )
 
         let frontYaw: Float = (spec?.frontIsPosY == true) ? Float.pi : 0.0
@@ -1142,7 +1233,7 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
             model: assetModel,
             normalMatrix: assetModel,
             tint: SIMD4(1, 1, 1, 1),
-            params: SIMD4(spec?.emissiveBoost ?? 0.24, spec?.windScale ?? 0, 0, 0.25),
+            params: SIMD4(spec?.emissiveBoost ?? 0.24, (spec?.translucentVFX == true) ? -2.0 : (spec?.windScale ?? 0), 0, 0.25),
             animParams: assetAnim
         )
 
@@ -1172,13 +1263,14 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
             model: sRing1Model,
             normalMatrix: sRing1Model,
             tint: SIMD4(0.52, 0.94, 1.0, 0.92),
-            params: SIMD4(0.85, 0, 0, 0),
+            params: SIMD4(0.85, -2.0, 0, 0),
             animParams: .zero
         )
         let sRing2Model = Self.translation(shieldCenter) * Self.rotationZ(-time * 0.62) * Self.rotationY(-0.42) * Self.scale(SIMD3(repeating: shieldScale * 1.06))
         var sRing2Draw = sRing1Draw
         sRing2Draw.model = sRing2Model
         sRing2Draw.normalMatrix = sRing2Model
+        sRing2Draw.tint = SIMD4(1.0, 0.95, 0.72, 0.92)
 
         // 1. Shadow Pass
         if shadowsEnabled {
@@ -1207,32 +1299,23 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // 2. Main Pass
+        // 2. Main Linear HDR MRT Pass -> Hybrid GI -> Translucent HDR -> Fast ACES + optional Tilt-Shift!
         let usePP = forcePostProcess ?? postProcessEnabled
         let depthTex = try ensureMainDepth(width: width, height: height)
-        let mainPass: MTLRenderPassDescriptor
-        if usePP {
-            postProcess.isEnabled = true
-            postProcess.settings.haze = mood.haze
-            let worldTarget = try postProcess.worldTarget(width: width, height: height)
-            let p = MTLRenderPassDescriptor()
-            p.colorAttachments[0].texture = worldTarget
-            p.colorAttachments[0].loadAction = .dontCare
-            p.colorAttachments[0].storeAction = .store
-            p.depthAttachment.texture = depthTex
-            p.depthAttachment.loadAction = .clear
-            p.depthAttachment.storeAction = .dontCare
-            p.depthAttachment.clearDepth = 1.0
-            mainPass = p
-        } else {
-            finalPass.colorAttachments[0].loadAction = .dontCare
-            finalPass.colorAttachments[0].storeAction = .store
-            finalPass.depthAttachment.texture = depthTex
-            finalPass.depthAttachment.loadAction = .clear
-            finalPass.depthAttachment.storeAction = .dontCare
-            finalPass.depthAttachment.clearDepth = 1.0
-            mainPass = finalPass
-        }
+        let mainPass = try hybridGI.opaqueRenderPassDescriptor(depthTexture: depthTex)
+        let giMood = VoxelGIUniforms.moodSunAndExposure(mood.code)
+        let giU = VoxelGIUniforms(
+            viewProj: viewProj,
+            invViewProj: simd_inverse(viewProj),
+            lightViewProj: lightViewProj,
+            cameraPos: SIMD4(eye, 0.0),
+            sunDirTime: SIMD4(sunDir, time),
+            sunColorStrength: SIMD4(giMood.sunLinear, giMood.godRay * 0.55),
+            skyTop: SIMD4(VoxelGIUniforms.linearizeSRGB(mood.skyTop), max(120, fitDist * 2.4)),
+            skyHorizon: SIMD4(VoxelGIUniforms.linearizeSRGB(mood.skyHorizon), mood.code),
+            giParams: SIMD4(giMood.giBounce, 0.78, giMood.exposure, 0),
+            texSize: SIMD4(Float(width), Float(height), Float(max(8, (width + 3) / 4)), Float(max(8, (height + 3) / 4)))
+        )
 
         guard let enc = command.makeRenderCommandEncoder(descriptor: mainPass) else {
             throw ShadowLabError.setup("无法创建审核台主渲染通道")
@@ -1264,50 +1347,155 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
             enc.setFragmentBytes(&assetDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: opCnt)
         }
-
-        // Translucent pass (slime jelly, bubbles, wings, VFX, Boss shield)
-        enc.setRenderPipelineState(translucentPipeline)
-        enc.setDepthStencilState(depthStateReadOnly)
-        enc.setCullMode(.back)
-        enc.setFrontFacing(.counterClockwise)
-
-        if let trBuf = gpu?.translucentBuffer, let trCnt = gpu?.translucentCount, trCnt > 0 {
-            if spec?.showShieldOverlay == true {
-                // Already rendered in shield block below if true; skip duplicate double-shell
-            } else {
-                enc.setVertexBuffer(trBuf, offset: 0, index: 0)
-                enc.setVertexBytes(&assetDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.setFragmentBytes(&assetDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: trCnt)
+        var auraOpaqueDraws: [(BenchGPUMesh, BenchDrawUniforms)] = []
+        var auraTransDraws: [(BenchGPUMesh, BenchDrawUniforms)] = []
+        if let auraSpecies = spec?.auraSpecies {
+            let auraParticles = VoxelCreatureAura.particles(for: auraSpecies, isBoss: spec?.auraIsBoss ?? false, time: time, phase: 0.25)
+            let auraBase = Self.translation(SIMD3(0, 0, baseShift)) * Self.rotationZ(frontYaw)
+            for p in auraParticles {
+                let fxGPU: BenchGPUMesh
+                switch p.shape {
+                case .flameWisp: fxGPU = fxFlameWispGPU
+                case .frostPlume: fxGPU = fxFrostPlumeGPU
+                case .starCross: fxGPU = fxStarCrossGPU
+                case .runeRing: fxGPU = fxRuneRingGPU
+                case .petalLeaf: fxGPU = fxPetalLeafGPU
+                case .prismShard: fxGPU = fxPrismShardGPU
+                }
+                let pm = auraBase
+                    * Self.translation(p.localOffset)
+                    * Self.rotationZ(p.rotEuler.z)
+                    * Self.rotationY(p.rotEuler.y)
+                    * Self.rotationX(p.rotEuler.x)
+                    * Self.scale(p.scale)
+                let du = BenchDrawUniforms(model: pm, normalMatrix: pm, tint: p.tint, params: SIMD4(p.emissive, -2.0, 0, 0), animParams: .zero)
+                if fxGPU.opaqueCount > 0 {
+                    auraOpaqueDraws.append((fxGPU, du))
+                }
+                if p.translucent && fxGPU.translucentCount > 0 {
+                    auraTransDraws.append((fxGPU, du))
+                }
             }
         }
-        if drawShield {
-            if let shBuf = shieldShellGPU.translucentBuffer, shieldShellGPU.translucentCount > 0 {
-                enc.setVertexBuffer(shBuf, offset: 0, index: 0)
-                enc.setVertexBytes(&sShellDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.setFragmentBytes(&sShellDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldShellGPU.translucentCount)
+        if let heroArch = spec?.heroAuraArchetype {
+            let heroParticles = spec?.heroAuraStyle.map {
+                VoxelHeroWeaponAura.particles(style: $0, time: time, phase: 0.25, actionProgress: assetAnim.z)
+            } ?? VoxelHeroWeaponAura.particles(archetype: heroArch, star: spec?.heroAuraStar ?? 1, time: time, phase: 0.25, actionProgress: assetAnim.z)
+            let auraBase = Self.translation(SIMD3(0, 0, baseShift)) * Self.rotationZ(frontYaw)
+            for p in heroParticles {
+                let fxGPU: BenchGPUMesh
+                switch p.shape {
+                case .flameWisp: fxGPU = fxFlameWispGPU
+                case .frostPlume: fxGPU = fxFrostPlumeGPU
+                case .starCross: fxGPU = fxStarCrossGPU
+                case .runeRing: fxGPU = fxRuneRingGPU
+                case .petalLeaf: fxGPU = fxPetalLeafGPU
+                case .prismShard: fxGPU = fxPrismShardGPU
+                }
+                let pm = auraBase
+                    * Self.translation(p.localOffset)
+                    * Self.rotationZ(p.rotEuler.z)
+                    * Self.rotationY(p.rotEuler.y)
+                    * Self.rotationX(p.rotEuler.x)
+                    * Self.scale(p.scale)
+                let du = BenchDrawUniforms(model: pm, normalMatrix: pm, tint: p.tint, params: SIMD4(p.emissive, -2.0, 0, 0), animParams: .zero)
+                if fxGPU.opaqueCount > 0 {
+                    auraOpaqueDraws.append((fxGPU, du))
+                }
+                if p.translucent && fxGPU.translucentCount > 0 {
+                    auraTransDraws.append((fxGPU, du))
+                }
             }
-            if let rBuf = shieldRingGPU.translucentBuffer, shieldRingGPU.translucentCount > 0 {
-                enc.setVertexBuffer(rBuf, offset: 0, index: 0)
-                enc.setVertexBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.setFragmentBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.translucentCount)
-                enc.setVertexBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.setFragmentBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.translucentCount)
+        }
+        for (fxGPU, var du) in auraOpaqueDraws {
+            if let buf = fxGPU.opaqueBuffer, fxGPU.opaqueCount > 0 {
+                enc.setVertexBuffer(buf, offset: 0, index: 0)
+                enc.setVertexBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                enc.setFragmentBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fxGPU.opaqueCount)
+            } else if let buf = fxGPU.translucentBuffer, fxGPU.translucentCount > 0 {
+                auraTransDraws.append((fxGPU, du))
             }
+        }
+        if drawShield, let roBuf = shieldRingGPU.opaqueBuffer, shieldRingGPU.opaqueCount > 0 {
+            enc.setVertexBuffer(roBuf, offset: 0, index: 0)
+            enc.setVertexBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+            enc.setFragmentBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.opaqueCount)
+            enc.setVertexBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+            enc.setFragmentBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.opaqueCount)
         }
         enc.endEncoding()
 
-        if usePP {
-            let vp = MeadowViewport(
-                size: CGSize(width: width, height: height),
-                center: CGPoint(x: 640 + Double(yaw * 120), y: 360),
-                scale: CGFloat(zoom)
-            )
-            try postProcess.encode(command: command, target: finalPass, camera: vp, time: TimeInterval(time))
+        hybridGI.encodeGIPasses(command: command, depthTexture: depthTex, shadowMap: shadowMap, uniforms: giU)
+
+        // Translucent HDR pass (slime jelly, bubbles, wings, VFX, ethereal Boss shield)
+        let trPass = hybridGI.translucentRenderPassDescriptor(depthTexture: depthTex)
+        if let trEnc = command.makeRenderCommandEncoder(descriptor: trPass) {
+            trEnc.setRenderPipelineState(translucentPipeline)
+            trEnc.setDepthStencilState(depthStateReadOnly)
+            trEnc.setCullMode(.back)
+            trEnc.setFrontFacing(.counterClockwise)
+            trEnc.setVertexBytes(&frameU, length: MemoryLayout<BenchFrameUniforms>.stride, index: 1)
+            trEnc.setFragmentBytes(&frameU, length: MemoryLayout<BenchFrameUniforms>.stride, index: 1)
+            trEnc.setFragmentTexture(shadowMap, index: 0)
+
+            if let trBuf = gpu?.translucentBuffer, let trCnt = gpu?.translucentCount, trCnt > 0 {
+                if spec?.showShieldOverlay != true {
+                    trEnc.setVertexBuffer(trBuf, offset: 0, index: 0)
+                    trEnc.setVertexBytes(&assetDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&assetDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: trCnt)
+                }
+            }
+            if drawShield {
+                if let shBuf = shieldShellGPU.translucentBuffer, shieldShellGPU.translucentCount > 0 {
+                    trEnc.setVertexBuffer(shBuf, offset: 0, index: 0)
+                    trEnc.setVertexBytes(&sShellDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&sShellDraw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldShellGPU.translucentCount)
+                }
+                if let rBuf = shieldRingGPU.translucentBuffer, shieldRingGPU.translucentCount > 0 {
+                    trEnc.setVertexBuffer(rBuf, offset: 0, index: 0)
+                    trEnc.setVertexBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&sRing1Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.translucentCount)
+                    trEnc.setVertexBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&sRing2Draw, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shieldRingGPU.translucentCount)
+                }
+            }
+            for (fxGPU, var du) in auraTransDraws {
+                if let buf = fxGPU.translucentBuffer, fxGPU.translucentCount > 0 {
+                    trEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                    trEnc.setVertexBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fxGPU.translucentCount)
+                } else if let buf = fxGPU.opaqueBuffer, fxGPU.opaqueCount > 0 {
+                    trEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                    trEnc.setVertexBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.setFragmentBytes(&du, length: MemoryLayout<BenchDrawUniforms>.stride, index: 2)
+                    trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fxGPU.opaqueCount)
+                }
+            }
+            trEnc.endEncoding()
         }
+
+        postProcess.settings.haze = mood.haze
+        try hybridGI.encodeFastPostComposite(
+            command: command,
+            finalPass: finalPass,
+            outputWidth: width,
+            outputHeight: height,
+            depthTexture: depthTex,
+            uniforms: giU,
+            postSettings: postProcess.settings,
+            time: time,
+            worldOrigin: SIMD2(640 + yaw * 120, 360),
+            worldScale: zoom,
+            applyPostProcess: usePP
+        )
     }
 
     func renderOffscreenImage(
@@ -1355,7 +1543,7 @@ final class VoxelArtTurntableRenderer: NSObject, MTKViewDelegate {
         }
 
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        desc.usage = [.renderTarget, .shaderRead]
+        desc.usage = [.renderTarget, .shaderRead, .shaderWrite]
         desc.storageMode = .shared
         guard let target = device.makeTexture(descriptor: desc),
               let cmd = queue.makeCommandBuffer() else { return nil }
@@ -1577,7 +1765,8 @@ final class VoxelArtTurntableMTKHost: UIView {
         super.init(frame: frame)
         mtkView.colorPixelFormat = .bgra8Unorm
         mtkView.depthStencilPixelFormat = .invalid
-        mtkView.preferredFramesPerSecond = 60
+        mtkView.contentScaleFactor = 1.0
+        mtkView.preferredFramesPerSecond = 30
         mtkView.framebufferOnly = false
         mtkView.delegate = renderer
         mtkView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -1596,6 +1785,7 @@ final class VoxelArtTurntableMTKHost: UIView {
         switch g.state {
         case .began:
             renderer.isDragging = true
+            mtkView.preferredFramesPerSecond = 60
             dragStartYaw = renderer.yaw
             dragStartPitch = renderer.pitch
             onUserInteract?()
@@ -1604,6 +1794,7 @@ final class VoxelArtTurntableMTKHost: UIView {
             renderer.pitch = max(0.04, min(1.40, dragStartPitch + Float(t.y) * 0.008))
         case .ended, .cancelled, .failed:
             renderer.isDragging = false
+            mtkView.preferredFramesPerSecond = 30
         default:
             break
         }
@@ -1636,6 +1827,7 @@ struct VoxelArtTurntableView: UIViewRepresentable {
     let aoEnabled: Bool
     let bevelEnabled: Bool
     let postProcessEnabled: Bool
+    let pathTraceEnabled: Bool
     let zoom: Float
     let cameraPresetSignal: Int
     let cameraPreset: VoxelArtCameraPreset
@@ -1679,6 +1871,7 @@ struct VoxelArtTurntableView: UIViewRepresentable {
         r.aoEnabled = aoEnabled
         r.bevelEnabled = bevelEnabled
         r.postProcessEnabled = postProcessEnabled
+        r.pathTraceEnabled = pathTraceEnabled
         if !r.isDragging {
             r.zoom = zoom
         }
@@ -1727,6 +1920,7 @@ struct VoxelArtReviewBenchView: View {
     var onClose: (() -> Void)? = nil
     var auditPreviewImage: UIImage? = nil
     var auditThumbnails: [String: UIImage] = [:]
+    var auditMetrics: VoxelArtMeshMetrics? = nil
 
     @StateObject private var thumbCache = VoxelArtThumbnailCache.shared
     @State private var category: VoxelArtCategory
@@ -1746,6 +1940,7 @@ struct VoxelArtReviewBenchView: View {
     @State private var aoEnabled: Bool = true
     @State private var bevelEnabled: Bool = true
     @State private var postProcessEnabled: Bool = true
+    @State private var pathTraceEnabled: Bool = false
     @State private var stageIncludeActors: Bool = true
     @State private var zoom: Float = 1.0
     @State private var cameraPreset: VoxelArtCameraPreset = .threeQuarter
@@ -1762,13 +1957,15 @@ struct VoxelArtReviewBenchView: View {
         initialAssetID: String? = nil,
         onClose: (() -> Void)? = nil,
         auditPreviewImage: UIImage? = nil,
-        auditThumbnails: [String: UIImage] = [:]
+        auditThumbnails: [String: UIImage] = [:],
+        auditMetrics: VoxelArtMeshMetrics? = nil
     ) {
         self.initialCategory = initialCategory
         self.initialAssetID = initialAssetID
         self.onClose = onClose
         self.auditPreviewImage = auditPreviewImage
         self.auditThumbnails = auditThumbnails
+        self.auditMetrics = auditMetrics
         _category = State(initialValue: initialCategory)
         let defaultID = initialAssetID
             ?? VoxelArtCatalog.assets(in: initialCategory).first?.id
@@ -2081,6 +2278,7 @@ struct VoxelArtReviewBenchView: View {
                     aoEnabled: aoEnabled,
                     bevelEnabled: bevelEnabled,
                     postProcessEnabled: postProcessEnabled,
+                    pathTraceEnabled: pathTraceEnabled,
                     zoom: zoom,
                     cameraPresetSignal: cameraPresetSignal,
                     cameraPreset: cameraPreset
@@ -2126,9 +2324,9 @@ struct VoxelArtReviewBenchView: View {
             Text(selectedAsset.subtitle)
                 .font(.caption2.monospaced())
                 .foregroundStyle(.white.opacity(0.75))
-            if !selectedAsset.isStage, let m = metrics {
+            if !selectedAsset.isStage, let m = metrics ?? auditMetrics {
                 HStack(spacing: 10) {
-                    Text("\(m.triangleCount) 三角面")
+                    Text("\(m.opaqueVertices + m.translucentVertices) 顶点 · \(m.triangleCount) 三角面")
                     if m.boundsSize.x > 0.01 {
                         Text(String(format: "%.0f×%.0f×%.0f", m.boundsSize.x, m.boundsSize.y, m.boundsSize.z))
                     }
@@ -2304,6 +2502,7 @@ struct VoxelArtReviewBenchView: View {
                     toggleChip("AO", active: $aoEnabled, icon: "circle.lefthalf.filled", tint: .indigo)
                     toggleChip("倒角", active: $bevelEnabled, icon: "cube.fill", tint: .teal)
                     toggleChip("移轴", active: $postProcessEnabled, icon: "camera.aperture", tint: .pink)
+                    toggleChip("✨ 光追精渲", active: $pathTraceEnabled, icon: "rays", tint: .orange)
                     Spacer(minLength: 0)
                 }
             } else {
@@ -2624,12 +2823,27 @@ enum VoxelArtReviewBenchAudit {
         save(dragonHeroImg, "07_bench_turntable_detail_dragon_shield.png")
 
         // 08: Full SwiftUI Workbench Layout Preview
+        let dragonSpec = dragon.meshBuilder?(1, 0)
+        let dragonAuditMetrics: VoxelArtMeshMetrics? = dragonSpec.map { sp in
+            let op = sp.mesh.opaqueVertices.count
+            let tr = sp.mesh.translucentVertices.count
+            let bounds = VoxelArtTurntableRenderer.computeBounds(of: sp.mesh)
+            return VoxelArtMeshMetrics(
+                opaqueVertices: op,
+                translucentVertices: tr,
+                triangleCount: (op + tr) / 3,
+                boundsSize: bounds.size,
+                animMode: sp.animMode,
+                frontIsPosY: sp.frontIsPosY
+            )
+        }
         let benchView = VoxelArtReviewBenchView(
             initialCategory: .monsters,
             initialAssetID: "creature.ruinDragon",
             onClose: {},
             auditPreviewImage: dragonHeroImg,
-            auditThumbnails: monsterThumbs
+            auditThumbnails: monsterThumbs,
+            auditMetrics: dragonAuditMetrics
         )
         .frame(width: 1360, height: 820)
         .clipped()
@@ -2729,6 +2943,112 @@ enum VoxelArtReviewBenchAudit {
             }
         }
         save(renderSheet(title: "武器动作模组校验 · 蓄力 (0.22) / 击发 (0.40) / 收势 (0.56) · 刀刃朝前(-Y)", items: weaponItems, cols: 3, cellW: 340, cellH: 230), "10_sheet_weapon_attack_styles.png")
+
+        // 11: Remaining Trial Tower Sanctum Stages (6F–10F)
+        let extraStages = Array(VoxelArtCatalog.assets(in: .stages).dropFirst(18))
+        let extraStageItems: [(String, String?, UIImage?)] = extraStages.map { asset in
+            let img: UIImage?
+            if case let .miniGame(preset) = asset.stageSource {
+                img = MiniGameVoxelStageController.renderOffscreenSnapshot(
+                    snapshot: VoxelArtStageDemoFactory.miniGameSnapshot(preset: preset, includeActors: true),
+                    time: 1.5
+                )
+            } else {
+                img = nil
+            }
+            return (asset.name, asset.badge, img)
+        }
+        if !extraStageItems.isEmpty {
+            save(renderSheet(title: "3D 体素美术审核台 · 试炼塔圣殿舞台 (6F–10F)", items: extraStageItems, cols: 3, cellW: 410, cellH: 256), "11_sheet_tower_sanctums.png")
+        }
+
+        // 12: Progressive 48-spp Sparse-Brick Path Traced Showcase Sheet!
+        if let lib = device.makeDefaultLibrary(), let pt = try? VoxelBenchPathTracer(device: device, library: lib) {
+            let ptIDs = [
+                "creature.ruinDragon",
+                "creature.thornTreant",
+                "creature.frostPhoenix",
+                "hero.knight",
+                "lm.watchtower",
+                "lm.shrine"
+            ]
+            var ptItems: [(String, String?, UIImage?)] = []
+            for id in ptIDs {
+                guard let asset = VoxelArtCatalog.asset(id: id) else { continue }
+                let img = pt.renderSnapshot(asset: asset, width: 440, height: 320, samples: 48, mood: .sunlit)
+                ptItems.append((asset.name, "光追48spp", img))
+            }
+            if !ptItems.isEmpty {
+                save(renderSheet(title: "3D 体素美术审核台 · Sparse-Brick 光追精渲 showcase (48 spp)", items: ptItems, cols: 3, cellW: 420, cellH: 300), "12_sheet_pathtraced_showcase.png")
+            }
+        }
+
+        // 13: Mythic Frost Phoenix & Exaggerated Boss Elemental Aura Showcase (3×3, 9 Headline Monsters!)
+        let showcaseSpecs: [(String, VoxelArtLightingMood, Float, Float)] = [
+            ("creature.frostPhoenix", .moonlit, -0.58, 1.18),
+            ("creature.ruinDragon", .ember, -0.52, 1.02),
+            ("creature.eclipseBehemoth", .astral, -0.46, 1.02),
+            ("creature.crystalGolem", .moonlit, -0.48, 1.02),
+            ("creature.thornTreant", .sunlit, -0.44, 1.02),
+            ("creature.caveTroll", .sunlit, -0.46, 1.02),
+            ("creature.goblinWarlord", .ember, -0.48, 1.02),
+            ("creature.mushroomKing", .moonlit, -0.46, 1.02),
+            ("creature.runeKnight", .frost, -0.48, 1.04)
+        ]
+        let showcaseItems: [(String, String?, UIImage?)] = showcaseSpecs.compactMap { id, mood, yaw, zoom -> (String, String?, UIImage?)? in
+            guard let asset = VoxelArtCatalog.asset(id: id) else { return nil }
+            let img = renderer.renderOffscreenImage(
+                asset: asset,
+                width: 540,
+                height: 400,
+                yaw: yaw,
+                pitch: 0.28,
+                zoom: zoom,
+                mood: mood,
+                pose: .idle,
+                showPlinth: id != "creature.frostPhoenix",
+                usePostProcess: true,
+                time: 0.45
+            )
+            return (asset.name, asset.badge, img)
+        }
+        if !showcaseItems.isEmpty {
+            save(renderSheet(title: "3D 体素美术审核台 · 强力首领夸张廓形与精雕微体素特效 (9)", items: showcaseItems, cols: 3, cellW: 540, cellH: 400), "13_sheet_phoenix_boss_showcase.png")
+        }
+
+        // 14: Dynamic Secondary Motion & Weapon Enchantment Proof Sheet (4 rows × 3 timestamps: 0.00s / 0.55s / 1.10s)
+        let motionRows: [(String, VoxelArtLightingMood, VoxelArtActionPose, Int, Float, Bool, Float)] = [
+            ("creature.eclipseBehemoth", .astral, .move, 1, -0.46, true, 1.02),
+            ("creature.frostPhoenix", .moonlit, .idle, 1, -0.58, false, 1.15),
+            ("creature.goblinWarlord", .ember, .move, 1, -0.48, true, 1.02),
+            ("hero.paladin", .sunlit, .move, 3, -0.52, true, 1.06)
+        ]
+        let timestamps: [Float] = [0.00, 0.55, 1.10]
+        var motionItems: [(String, String?, UIImage?)] = []
+        for (id, mood, pose, star, yaw, plinth, zoom) in motionRows {
+            guard let asset = VoxelArtCatalog.asset(id: id) else { continue }
+            for ts in timestamps {
+                let img = renderer.renderOffscreenImage(
+                    asset: asset,
+                    width: 460,
+                    height: 340,
+                    heroStar: star,
+                    heroPalette: 0,
+                    yaw: yaw,
+                    pitch: 0.26,
+                    zoom: zoom,
+                    mood: mood,
+                    pose: pose,
+                    showPlinth: plinth,
+                    usePostProcess: true,
+                    time: ts
+                )
+                motionItems.append(("\(asset.name) · t=\(String(format: "%.2f", ts))s", asset.badge, img))
+            }
+        }
+        if !motionItems.isEmpty {
+            save(renderSheet(title: "3D 体素美术审核台 · 动态布料/星环/尾羽与高阶武器流光检验 (0.00→1.10s)", items: motionItems, cols: 3, cellW: 460, cellH: 340), "14_sheet_dynamic_motion_weapons.png")
+        }
 
         exit(0)
     }

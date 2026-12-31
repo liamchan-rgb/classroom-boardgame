@@ -65,7 +65,10 @@ struct PublicSurface:View {
                     stars:game.autoChess.quizStars,
                     showAnswer:game.autoChess.quizShowAnswer,
                     headerTitle:game.autoChessQuizHeaderTitle,
-                    startedAt:game.autoChess.quizStartedAt
+                    startedAt:game.autoChess.quizStartedAt,
+                    timerDuration:game.autoChess.quizTimerEnabled ? game.autoChess.quizQuestionDuration : nil,
+                    timerStartedAt:game.autoChess.quizTimerStartedAt,
+                    progressBar:game.autoChess.activeQuizProgressSnapshot
                 )
                 .allowsHitTesting(false)
             }

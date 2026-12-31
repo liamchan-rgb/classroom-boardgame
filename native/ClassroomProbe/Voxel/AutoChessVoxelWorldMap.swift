@@ -53,14 +53,17 @@ private struct VoxelTerrainUniforms {
 private struct VoxelMapGPUMesh {
     let opaqueBuffer: MTLBuffer?
     let opaqueCount: Int
+    let opaqueIndexed: Bool
     let translucentBuffer: MTLBuffer?
     let translucentCount: Int
+    let translucentIndexed: Bool
 }
 
 private struct VoxelMapPropInstance {
     let meshKey: String
     let model: simd_float4x4
     let centerXY: SIMD2<Float>
+    let centerZ: Float
     let cullRadius: Float
     let isCloud: Bool
     let cloudPhase: Float
@@ -422,24 +425,29 @@ final class AutoChessVoxelElevationMap {
             if isSky {
                 switch n.role {
                 case .camp: nZ[n.id] = 0.0
-                case .finalBoss, .showdown: nZ[n.id] = 3.2
+                case .finalBoss, .showdown: nZ[n.id] = 6.6
+                case .wonder, .elite:
+                    let tiers: [Float] = [2.4, 3.8, 5.2]
+                    nZ[n.id] = tiers[Int(h * Float(tiers.count)) % tiers.count]
                 default:
-                    let stagger = (h - 0.38) * 3.2 + (tY - 0.4) * 1.4
-                    nZ[n.id] = max(-1.2, min(2.6, stagger))
+                    let tiers: [Float] = [-2.6, -0.8, 1.4, 3.4, 5.2]
+                    let score = max(0, min(0.999, h * 0.58 + tY * 0.42))
+                    nZ[n.id] = tiers[Int(score * Float(tiers.count)) % tiers.count]
                 }
             } else {
                 switch n.role {
                 case .camp: nZ[n.id] = 0.0
-                case .finalBoss, .showdown: nZ[n.id] = 3.0 + h * 0.6
+                case .finalBoss, .showdown: nZ[n.id] = 5.8 + h * 0.8
                 default:
                     let nearWater = localRawWater(xy.x, xy.y) > 0.10
-                    if nearWater || tY < 0.30 {
-                        nZ[n.id] = h * 0.45
-                    } else if tY < 0.72 {
-                        let tier = Float(Int(h * 3.0)) * 0.50
-                        nZ[n.id] = 1.35 + tier
+                    if nearWater || tY < 0.25 {
+                        nZ[n.id] = h * 0.60
+                    } else if tY < 0.68 {
+                        let tiers: [Float] = [1.8, 3.2, 4.4]
+                        nZ[n.id] = tiers[Int(h * Float(tiers.count)) % tiers.count]
                     } else {
-                        nZ[n.id] = 2.0 + h * 0.9
+                        let tiers: [Float] = [4.2, 5.2, 6.0]
+                        nZ[n.id] = tiers[Int(h * Float(tiers.count)) % tiers.count]
                     }
                 }
             }
@@ -605,16 +613,23 @@ final class AutoChessVoxelElevationMap {
                         if d < bestR { bestR = d; bestRZ = seg.az + t * (seg.bz - seg.az) }
                     }
 
-                    // Broad gentle undulating hills rising gracefully toward northern mountains & valley flanks
-                    let northLift = Self.smoothstep(4.0, 44.0, wy) * 2.8
-                    let rimExtra = Self.smoothstep(26.0, 52.0, wy) * 2.2
-                    let edgeRidge = Self.smoothstep(34.0, 74.0, abs(wx)) * 1.9
-                    let hillWave = (sin(wx * 0.056 + phase) * cos(wy * 0.052 - phase * 0.65) * 0.5 + 0.5) * 2.1
-                                 + (sin((wx * 0.032 - wy * 0.041) + phase * 1.4) * 0.5 + 0.5) * 0.9
+                    // Dramatic staggered undulating ridges rising toward northern mountains & valley flanks
+                    let northLift = Self.smoothstep(-2.0, 42.0, wy) * 5.2
+                    let rimExtra = Self.smoothstep(22.0, 50.0, wy) * 3.8
+                    let edgeRidge = Self.smoothstep(28.0, 72.0, abs(wx)) * 3.6
+                    let hillWave = (sin(wx * 0.056 + phase) * cos(wy * 0.052 - phase * 0.65) * 0.5 + 0.5) * 2.5
+                                 + (sin((wx * 0.032 - wy * 0.041) + phase * 1.4) * 0.5 + 0.5) * 1.1
                     var h = northLift + rimExtra + edgeRidge + hillWave
 
-                    // Flat-topped node terrace (r <= 4.3) with BROAD smooth hillside apron (4.3 -> 13.5)!
-                    let pw = Self.smoothstep(13.5, 4.3, bestN)
+                    // Soft-quantized voxel terracing so hillside risers naturally expose stratified limestone cliffs!
+                    let qStep: Float = 1.65
+                    let k = floor(h / qStep)
+                    let f = (h / qStep) - k
+                    let terracedH = (k + Self.smoothstep(0.18, 0.82, f)) * qStep
+                    h = h + (terracedH - h) * 0.72
+
+                    // Flat-topped node terrace (r <= 4.3) with CRISP stepped hillside riser (4.3 -> 7.8)!
+                    let pw = Self.smoothstep(7.8, 4.3, bestN)
                     h = h + (bestNZ - h) * pw
 
                     // Smooth walkable road ramp corridors (fading out over river so water flows under bridges!)
@@ -622,12 +637,12 @@ final class AutoChessVoxelElevationMap {
                     let roadCorridor = Self.smoothstep(5.4, 1.9, bestR) * (1.0 - Self.smoothstep(0.18, 0.45, wDepth))
                     h = h + (bestRZ - h) * roadCorridor
 
-                    // Broad gentle riverbank slope easing into sunken riverbed (-0.72 below -0.08 water!)
-                    let bankEase = Self.smoothstep(0.0, 0.16, wDepth) * (1.0 - Self.smoothstep(0.18, 0.42, wDepth))
-                    h = h * (1.0 - bankEase * 0.55)
+                    // Sculpted river gorge channel sinking cleanly beneath water level (-0.08)
+                    let bankEase = Self.smoothstep(0.0, 0.14, wDepth) * (1.0 - Self.smoothstep(0.16, 0.36, wDepth))
+                    h = h * (1.0 - bankEase * 0.58)
                     if wDepth > 0.015 {
-                        let riverBed = -wDepth * 0.66 - 0.04
-                        let waterBlend = Self.smoothstep(0.015, 0.24, wDepth)
+                        let riverBed = -wDepth * 1.45 - 0.14
+                        let waterBlend = Self.smoothstep(0.015, 0.18, wDepth)
                         h = h + (riverBed - h) * waterBlend
                     }
                     hGrid[iy * hW + ix] = h
@@ -644,26 +659,51 @@ final class AutoChessVoxelElevationMap {
 
 final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
-    let shadowSize = 2048
+    let shadowSize = 1280
+    private let renderScale: Float = 0.75
 
     private let queue: MTLCommandQueue
     private let postProcess: MeadowPostProcess
+    private let hybridGI: VoxelHybridGIPass
     private let skyPipeline: MTLRenderPipelineState
     private let shadowPipeline: MTLRenderPipelineState
+    private let shadowInstancedPipeline: MTLRenderPipelineState
     private let terrainShadowPipeline: MTLRenderPipelineState
     private let terrainPipeline: MTLRenderPipelineState
     private let waterPipeline: MTLRenderPipelineState
     private let opaquePipeline: MTLRenderPipelineState
+    private let opaqueInstancedPipeline: MTLRenderPipelineState
     private let translucentPipeline: MTLRenderPipelineState
+    private let translucentInstancedPipeline: MTLRenderPipelineState
     private let depthStateWrite: MTLDepthStencilState
     private let depthStateReadOnly: MTLDepthStencilState
     private let depthStateNone: MTLDepthStencilState
     private let shadowMap: MTLTexture
     private var mainDepthTexture: MTLTexture?
 
+    // 2-slot double-buffered staging buffers for zero-alloc per-frame hardware instancing!
+    private var instanceStagingBuffers: [MTLBuffer?] = [nil, nil]
+    private var instanceStagingCapacity: [Int] = [0, 0]
+    private var stagingSlot = 0
+
+    // Shadow map & adaptive idle FPS caching
+    private var hasValidShadow = false
+    private var lastShadowSignature = ""
+    private var lastShadowSnappedTarget = SIMD3<Float>(9999, 9999, 9999)
+    private var lastShadowHalfW: Float = 0
+    private var lastShadowUpdateTime: Float = -10
+    private var lastCameraEye = SIMD3<Float>(9999, 9999, 9999)
+    private var lastCameraTarget = SIMD2<Float>(9999, 9999)
+    private var idleSinceTime: CFTimeInterval = CACurrentMediaTime()
+    private var lastPerfLogSummary = ""
+
     private var meshLibrary: [String: VoxelMapGPUMesh] = [:]
     private var heroMeshCache: [VoxelHeroStyle: VoxelMapGPUMesh] = [:]
+    private var maxQuadCount = 0
+    private var sharedQuadIndexBuf: MTLBuffer?
     private var terrainBuffer: MTLBuffer?
+    private var terrainIndexBuffer: MTLBuffer?
+    private var terrainIndexCount = 0
     private var terrainVertexCount = 0
     private var waterBuffer: MTLBuffer?
     private var waterVertexCount = 0
@@ -674,6 +714,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     )
     private var props: [VoxelMapPropInstance] = []
     private var creatures: [VoxelAmbientCreature] = []
+    private var waterfallAnchors: [SIMD3<Float>] = []
     private var heroActors: [VoxelMapHeroActor] = []
     private var selectedHeroIDs: Set<String> = []
     private var camera = AutoChessVoxelCamera()
@@ -695,25 +736,19 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         }
         self.queue = queue
         self.postProcess = try MeadowPostProcess(device: device, library: library, enabled: true)
+        self.hybridGI = try VoxelHybridGIPass(device: device, library: library)
 
         var s = MeadowPostProcess.Settings.hd2d
-        s.focus = 0.50
-        s.clearHalfBand = 0.21
-        s.smallReached = 0.37
-        s.largeReached = 0.56
-        s.tiltSmallSigma = 0.0024
-        s.tiltLargeSigma = 0.0068
-        s.bloomThreshold = 0.80
-        s.bloomKnee = 0.18
-        s.bloomSmall = 0.26
-        s.bloomLarge = 0.14
-        s.sCurve = 0.30
-        s.saturation = 1.14
-        s.warmHighlights = 0.028
-        s.coolShadows = 0.026
-        s.vignette = 0.26
-        s.shaftIntensity = 0.075
-        self.postProcess.settings = s
+        self.postProcess.settings = MeadowPostProcess.Settings.voxelPainterly(
+            haze: SIMD4(0.95, 0.90, 0.78, 0.14),
+            shaftColor: SIMD3(1.0, 0.90, 0.68),
+            shaftIntensity: 0.14,
+            focus: 0.50,
+            clearHalfBand: 0.20,
+            bloomThreshold: 0.68,
+            bloomSmall: 0.32,
+            bloomLarge: 0.20
+        )
 
         let sDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .depth32Float, width: shadowSize, height: shadowSize, mipmapped: false
@@ -726,29 +761,31 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         sMap.label = "AutoChess voxel map shadow"
         self.shadowMap = sMap
 
-        func makePipe(_ vert: String, _ frag: String?, blend: Bool = false) throws -> MTLRenderPipelineState {
+        func makePipe(_ vert: String, _ frag: String?, blend: Bool = false, mrt: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vert)
             d.fragmentFunction = frag.flatMap { library.makeFunction(name: $0) }
-            if frag != nil { d.colorAttachments[0].pixelFormat = .bgra8Unorm }
-            d.depthAttachmentPixelFormat = .depth32Float
-            if blend, let ca = d.colorAttachments[0] {
-                ca.isBlendingEnabled = true
-                ca.sourceRGBBlendFactor = .sourceAlpha
-                ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
-                ca.sourceAlphaBlendFactor = .one
-                ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            if mrt {
+                VoxelHybridGIPass.configureMRTPipeline(d)
+            } else if blend && frag != nil {
+                VoxelHybridGIPass.configureTranslucentHDRPipeline(d)
+            } else {
+                if frag != nil { d.colorAttachments[0].pixelFormat = .bgra8Unorm }
+                d.depthAttachmentPixelFormat = .depth32Float
             }
             return try device.makeRenderPipelineState(descriptor: d)
         }
 
-        self.skyPipeline = try makePipe("voxelSkyVertex", "voxelSkyFragment")
+        self.skyPipeline = try makePipe("voxelSkyVertex", "voxelSkyFragmentHDR", mrt: true)
         self.shadowPipeline = try makePipe("voxelShadowVertex", nil)
+        self.shadowInstancedPipeline = try makePipe("voxelShadowInstancedVertex", nil)
         self.terrainShadowPipeline = try makePipe("voxelTerrainShadowVertex", nil)
-        self.terrainPipeline = try makePipe("voxelTerrainVertex", "voxelTerrainFragment")
-        self.waterPipeline = try makePipe("voxelTerrainVertex", "voxelWaterFragment", blend: true)
-        self.opaquePipeline = try makePipe("voxelMainVertex", "voxelMainFragment")
-        self.translucentPipeline = try makePipe("voxelMainVertex", "voxelMainFragment", blend: true)
+        self.terrainPipeline = try makePipe("voxelTerrainVertex", "voxelTerrainFragmentHDR", mrt: true)
+        self.waterPipeline = try makePipe("voxelTerrainVertex", "voxelWaterFragmentHDR", blend: true)
+        self.opaquePipeline = try makePipe("voxelMainVertex", "voxelMainFragmentHDR", mrt: true)
+        self.opaqueInstancedPipeline = try makePipe("voxelMainInstancedVertex", "voxelMainInstancedFragmentHDR", mrt: true)
+        self.translucentPipeline = try makePipe("voxelMainVertex", "voxelTranslucentFragmentHDR", blend: true)
+        self.translucentInstancedPipeline = try makePipe("voxelMainInstancedVertex", "voxelTranslucentInstancedFragmentHDR", blend: true)
 
         let dsWrite = MTLDepthStencilDescriptor()
         dsWrite.depthCompareFunction = .lessEqual
@@ -770,16 +807,38 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     }
 
     private func makeGPU(_ data: VoxelMeshData) -> VoxelMapGPUMesh {
-        let opBuf: MTLBuffer? = data.opaqueVertices.isEmpty ? nil : data.opaqueVertices.withUnsafeBytes { raw in
+        let opPacked = VoxelQuadPacker.pack(data.opaqueVertices)
+        let trPacked = VoxelQuadPacker.pack(data.translucentVertices)
+        let opBuf: MTLBuffer? = opPacked.verts.isEmpty ? nil : opPacked.verts.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
         }
-        let trBuf: MTLBuffer? = data.translucentVertices.isEmpty ? nil : data.translucentVertices.withUnsafeBytes { raw in
+        let trBuf: MTLBuffer? = trPacked.verts.isEmpty ? nil : trPacked.verts.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+        }
+        let quads = max(opPacked.isIndexed ? opPacked.indexCount / 6 : 0, trPacked.isIndexed ? trPacked.indexCount / 6 : 0)
+        if quads > maxQuadCount {
+            maxQuadCount = quads
+            sharedQuadIndexBuf = VoxelQuadIndexPool.sharedBuffer(device: device, quadCount: quads)
         }
         return VoxelMapGPUMesh(
-            opaqueBuffer: opBuf, opaqueCount: data.opaqueVertices.count,
-            translucentBuffer: trBuf, translucentCount: data.translucentVertices.count
+            opaqueBuffer: opBuf, opaqueCount: opPacked.indexCount, opaqueIndexed: opPacked.isIndexed,
+            translucentBuffer: trBuf, translucentCount: trPacked.indexCount, translucentIndexed: trPacked.isIndexed
         )
+    }
+
+    @inline(__always)
+    private func drawMesh(
+        _ enc: MTLRenderCommandEncoder,
+        vertexCount: Int,
+        indexed: Bool,
+        indexBuffer: MTLBuffer?,
+        instanceCount: Int = 1
+    ) {
+        if indexed, let idx = indexBuffer {
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: vertexCount, indexType: .uint32, indexBuffer: idx, indexBufferOffset: 0, instanceCount: instanceCount)
+        } else {
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount, instanceCount: instanceCount)
+        }
     }
 
     private func preloadPrototypeMeshes() {
@@ -793,6 +852,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         meshLibrary["bridgeSky"] = makeGPU(VoxelSculptedLibrary.buildSkyMarbleBridge())
         meshLibrary["plinthMeadow"] = makeGPU(VoxelSculptedLibrary.buildPlateauRetainingPlinth(isSky: false))
         meshLibrary["plinthSky"] = makeGPU(VoxelSculptedLibrary.buildPlateauRetainingPlinth(isSky: true))
+        meshLibrary["terraceStairsMeadow"] = makeGPU(VoxelSculptedLibrary.buildStoneTerraceStairs(isSky: false))
+        meshLibrary["terraceStairsSky"] = makeGPU(VoxelSculptedLibrary.buildStoneTerraceStairs(isSky: true))
         meshLibrary["cliffBluffMeadow"] = makeGPU(VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: false))
         meshLibrary["cliffBluffSky"] = makeGPU(VoxelSculptedLibrary.buildVoxelCliffBluff(isSky: true))
         meshLibrary["mountainPeak"] = makeGPU(VoxelSculptedLibrary.buildMountainPeak())
@@ -802,6 +863,9 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         meshLibrary["lanternWarm"] = makeGPU(VoxelSculptedLibrary.buildLanternPost(cyan: false))
         meshLibrary["lanternCyan"] = makeGPU(VoxelSculptedLibrary.buildLanternPost(cyan: true))
         meshLibrary["skyCrystal"] = makeGPU(VoxelSculptedLibrary.buildSkyCrystalCluster())
+        for v in 0...5 {
+            meshLibrary["tuft:\(v)"] = makeGPU(VoxelSculptedLibrary.buildLushGrassFlowerTuft(variant: v))
+        }
         meshLibrary["cloud"] = makeGPU(VoxelSculptedLibrary.buildCloudCluster())
         // Ambient 3D Voxel Wildlife & golden hero selection ring
         meshLibrary["butterflyGold"] = makeGPU(VoxelSculptedLibrary.buildAmbientButterfly(hex: 0xFFD94A))
@@ -815,6 +879,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         meshLibrary["fireflyWarm"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0xFFE680))
         meshLibrary["fireflyCyan"] = makeGPU(VoxelSculptedLibrary.buildAmbientFirefly(hex: 0x80F4FF))
         meshLibrary["selectionHalo"] = makeGPU(VoxelSculptedLibrary.buildSelectionHalo())
+        meshLibrary["contactShadow"] = makeGPU(VoxelSculptedLibrary.buildContactShadowDisc())
+        meshLibrary["fxStarCross"] = makeGPU(VoxelSculptedLibrary.buildFXStarCross())
     }
 
     private func landmarkGPU(asset: String, role: AutoChessWorldNode.Role, theme: MeadowMapTheme) -> (key: String, gpu: VoxelMapGPUMesh) {
@@ -859,6 +925,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let data = VoxelCustomAppearanceStore.shared.heroOverride?.mesh ?? VoxelSculptedLibrary.buildSculptedHero(style: style)
         let gpu = makeGPU(data)
         stateLock.lock()
+        if heroMeshCache.count > 48 { heroMeshCache.removeAll() }
         heroMeshCache[style] = gpu
         stateLock.unlock()
         return gpu
@@ -898,6 +965,9 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             let tBuf = built.terrainVerts.withUnsafeBytes { raw in
                 self.device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
             }
+            let tIdxBuf = built.terrainIndices.withUnsafeBytes { raw in
+                self.device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
+            }
             let wBuf = built.waterVerts.withUnsafeBytes { raw in
                 self.device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
             }
@@ -905,6 +975,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             self.stateLock.lock()
             guard self.buildGeneration == gen else { self.stateLock.unlock(); return }
             self.terrainBuffer = tBuf
+            self.terrainIndexBuffer = tIdxBuf
+            self.terrainIndexCount = built.terrainIndices.count
             self.terrainVertexCount = built.terrainVerts.count
             self.waterBuffer = wBuf
             self.waterVertexCount = built.waterVerts.count
@@ -912,11 +984,20 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             self.terrainUniforms = built.uniforms
             self.props = built.props
             self.creatures = built.creatures
+            self.waterfallAnchors = built.waterfallAnchors
             self.currentTheme = topology.theme
             self.builtSignature = sig
-            self.postProcess.settings.haze = topology.theme == .skyIsland
-                ? SIMD4(0.76, 0.89, 0.99, 0.14)
-                : SIMD4(0.86, 0.81, 0.69, 0.12)
+            let isSkyMap = topology.theme == .skyIsland
+            self.postProcess.settings = MeadowPostProcess.Settings.voxelPainterly(
+                haze: isSkyMap ? SIMD4(0.76, 0.88, 0.98, 0.13) : SIMD4(0.95, 0.90, 0.78, 0.14),
+                shaftColor: isSkyMap ? SIMD3(1.0, 0.96, 0.84) : SIMD3(1.0, 0.90, 0.68),
+                shaftIntensity: isSkyMap ? 0.11 : 0.14,
+                focus: 0.50,
+                clearHalfBand: 0.20,
+                bloomThreshold: isSkyMap ? 0.80 : 0.68,
+                bloomSmall: isSkyMap ? 0.22 : 0.32,
+                bloomLarge: isSkyMap ? 0.12 : 0.20
+            )
             self.stateLock.unlock()
 
             DispatchQueue.main.async { [weak self] in
@@ -936,10 +1017,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let maskH: Int
         let maskBytes: [UInt8]
         let terrainVerts: [VoxelTerrainVertex]
+        let terrainIndices: [UInt32]
         let waterVerts: [VoxelTerrainVertex]
         let uniforms: VoxelTerrainUniforms
         let props: [VoxelMapPropInstance]
         let creatures: [VoxelAmbientCreature]
+        let waterfallAnchors: [SIMD3<Float>]
     }
 
     private static func translation(_ p: SIMD3<Float>) -> simd_float4x4 {
@@ -1021,22 +1104,34 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             }
         }
 
+        let step = 2
+        let tCols = max(1, gx / step)
+        let tRows = max(1, gy / step)
         var terrainVerts: [VoxelTerrainVertex] = []
-        terrainVerts.reserveCapacity(gx * gy * 6)
-        for iy in 0..<gy {
-            let v0 = Float(iy) / Float(gy), v1 = Float(iy + 1) / Float(gy)
-            let y0 = b.minY + v0 * spanY, y1 = b.minY + v1 * spanY
-            for ix in 0..<gx {
-                let u0 = Float(ix) / Float(gx), u1 = Float(ix + 1) / Float(gx)
-                let x0 = b.minX + u0 * spanX, x1 = b.minX + u1 * spanX
-                let i00 = iy * hW + ix, i10 = iy * hW + (ix + 1)
-                let i11 = (iy + 1) * hW + (ix + 1), i01 = (iy + 1) * hW + ix
-                let p00 = VoxelTerrainVertex(position: SIMD4(x0, y0, hGrid[i00], 0), normalExtra: normals[i00], uvExtra: SIMD4(u0, v0, x0, y0))
-                let p10 = VoxelTerrainVertex(position: SIMD4(x1, y0, hGrid[i10], 0), normalExtra: normals[i10], uvExtra: SIMD4(u1, v0, x1, y0))
-                let p11 = VoxelTerrainVertex(position: SIMD4(x1, y1, hGrid[i11], 0), normalExtra: normals[i11], uvExtra: SIMD4(u1, v1, x1, y1))
-                let p01 = VoxelTerrainVertex(position: SIMD4(x0, y1, hGrid[i01], 0), normalExtra: normals[i01], uvExtra: SIMD4(u0, v1, x0, y1))
-                terrainVerts.append(p00); terrainVerts.append(p10); terrainVerts.append(p11)
-                terrainVerts.append(p00); terrainVerts.append(p11); terrainVerts.append(p01)
+        terrainVerts.reserveCapacity((tCols + 1) * (tRows + 1))
+        for ry in 0...tRows {
+            let iy = min(gy, ry * step)
+            let v = Float(iy) / Float(gy)
+            let y = b.minY + v * spanY
+            for rx in 0...tCols {
+                let ix = min(gx, rx * step)
+                let u = Float(ix) / Float(gx)
+                let x = b.minX + u * spanX
+                let idx = iy * hW + ix
+                terrainVerts.append(VoxelTerrainVertex(position: SIMD4(x, y, hGrid[idx], 0), normalExtra: normals[idx], uvExtra: SIMD4(u, v, x, y)))
+            }
+        }
+        let stride = tCols + 1
+        var terrainIndices: [UInt32] = []
+        terrainIndices.reserveCapacity(tCols * tRows * 6)
+        for ry in 0..<tRows {
+            for rx in 0..<tCols {
+                let i00 = UInt32(ry * stride + rx)
+                let i10 = i00 + 1
+                let i01 = i00 + UInt32(stride)
+                let i11 = i01 + 1
+                terrainIndices.append(i00); terrainIndices.append(i10); terrainIndices.append(i11)
+                terrainIndices.append(i00); terrainIndices.append(i11); terrainIndices.append(i01)
             }
         }
         let waterN = SIMD4<Float>(0, 0, 1, 0)
@@ -1061,9 +1156,28 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         func addProp(_ key: String, _ model: simd_float4x4, center: SIMD2<Float>, radius: Float,
                      isCloud: Bool = false, cloudPhase: Float = 0, emissive: Float = 0, shadow: Bool = true) {
             builtProps.append(VoxelMapPropInstance(
-                meshKey: key, model: model, centerXY: center, cullRadius: radius,
+                meshKey: key, model: model, centerXY: center, centerZ: model.columns.3.z, cullRadius: radius,
                 isCloud: isCloud, cloudPhase: cloudPhase, emissiveBoost: emissive, castsShadow: shadow
             ))
+        }
+
+        // Precompute road exit angles per node so rim vines/trees/flora never block bridges or staircases
+        var exitAnglesByNode: [Int: [Float]] = [:]
+        for seg in elevMap.roadSegs {
+            exitAnglesByNode[seg.fromID, default: []].append(seg.angle)
+            exitAnglesByNode[seg.toID, default: []].append(seg.angle + Float.pi)
+        }
+        func angleClears(_ ang: Float, blocked: [Float], tol: Float) -> Bool {
+            // Keep southern front (-pi/2) open so hero & landmark remain cleanly readable
+            var frontDiff = abs(ang + Float.pi * 0.5).truncatingRemainder(dividingBy: Float.pi * 2.0)
+            if frontDiff > Float.pi { frontDiff = Float.pi * 2.0 - frontDiff }
+            if frontDiff < tol * 0.72 { return false }
+            for b in blocked {
+                var d = abs(ang - b).truncatingRemainder(dividingBy: Float.pi * 2.0)
+                if d > Float.pi { d = Float.pi * 2.0 - d }
+                if d < tol { return false }
+            }
+            return true
         }
 
         // 3. Place Realistically Proportioned 2× Sculpted Landmarks + Razor-Sharp 3D Voxel Retaining Plinths!
@@ -1079,14 +1193,16 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             addProp(lmKey, translation(SIMD3(nw.lmPos.x, nw.lmPos.y, nw.z)) * scale(lmScale),
                     center: nw.lmPos, radius: 6.5, emissive: 0.16, shadow: true)
 
-            // Crisp 3D voxel octagonal retaining plinth seated strictly inside the flat plateau rim (never overhangs slopes!)
-            if !isSky && nw.z >= 1.2 {
-                // Local top face at z = +1.0 -> place at nw.z - 0.46 (scaleZ 0.42) so top sits flush at nw.z - 0.04,
-                // while scaleXY 0.32 (radius ~4.2) stays strictly inside the flat 4.3 terrace radius!
-                let pm = translation(SIMD3(nw.pos.x, nw.pos.y + 0.1, nw.z - 0.46)) * scale3(0.32, 0.31, 0.42)
+            let blocked = exitAnglesByNode[nw.node.id] ?? []
+
+            // Crisp 3D voxel octagonal retaining plinth anchored deep into staggered hillside risers!
+            if !isSky && nw.z >= 1.0 {
+                let sz = max(0.45, min(0.95, nw.z * 0.22 + 0.34))
+                let pm = translation(SIMD3(nw.pos.x, nw.pos.y + 0.1, nw.z - 0.04 - sz)) * scale3(0.32, 0.31, sz)
                 addProp("plinthMeadow", pm, center: nw.pos, radius: 6.0, shadow: true)
             } else if isSky && (nw.node.role == .finalBoss || nw.node.role == .showdown || nw.node.role == .elite) {
-                let pm = translation(SIMD3(nw.pos.x, nw.pos.y + 0.1, nw.z - 0.41)) * scale3(0.31, 0.30, 0.36)
+                let sz = nw.node.role == .finalBoss || nw.node.role == .showdown ? Float(0.56) : Float(0.42)
+                let pm = translation(SIMD3(nw.pos.x, nw.pos.y + 0.1, nw.z - 0.05 - sz)) * scale3(0.31, 0.30, sz)
                 addProp("plinthSky", pm, center: nw.pos, radius: 5.5, shadow: true)
             }
 
@@ -1129,17 +1245,134 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        // 5. Environment Landforms: Sky Island Undersides + Clouds | Meadow Voxel Cliff Bluffs + Snow Peaks + Gorge
+        // 5. Environment Landforms: Sky Living Archipelago + Satellite Islets | Meadow Voxel Cliff Bluffs + Peaks + Waterfalls
         if isSky {
-            for nw in elevMap.nodeWorlds {
+            let skyTreeKeys = ["tree:skySakura", "tree:skyGold", "tree:wisteria", "tree:skySakura"]
+            let skyFloraKeys = ["flora:hedgerowMound", "flora:lupineSpires", "flora:floweringShrub", "flora:wildflowerBed"]
+            for (nIdx, nw) in elevMap.nodeWorlds.enumerated() {
                 let sXY = (nw.islandRadius / 12.0) * 0.94
-                let bm = translation(SIMD3(nw.pos.x, nw.pos.y, nw.z - 0.30)) * scale3(sXY, sXY, 0.54)
+                let bm = translation(SIMD3(nw.pos.x, nw.pos.y, nw.z - 0.30)) * scale3(sXY, sXY, 0.58)
                 addProp("islandBase", bm, center: nw.pos, radius: nw.islandRadius + 2.5, shadow: false)
-                if nw.z >= 0.8 || nw.pos.y < -6.0 {
-                    let wf = translation(SIMD3(nw.pos.x + 1.2, nw.pos.y - nw.islandRadius * 0.82, nw.z)) * scale(0.36)
-                    addProp("skyWaterfall", wf, center: SIMD2(nw.pos.x, nw.pos.y - nw.islandRadius * 0.82), radius: 5.0, emissive: 0.22, shadow: false)
+
+                let blocked = exitAnglesByNode[nw.node.id] ?? []
+
+                // Cascading sky waterfalls plunging from every elevated island (dual ribbons on high citadels!)
+                if nw.z >= 0.4 || nw.pos.y < -6.0 {
+                    let wf = translation(SIMD3(nw.pos.x + 1.2, nw.pos.y - nw.islandRadius * 0.84, nw.z)) * scale(0.38)
+                    addProp("skyWaterfall", wf, center: SIMD2(nw.pos.x, nw.pos.y - nw.islandRadius * 0.84), radius: 5.0, emissive: 0.24, shadow: false)
+                    if nw.z >= 3.2 {
+                        let wf2 = translation(SIMD3(nw.pos.x - nw.islandRadius * 0.58, nw.pos.y - nw.islandRadius * 0.62, nw.z)) * rotationZ(-0.55) * scale(0.34)
+                        addProp("skyWaterfall", wf2, center: SIMD2(nw.pos.x - 2.0, nw.pos.y - 2.0), radius: 5.0, emissive: 0.24, shadow: false)
+                    }
+                }
+
+                // Deterministically lush trees on northern/back half of EVERY sky island (keeping camp heroes 100% unobstructed!)
+                var placedTrees = 0
+                let isCamp = nw.node.role == .camp
+                let wantedTrees = isCamp ? 2 : (nw.islandRadius >= 6.4 ? 4 : 3)
+                for ti in 0..<16 {
+                    if placedTrees >= wantedTrees { break }
+                    let ang = Float(ti) / 16.0 * Float.pi * 2.0 + Float(nIdx) * 0.55
+                    if sin(ang) <= 0.14 { continue }
+                    if !angleClears(ang, blocked: blocked, tol: 0.42) { continue }
+                    let r = nw.islandRadius * (0.72 + AutoChessVoxelElevationMap.hash2D(nw.node.id, ti + 17, seed) * 0.14)
+                    let tx = nw.pos.x + cos(ang) * r
+                    let ty = nw.pos.y + sin(ang) * r
+                    let tk = skyTreeKeys[(nIdx + ti) % skyTreeKeys.count]
+                    let sc = isCamp
+                        ? (0.24 + AutoChessVoxelElevationMap.hash2D(nw.node.id, ti + 29, seed) * 0.04)
+                        : (0.28 + AutoChessVoxelElevationMap.hash2D(nw.node.id, ti + 29, seed) * 0.10)
+                    addProp(tk, translation(SIMD3(tx, ty, nw.z)) * rotationZ(Float(ti) * 1.37) * scale(sc),
+                            center: SIMD2(tx, ty), radius: 5.5, shadow: true)
+                    placedTrees += 1
+                }
+
+                // Lush flowering hedgerow / lupine / wildflower clusters bordering every sky plaza
+                var placedFlora = 0
+                for fi in 0..<16 {
+                    if placedFlora >= 6 { break }
+                    let ang = Float(fi) / 16.0 * Float.pi * 2.0 + 0.22 + Float(nIdx) * 0.41
+                    if !angleClears(ang, blocked: blocked, tol: 0.34) { continue }
+                    let r = nw.islandRadius * (0.62 + AutoChessVoxelElevationMap.hash2D(nw.node.id, fi + 61, seed) * 0.20)
+                    let fx = nw.pos.x + cos(ang) * r
+                    let fy = nw.pos.y + sin(ang) * r
+                    let fk = skyFloraKeys[(nIdx + fi) % skyFloraKeys.count]
+                    let fsc: Float = (fk == "flora:hedgerowMound" || fk == "flora:lupineSpires") ? 0.28 : 0.24
+                    addProp(fk, translation(SIMD3(fx, fy, nw.z)) * rotationZ(ang) * scale(fsc),
+                            center: SIMD2(fx, fy), radius: 3.5, shadow: false)
+                    placedFlora += 1
+                }
+
+                // Cascading hanging vines & blossoms draping off EVERY floating island cliff rim!
+                var placedVines = 0
+                for vi in 0..<12 {
+                    if placedVines >= 4 { break }
+                    let ang = -Float.pi * 0.92 + Float(vi) / 11.0 * Float.pi * 1.84
+                    if !angleClears(ang, blocked: blocked, tol: 0.28) { continue }
+                    let vr = nw.islandRadius * 0.90
+                    let vx = nw.pos.x + cos(ang) * vr
+                    let vy = nw.pos.y + sin(ang) * vr
+                    addProp("flora:hangingVines",
+                            translation(SIMD3(vx, vy, nw.z - 0.02)) * rotationZ(ang - Float.pi * 0.5) * scale(0.34 + Float(vi % 3) * 0.05),
+                            center: SIMD2(vx, vy), radius: 3.5, shadow: false)
+                    placedVines += 1
                 }
             }
+
+            // 14 drifting vegetated satellite rock islets across sky chasms at dramatically staggered heights!
+            var isletsPlaced = 0
+            for attempt in 0..<180 {
+                if isletsPlaced >= 14 { break }
+                let ix = b.minX + 12.0 + AutoChessVoxelElevationMap.hash2D(attempt * 13, 401, seed) * (spanX - 24.0)
+                let iy = b.minY + 10.0 + AutoChessVoxelElevationMap.hash2D(attempt * 17, 409, seed ^ 0x55) * (spanY - 20.0)
+                var tooClose = false
+                for nw in elevMap.nodeWorlds {
+                    if hypot(ix - nw.pos.x, iy - nw.pos.y) < nw.islandRadius + 5.5 { tooClose = true; break }
+                }
+                if tooClose { continue }
+                for span in elevMap.skyBridgeSpans {
+                    let dx = span.end.x - span.start.x, dy = span.end.y - span.start.y
+                    let len2 = max(1e-4, dx * dx + dy * dy)
+                    let t = max(0, min(1, ((ix - span.start.x) * dx + (iy - span.start.y) * dy) / len2))
+                    if hypot(ix - (span.start.x + t * dx), iy - (span.start.y + t * dy)) < 4.5 { tooClose = true; break }
+                }
+                if tooClose { continue }
+                let iz = -3.6 + AutoChessVoxelElevationMap.hash2D(attempt, 419, seed) * 11.0
+                let sXY = 0.28 + AutoChessVoxelElevationMap.hash2D(attempt, 421, seed) * 0.24
+                let sZ = 0.42 + AutoChessVoxelElevationMap.hash2D(attempt, 431, seed) * 0.26
+                addProp("islandBase", translation(SIMD3(ix, iy, iz - 0.16)) * scale3(sXY, sXY, sZ),
+                        center: SIMD2(ix, iy), radius: 7.5, shadow: false)
+                // Topped with 1–2 sky trees, crystal/lupine/hedgerow & hanging vines
+                let tk = skyTreeKeys[isletsPlaced % skyTreeKeys.count]
+                addProp(tk, translation(SIMD3(ix - 0.4, iy + 0.5, iz)) * rotationZ(Float(isletsPlaced) * 1.1) * scale(0.26 + sXY * 0.22),
+                        center: SIMD2(ix, iy), radius: 5.5, shadow: true)
+                if isletsPlaced % 2 == 0 {
+                    let tk2 = skyTreeKeys[(isletsPlaced + 1) % skyTreeKeys.count]
+                    addProp(tk2, translation(SIMD3(ix + 1.4, iy - 0.4, iz)) * rotationZ(Float(isletsPlaced) * 2.1) * scale(0.22 + sXY * 0.16),
+                            center: SIMD2(ix, iy), radius: 5.0, shadow: true)
+                }
+                if isletsPlaced % 3 == 0 {
+                    addProp("skyCrystal", translation(SIMD3(ix + 0.8, iy + 0.6, iz)) * scale(0.26),
+                            center: SIMD2(ix, iy), radius: 3.0, emissive: 0.40, shadow: false)
+                } else {
+                    let fk = isletsPlaced % 2 == 0 ? "flora:lupineSpires" : "flora:hedgerowMound"
+                    addProp(fk, translation(SIMD3(ix - 0.8, iy - 0.8, iz)) * scale(0.26),
+                            center: SIMD2(ix, iy), radius: 3.0, shadow: false)
+                }
+                for vSide in 0..<2 {
+                    let va = -Float.pi * 0.65 + Float(vSide) * 0.62
+                    let vr = sXY * 10.6
+                    addProp("flora:hangingVines",
+                            translation(SIMD3(ix + cos(va) * vr, iy + sin(va) * vr, iz)) * rotationZ(va - Float.pi * 0.5) * scale(0.32),
+                            center: SIMD2(ix, iy), radius: 3.5, shadow: false)
+                }
+                if isletsPlaced % 3 == 1 {
+                    addProp("skyWaterfall", translation(SIMD3(ix, iy - sXY * 9.8, iz)) * scale(0.28),
+                            center: SIMD2(ix, iy - 3.0), radius: 4.5, emissive: 0.24, shadow: false)
+                }
+                isletsPlaced += 1
+            }
+
             let cloudCoords: [(Float, Float, Float, Float)] = [
                 (-62, -26, -7.2, 1.35), (60, -24, -7.6, 1.45), (0, 38, -6.5, 1.55),
                 (-48, 34, -7.0, 1.20), (50, 32, -6.4, 1.30), (-14, -34, -7.8, 1.35),
@@ -1151,187 +1384,272 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
                         center: SIMD2(c.0, c.1), radius: 14.0, isCloud: true, cloudPhase: Float(i) * 1.15, shadow: false)
             }
         } else {
-            // Crisp sculpted 3D voxel cliff bluffs framing flanking valley ridges & northern highlands (capped at 12)!
+            // Crisp sculpted 3D voxel cliff bluffs framing ridges, flanks & elevated terrain steps (22 forested bluffs!)
             var bluffsPlaced = 0
-            for i in 0..<120 {
-                if bluffsPlaced >= 12 { break }
-                let wx = b.minX + 10.0 + AutoChessVoxelElevationMap.hash2D(i * 11, 53, seed) * (spanX - 20.0)
-                let wy = b.minY + 14.0 + AutoChessVoxelElevationMap.hash2D(i * 17, 67, seed ^ 0x42) * (spanY - 22.0)
-                let edgePreferred = abs(wx) > 30.0 || wy > 22.0
+            let bluffTrees = ["tree:ancientOak", "tree:wisteria", "tree:blossom", "tree:alpinePine", "tree:autumnMaple", "tree:birch"]
+            for i in 0..<240 {
+                if bluffsPlaced >= 22 { break }
+                let wx = b.minX + 8.0 + AutoChessVoxelElevationMap.hash2D(i * 11, 53, seed) * (spanX - 16.0)
+                let wy = b.minY + 12.0 + AutoChessVoxelElevationMap.hash2D(i * 17, 67, seed ^ 0x42) * (spanY - 18.0)
+                let elev = elevMap.sampleHeight(wx, wy)
+                let edgePreferred = abs(wx) > 20.0 || wy > 10.0 || elev > 2.4
                 if !edgePreferred { continue }
                 let nDist = elevMap.nearestNodeDist(wx, wy)
                 let rDist = elevMap.distToRoads(wx, wy)
-                if nDist < 13.5 || rDist < 8.5 || elevMap.rawWaterDepth(wx, wy) > 0.08 { continue }
-                let s = 0.44 + AutoChessVoxelElevationMap.hash2D(i, 79, seed) * 0.24
-                let zBase = elevMap.sampleHeight(wx, wy) - 0.5
+                if nDist < 9.2 || rDist < 5.2 || elevMap.rawWaterDepth(wx, wy) > 0.08 { continue }
+                let s = 0.36 + AutoChessVoxelElevationMap.hash2D(i, 79, seed) * 0.18
                 let rot = AutoChessVoxelElevationMap.hash2D(i, 91, seed) * Float.pi * 2.0
-                addProp("cliffBluffMeadow", translation(SIMD3(wx, wy, zBase)) * rotationZ(rot) * scale3(s, s * 0.9, s * 0.78),
+                let sz = s * 0.86
+                addProp("cliffBluffMeadow", translation(SIMD3(wx, wy, elev - 0.6)) * rotationZ(rot) * scale3(s, s * 0.9, sz),
                         center: SIMD2(wx, wy), radius: 9.0, shadow: true)
+                // Crown EVERY bluff top organically with 1–2 biome trees + flowering shrub so zero bald green mesas appear!
+                let topZ = elev - 0.6 + 13.6 * sz
+                let bt1 = bluffTrees[bluffsPlaced % bluffTrees.count]
+                addProp(bt1, translation(SIMD3(wx - 0.9 * s, wy + 0.4 * s, topZ)) * rotationZ(Float(i) * 1.1) * scale(0.28 + Float(bluffsPlaced % 3) * 0.045),
+                        center: SIMD2(wx, wy), radius: 5.5, shadow: true)
+                if bluffsPlaced % 2 == 0 {
+                    let bt2 = bluffTrees[(bluffsPlaced + 2) % bluffTrees.count]
+                    addProp(bt2, translation(SIMD3(wx + 2.4 * s, wy - 0.8 * s, topZ - 0.25)) * rotationZ(Float(i) * 2.3) * scale(0.24 + Float(bluffsPlaced % 2) * 0.05),
+                            center: SIMD2(wx, wy), radius: 5.0, shadow: true)
+                }
+                let bfk = bluffsPlaced % 2 == 0 ? "flora:hedgerowMound" : "flora:lupineSpires"
+                addProp(bfk, translation(SIMD3(wx + 0.6 * s, wy - 2.2 * s, topZ - 0.15)) * scale(0.26),
+                        center: SIMD2(wx, wy), radius: 3.5, shadow: false)
+                // Tuck hanging ivy flush against the vertical front rock face of alternate bluffs!
+                if bluffsPlaced % 2 == 0 {
+                    addProp("flora:hangingVines",
+                            translation(SIMD3(wx, wy - 3.0 * s, elev + 11.4 * sz)) * scale(0.32),
+                            center: SIMD2(wx, wy), radius: 4.5, shadow: false)
+                }
                 bluffsPlaced += 1
             }
 
             // Northern alpine snow-capped mountain peaks crowning the sprawling valley horizon
-            let peakCount = 11
+            let peakCount = 13
             for i in 0..<peakCount {
                 let t = Float(i) / Float(peakCount - 1)
-                let px = b.minX + 10.0 + t * (spanX - 20.0) + (AutoChessVoxelElevationMap.hash2D(i, 41, seed) - 0.5) * 8.0
-                let py = b.maxY - 11.0 - AutoChessVoxelElevationMap.hash2D(i, 19, seed) * 7.0
-                if elevMap.nearestNodeDist(px, py) < 11.5 { continue }
-                let sXY = 0.48 + AutoChessVoxelElevationMap.hash2D(i, 7, seed) * 0.20
-                let sZ = 0.34 + AutoChessVoxelElevationMap.hash2D(i, 13, seed) * 0.14
-                let pz = max(2.2, elevMap.sampleHeight(px, py) - 0.8)
+                let px = b.minX + 8.0 + t * (spanX - 16.0) + (AutoChessVoxelElevationMap.hash2D(i, 41, seed) - 0.5) * 8.0
+                let py = b.maxY - 10.0 - AutoChessVoxelElevationMap.hash2D(i, 19, seed) * 7.5
+                if elevMap.nearestNodeDist(px, py) < 10.5 { continue }
+                let sXY = 0.52 + AutoChessVoxelElevationMap.hash2D(i, 7, seed) * 0.22
+                let sZ = 0.42 + AutoChessVoxelElevationMap.hash2D(i, 13, seed) * 0.18
+                let pz = max(3.6, elevMap.sampleHeight(px, py) - 0.8)
                 addProp("mountainPeak", translation(SIMD3(px, py, pz)) * scale3(sXY, sXY * 0.9, sZ),
                         center: SIMD2(px, py), radius: 11.0, shadow: true)
             }
 
-            // Dramatic Waterfall Gorge feeding the winding river!
-            let wfX = max(b.minX + 20, min(b.maxX - 20, Float(-22.0 + Float(seed % 44))))
-            let wfY = elevMap.riverCenterY(wfX) + 5.0
-            if elevMap.nearestNodeDist(wfX, wfY) > 10.0 && elevMap.distToRoads(wfX, wfY) > 6.5 {
-                let m = translation(SIMD3(wfX, wfY, elevMap.sampleHeight(wfX, wfY) - 0.2)) * scale(0.42)
-                addProp("waterfallGorge", m, center: SIMD2(wfX, wfY), radius: 9.0, emissive: 0.30, shadow: true)
+            // 2–3 dramatic Waterfall Gorges feeding the winding river along elevated banks!
+            var wfPlaced = 0
+            for wi in 0..<5 {
+                if wfPlaced >= 3 { break }
+                let wfX = max(b.minX + 18, min(b.maxX - 18, -36.0 + Float(wi) * 19.0 + Float(seed % 11)))
+                let wfY = elevMap.riverCenterY(wfX) + 5.2
+                let elev = elevMap.sampleHeight(wfX, wfY)
+                if (wfPlaced == 0 || elev > 1.2) && elevMap.nearestNodeDist(wfX, wfY) > 9.0 && elevMap.distToRoads(wfX, wfY) > 5.8 {
+                    let m = translation(SIMD3(wfX, wfY, elev - 0.35)) * scale(0.44 + Float(wfPlaced % 2) * 0.08)
+                    addProp("waterfallGorge", m, center: SIMD2(wfX, wfY), radius: 9.0, emissive: 0.30, shadow: true)
+                    wfPlaced += 1
+                }
             }
         }
 
         // 6. Sprawling LivingWorld 4-Biome Realistic-Scale Ecological Flora
         func biomePalette(at wx: Float, _ wy: Float) -> (trees: [VoxelTreeKind], flora: [VoxelFloraKind]) {
             if isSky {
-                return ([.skyGold, .skyGold, .skySakura, .birch], [.floweringShrub, .wildflowerBed, .fernCluster])
+                return ([.skyGold, .skySakura, .wisteria, .skyGold], [.lupineSpires, .hedgerowMound, .floweringShrub, .wildflowerBed])
             }
             if elevMap.bossWorlds.contains(where: { hypot($0.x - wx, $0.y - wy) < 20.0 }) {
-                return ([.alpinePine, .cypress, .ancientOak, .alpinePine], [.berryBush, .fernCluster, .wildflowerBed, .riverBoulders])
+                return ([.alpinePine, .cypress, .ancientOak, .alpinePine], [.hedgerowMound, .berryBush, .fernCluster, .wildflowerBed, .riverBoulders])
             }
             let n1 = sin(wx * 0.044 + phase) * cos(wy * 0.046 - phase * 0.7)
             let n2 = sin((wx * 0.028 - wy * 0.032) + phase * 1.3)
             let bVal = max(0, min(1, 0.5 + 0.34 * n1 + 0.22 * n2))
             if bVal > 0.56 {
-                return ([.autumnOak, .autumnMaple, .birch, .autumnOak], [.autumnShrub, .berryBush, .mossyLogMushroom, .fernCluster, .wildflowerBed])
+                return ([.autumnOak, .autumnMaple, .birch, .autumnOak, .wisteria], [.autumnShrub, .hedgerowMound, .lupineSpires, .berryBush, .mossyLogMushroom, .fernCluster])
             }
             if bVal < 0.38 {
-                return ([.blossom, .birch, .willow, .oak], [.floweringShrub, .wildflowerBed, .fernCluster, .berryBush])
+                return ([.blossom, .wisteria, .birch, .willow, .oak], [.lupineSpires, .hedgerowMound, .floweringShrub, .wildflowerBed, .fernCluster])
             }
-            return ([.ancientOak, .oak, .birch, .blossom, .autumnMaple, .alpinePine], [.floweringShrub, .berryBush, .fernCluster, .mossyLogMushroom, .wildflowerBed])
+            return ([.ancientOak, .oak, .wisteria, .birch, .blossom, .autumnMaple, .alpinePine], [.lupineSpires, .hedgerowMound, .floweringShrub, .berryBush, .fernCluster, .mossyLogMushroom, .wildflowerBed])
+        }
+
+        func floraScale(_ fk: VoxelFloraKind, roll: Float) -> Float {
+            switch fk {
+            case .floweringShrub, .autumnShrub, .berryBush: return 0.24 + roll * 0.08
+            case .hedgerowMound: return 0.26 + roll * 0.10
+            case .lupineSpires: return 0.26 + roll * 0.11
+            case .hangingVines: return 0.32 + roll * 0.08
+            case .cattailReeds, .fernCluster, .mossyLogMushroom, .riverBoulders: return 0.23 + roll * 0.08
+            case .wildflowerBed: return 0.22 + roll * 0.07
+            case .lilyPadLotus: return 0.30 + roll * 0.08
+            }
         }
 
         func clearsLandmarkFront(_ wx: Float, _ wy: Float) -> Bool {
             for nw in elevMap.nodeWorlds {
-                if hypot(wx - nw.pos.x, wy - (nw.pos.y - 3.6)) < 5.6 { return false }
+                if hypot(wx - nw.pos.x, wy - (nw.pos.y - 3.6)) < 4.8 { return false }
             }
             return true
         }
 
         var treePositions: [SIMD2<Float>] = []
-        let targetTrees = isSky ? 110 : 330
+        let targetTrees = isSky ? 56 : 370
 
-        // Layer A: Realistic-height biome woodland groves + waist-high companion undergrowth
-        for attempt in 0..<(targetTrees * 14) {
+        // Layer A: Dense multi-tier overlapping woodland groves + lush companion undergrowth
+        for attempt in 0..<(targetTrees * 16) {
             if treePositions.count >= targetTrees { break }
             let wx = b.minX + 3.0 + AutoChessVoxelElevationMap.hash2D(attempt * 13, 7, seed) * (spanX - 6.0)
             let wy = b.minY + 3.0 + AutoChessVoxelElevationMap.hash2D(attempt * 17, 29, seed ^ 0x99) * (spanY - 8.0)
             let rDist = elevMap.distToRoads(wx, wy)
             let nDist = elevMap.nearestNodeDist(wx, wy)
-            if rDist < (isSky ? 2.6 : 3.4) || nDist < (isSky ? 4.8 : 7.0) { continue }
+            if rDist < (isSky ? 2.4 : 2.8) || nDist < (isSky ? 4.4 : 5.6) { continue }
             if !clearsLandmarkFront(wx, wy) { continue }
-            if bridgeCenters.contains(where: { hypot($0.x - wx, $0.y - wy) < 5.0 }) { continue }
-            if isSky && elevMap.skyIslandAlpha(wx, wy) < 0.68 { continue }
+            if bridgeCenters.contains(where: { hypot($0.x - wx, $0.y - wy) < 4.6 }) { continue }
+            if isSky && elevMap.skyIslandAlpha(wx, wy) < 0.48 { continue }
             if !isSky && elevMap.waterDepthAt(wx, wy, nDist) > 0.04 { continue }
-            if treePositions.contains(where: { hypot($0.x - wx, $0.y - wy) < (isSky ? 3.2 : 3.4) }) { continue }
+            if treePositions.contains(where: { hypot($0.x - wx, $0.y - wy) < (isSky ? 2.8 : 2.80) }) { continue }
             treePositions.append(SIMD2(wx, wy))
 
             let (trees, flora) = biomePalette(at: wx, wy)
             let tKind = trees[Int(AutoChessVoxelElevationMap.hash2D(attempt, 71, seed) * Float(trees.count)) % trees.count]
             let sizeRoll = AutoChessVoxelElevationMap.hash2D(attempt, 41, seed)
-            let baseScale: Float
+            let rawBaseScale: Float
             switch tKind {
-            case .ancientOak: baseScale = 0.36 + sizeRoll * 0.08
-            case .alpinePine, .cypress: baseScale = 0.34 + sizeRoll * 0.10
-            default: baseScale = sizeRoll < 0.14 ? 0.23 : (0.28 + sizeRoll * 0.09)
+            case .ancientOak, .wisteria: rawBaseScale = 0.34 + sizeRoll * 0.14
+            case .alpinePine, .cypress: rawBaseScale = 0.32 + sizeRoll * 0.14
+            default: rawBaseScale = sizeRoll < 0.16 ? 0.22 : (0.28 + sizeRoll * 0.14)
             }
+            let baseScale = isSky ? rawBaseScale : (rawBaseScale * 1.08)
             let rot = AutoChessVoxelElevationMap.hash2D(attempt, 19, seed) * Float.pi * 2
             let zBase = elevMap.sampleHeight(wx, wy)
             addProp("tree:\(tKind)", translation(SIMD3(wx, wy, zBase)) * rotationZ(rot) * scale(baseScale),
                     center: SIMD2(wx, wy), radius: 5.5, shadow: true)
 
-            let compCount = isSky ? 1 : 2
+            let compCount = isSky ? 1 : (attempt % 3 == 0 ? 2 : 1)
             for ci in 0..<compCount {
+                if builtProps.count > 3450 { break }
                 let ang = AutoChessVoxelElevationMap.hash2D(attempt * 5 + ci, 83, seed) * Float.pi * 2
-                let rad: Float = 2.0 + AutoChessVoxelElevationMap.hash2D(attempt * 3 + ci, 97, seed) * 2.2
+                let rad: Float = 1.8 + AutoChessVoxelElevationMap.hash2D(attempt * 3 + ci, 97, seed) * 2.4
                 let cx = wx + cos(ang) * rad
                 let cy = wy + sin(ang) * rad
                 let cnDist = elevMap.nearestNodeDist(cx, cy)
                 let crDist = elevMap.distToRoads(cx, cy)
-                if crDist < 2.6 || cnDist < 4.5 { continue }
-                if isSky && elevMap.skyIslandAlpha(cx, cy) < 0.62 { continue }
+                if crDist < 2.0 || cnDist < 4.0 { continue }
+                if isSky && elevMap.skyIslandAlpha(cx, cy) < 0.48 { continue }
                 if !isSky && elevMap.waterDepthAt(cx, cy, cnDist) > 0.03 { continue }
                 let fKind = flora[Int(AutoChessVoxelElevationMap.hash2D(attempt + ci, 113, seed) * Float(flora.count)) % flora.count]
+                if fKind == .hangingVines { continue }
                 let fRoll = AutoChessVoxelElevationMap.hash2D(attempt + ci, 131, seed)
-                let fs: Float
-                switch fKind {
-                case .floweringShrub, .autumnShrub, .berryBush: fs = 0.22 + fRoll * 0.06
-                case .cattailReeds, .fernCluster, .mossyLogMushroom, .riverBoulders: fs = 0.22 + fRoll * 0.08
-                case .wildflowerBed: fs = 0.20 + fRoll * 0.05
-                case .lilyPadLotus: fs = 0.28 + fRoll * 0.06
-                }
-                addProp("flora:\(fKind)", translation(SIMD3(cx, cy, elevMap.sampleHeight(cx, cy))) * rotationZ(ang) * scale(fs),
+                addProp("flora:\(fKind)", translation(SIMD3(cx, cy, elevMap.sampleHeight(cx, cy))) * rotationZ(ang) * scale(floraScale(fKind, roll: fRoll)),
                         center: SIMD2(cx, cy), radius: 3.0, shadow: false)
             }
         }
 
-        // Layer B: Sprawling waterfront ecosystem (willows, cattails, river boulders & floating lotus pads!)
+        // Layer B: Sprawling waterfront ecosystem (willows, wisteria, reeds, hedgerows, lupines & lotus pads!)
         if !isSky {
-            for i in 0..<46 {
-                let wx = b.minX + 6.0 + Float(i) / 45.0 * (spanX - 12.0)
+            for i in 0..<88 {
+                let wx = b.minX + 5.0 + Float(i) / 87.0 * (spanX - 10.0)
                 let side: Float = i % 2 == 0 ? 1.0 : -1.0
-                let wy = elevMap.riverCenterY(wx) + side * (4.4 + AutoChessVoxelElevationMap.hash2D(i, 61, seed) * 1.4)
+                let wy = elevMap.riverCenterY(wx) + side * (4.1 + AutoChessVoxelElevationMap.hash2D(i, 61, seed) * 1.8)
                 let nDist = elevMap.nearestNodeDist(wx, wy), rDist = elevMap.distToRoads(wx, wy)
-                if nDist < 6.0 || rDist < 2.8 || bridgeCenters.contains(where: { hypot($0.x - wx, $0.y - wy) < 5.2 }) { continue }
+                if nDist < 4.8 || rDist < 2.2 || bridgeCenters.contains(where: { hypot($0.x - wx, $0.y - wy) < 4.8 }) { continue }
                 if elevMap.waterDepthAt(wx, wy, nDist) > 0.04 { continue }
-                let fKey = i % 4 == 0 ? "tree:willow" : (i % 3 == 0 ? "flora:riverBoulders" : (i % 2 == 0 ? "flora:cattailReeds" : "flora:fernCluster"))
-                let s: Float = fKey == "tree:willow" ? 0.30 : (0.24 + AutoChessVoxelElevationMap.hash2D(i, 89, seed) * 0.06)
+                let fKey: String
+                switch i % 7 {
+                case 0: fKey = "tree:willow"
+                case 1: fKey = "flora:cattailReeds"
+                case 2: fKey = "flora:hedgerowMound"
+                case 3: fKey = "tree:wisteria"
+                case 4: fKey = "flora:lupineSpires"
+                case 5: fKey = "flora:riverBoulders"
+                default: fKey = "flora:fernCluster"
+                }
+                let s: Float = fKey.hasPrefix("tree:") ? (0.28 + AutoChessVoxelElevationMap.hash2D(i, 89, seed) * 0.08) : (0.25 + AutoChessVoxelElevationMap.hash2D(i, 89, seed) * 0.08)
                 addProp(fKey, translation(SIMD3(wx, wy, elevMap.sampleHeight(wx, wy))) * rotationZ(AutoChessVoxelElevationMap.hash2D(i, 23, seed) * 6.28) * scale(s),
-                        center: SIMD2(wx, wy), radius: 4.5, shadow: fKey == "tree:willow")
+                        center: SIMD2(wx, wy), radius: 4.5, shadow: fKey.hasPrefix("tree:"))
             }
-            for i in 0..<18 {
-                let ang = Float(i) / 18.0 * Float.pi * 2.0 + 0.15
-                let rad: Float = i % 2 == 0 ? 0.50 : 0.78
+            for i in 0..<30 {
+                let ang = Float(i) / 30.0 * Float.pi * 2.0 + 0.15
+                let rad: Float = i % 2 == 0 ? 0.45 : 0.78
                 let lx = elevMap.lakeCenter.x + cos(ang) * elevMap.lakeRX * rad
                 let ly = elevMap.lakeCenter.y + sin(ang) * elevMap.lakeRY * rad
-                if elevMap.nearestNodeDist(lx, ly) < 5.2 { continue }
-                addProp("flora:lilyPadLotus", translation(SIMD3(lx, ly, -0.05)) * rotationZ(ang) * scale(0.28 + AutoChessVoxelElevationMap.hash2D(i, 47, seed) * 0.06),
+                if elevMap.nearestNodeDist(lx, ly) < 4.8 { continue }
+                addProp("flora:lilyPadLotus", translation(SIMD3(lx, ly, -0.05)) * rotationZ(ang) * scale(0.30 + AutoChessVoxelElevationMap.hash2D(i, 47, seed) * 0.08),
                         center: SIMD2(lx, ly), radius: 3.0, shadow: false)
+            }
+            // Dedicated roadside & terrace-rim wildflower border belt (~120 lush cottage-garden clusters!)
+            var roadBorderPlaced = 0
+            let borderKeys = ["flora:hedgerowMound", "flora:lupineSpires", "flora:wildflowerBed", "flora:fernCluster"]
+            for attempt in 0..<900 {
+                if roadBorderPlaced >= 110 || builtProps.count > 3500 { break }
+                let wx = b.minX + 5.0 + AutoChessVoxelElevationMap.hash2D(attempt * 23, 331, seed ^ 0x1B) * (spanX - 10.0)
+                let wy = b.minY + 5.0 + AutoChessVoxelElevationMap.hash2D(attempt * 31, 337, seed ^ 0x4E) * (spanY - 10.0)
+                let rDist = elevMap.distToRoads(wx, wy)
+                let nDist = elevMap.nearestNodeDist(wx, wy)
+                if rDist < 2.1 || rDist > 3.8 || nDist < 4.3 { continue }
+                if !clearsLandmarkFront(wx, wy) || elevMap.waterDepthAt(wx, wy, nDist) > 0.03 { continue }
+                let key = borderKeys[(roadBorderPlaced + attempt) % borderKeys.count]
+                let sc: Float = 0.22 + AutoChessVoxelElevationMap.hash2D(attempt, 349, seed) * 0.09
+                addProp(key, translation(SIMD3(wx, wy, elevMap.sampleHeight(wx, wy))) * rotationZ(AutoChessVoxelElevationMap.hash2D(attempt, 353, seed) * 6.28) * scale(sc),
+                        center: SIMD2(wx, wy), radius: 2.8, shadow: false)
+                roadBorderPlaced += 1
             }
         }
 
-        // Layer C: Glade undergrowth & sky crystals
-        let targetCarpet = isSky ? 120 : 360
-        for attempt in 0..<(targetCarpet * 5) {
-            if builtProps.count > 1600 { break }
+        // Layer C: Glade undergrowth & sky crystals (fixed premature break bug!)
+        let targetCarpet = isSky ? 72 : 180
+        var placedCarpet = 0
+        for attempt in 0..<(targetCarpet * 8) {
+            if placedCarpet >= targetCarpet || builtProps.count > 3520 { break }
             let wx = b.minX + 4.0 + AutoChessVoxelElevationMap.hash2D(attempt * 19, 137, seed ^ 0x5A) * (spanX - 8.0)
             let wy = b.minY + 4.0 + AutoChessVoxelElevationMap.hash2D(attempt * 23, 149, seed ^ 0xC3) * (spanY - 10.0)
             let nDist = elevMap.nearestNodeDist(wx, wy), rDist = elevMap.distToRoads(wx, wy)
-            if rDist < 2.6 || nDist < 5.2 { continue }
-            if isSky && elevMap.skyIslandAlpha(wx, wy) < 0.65 { continue }
+            if rDist < 2.2 || nDist < 4.5 { continue }
+            if isSky && elevMap.skyIslandAlpha(wx, wy) < 0.45 { continue }
             if !isSky && elevMap.waterDepthAt(wx, wy, nDist) > 0.03 { continue }
             let (_, flora) = biomePalette(at: wx, wy)
             let pickKey: String
             let emissive: Float
             let s: Float
             let r = AutoChessVoxelElevationMap.hash2D(attempt, 173, seed)
-            if isSky && AutoChessVoxelElevationMap.hash2D(attempt, 211, seed) < 0.22 {
-                pickKey = "skyCrystal"; emissive = 0.35; s = 0.26
+            if isSky && AutoChessVoxelElevationMap.hash2D(attempt, 211, seed) < 0.24 {
+                pickKey = "skyCrystal"; emissive = 0.38; s = 0.26
             } else {
                 let fk = flora[Int(AutoChessVoxelElevationMap.hash2D(attempt, 193, seed) * Float(flora.count)) % flora.count]
+                if fk == .hangingVines { continue }
                 pickKey = "flora:\(fk)"; emissive = 0
-                switch fk {
-                case .floweringShrub, .autumnShrub, .berryBush: s = 0.22 + r * 0.06
-                case .cattailReeds, .fernCluster, .mossyLogMushroom, .riverBoulders: s = 0.22 + r * 0.07
-                case .wildflowerBed: s = 0.20 + r * 0.05
-                case .lilyPadLotus: s = 0.28 + r * 0.05
-                }
+                s = floraScale(fk, roll: r)
             }
             addProp(pickKey, translation(SIMD3(wx, wy, elevMap.sampleHeight(wx, wy))) * rotationZ(AutoChessVoxelElevationMap.hash2D(attempt, 157, seed) * 6.28) * scale(s),
                     center: SIMD2(wx, wy), radius: 3.0, emissive: emissive, shadow: false)
-            if attempt >= targetCarpet { break }
+            placedCarpet += 1
+        }
+
+        // Layer D: Plush multi-variant 3D flower & grass cushions uniting terrain with trees/landmarks (fixed premature break bug!)
+        let tuftCount = isSky ? 72 : 160
+        var placedTufts = 0
+        for i in 0..<(tuftCount * 6) {
+            if placedTufts >= tuftCount || builtProps.count > 3600 { break }
+            let wx = b.minX + 4.0 + AutoChessVoxelElevationMap.hash2D(i * 17, 251, seed ^ 0x2F) * (spanX - 8.0)
+            let wy = b.minY + 4.0 + AutoChessVoxelElevationMap.hash2D(i * 29, 263, seed ^ 0x71) * (spanY - 8.0)
+            let nDist = elevMap.nearestNodeDist(wx, wy), rDist = elevMap.distToRoads(wx, wy)
+            if rDist < 1.9 || nDist < 4.1 { continue }
+            if isSky && elevMap.skyIslandAlpha(wx, wy) < 0.50 { continue }
+            if !isSky && elevMap.waterDepthAt(wx, wy, nDist) > 0.03 { continue }
+            let tv: Int
+            if isSky {
+                tv = [4, 1, 0][i % 3]
+            } else {
+                let (trees, _) = biomePalette(at: wx, wy)
+                if trees.contains(.blossom) { tv = [1, 0, 4][i % 3] }
+                else if trees.contains(.autumnMaple) || trees.contains(.autumnOak) { tv = [2, 0, 5][i % 3] }
+                else if trees.contains(.alpinePine) { tv = [3, 5, 0][i % 3] }
+                else { tv = [0, 1, 5][i % 3] }
+            }
+            let sc: Float = (0.25 + AutoChessVoxelElevationMap.hash2D(i, 277, seed) * 0.12) * 1.10
+            addProp("tuft:\(tv)", translation(SIMD3(wx, wy, elevMap.sampleHeight(wx, wy))) * rotationZ(AutoChessVoxelElevationMap.hash2D(i, 281, seed) * 6.28) * scale(sc),
+                    center: SIMD2(wx, wy), radius: 2.4, shadow: false)
+            placedTufts += 1
         }
 
         // 7. Ambient 3D Voxel Wildlife (soaring birds/sky-gulls, butterflies, bunnies, sheep, river ducks & fireflies!)
@@ -1442,10 +1760,23 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             }
         }
 
+        let wfAnchors: [SIMD3<Float>] = builtProps.compactMap { p in
+            if p.meshKey == "waterfallGorge" {
+                let c = p.model.columns.3
+                return SIMD3(c.x, c.y - 1.2, max(0.2, c.z + 0.5))
+            }
+            if p.meshKey == "skyWaterfall" {
+                let c = p.model.columns.3
+                let sy = simd_length(SIMD3(p.model.columns.1.x, p.model.columns.1.y, p.model.columns.1.z))
+                return SIMD3(c.x, c.y, c.z - sy * 15.0)
+            }
+            return nil
+        }
+
         return BuiltWorld(
             maskW: maskW, maskH: maskH, maskBytes: maskBytes,
-            terrainVerts: terrainVerts, waterVerts: waterVerts,
-            uniforms: uniforms, props: builtProps, creatures: builtCreatures
+            terrainVerts: terrainVerts, terrainIndices: terrainIndices, waterVerts: waterVerts,
+            uniforms: uniforms, props: builtProps, creatures: builtCreatures, waterfallAnchors: wfAnchors
         )
     }
 
@@ -1453,10 +1784,56 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
+    private static func extractFrustumPlanes(_ m: simd_float4x4) -> [SIMD4<Float>] {
+        let r0 = SIMD4<Float>(m.columns.0.x, m.columns.1.x, m.columns.2.x, m.columns.3.x)
+        let r1 = SIMD4<Float>(m.columns.0.y, m.columns.1.y, m.columns.2.y, m.columns.3.y)
+        let r2 = SIMD4<Float>(m.columns.0.z, m.columns.1.z, m.columns.2.z, m.columns.3.z)
+        let r3 = SIMD4<Float>(m.columns.0.w, m.columns.1.w, m.columns.2.w, m.columns.3.w)
+        let raw = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+        return raw.map { p in
+            let len = max(1e-6, simd_length(SIMD3(p.x, p.y, p.z)))
+            return p / len
+        }
+    }
+
+    private static func sphereInFrustum(_ c: SIMD3<Float>, radius: Float, planes: [SIMD4<Float>]) -> Bool {
+        for p in planes {
+            if p.x * c.x + p.y * c.y + p.z * c.z + p.w < -radius { return false }
+        }
+        return true
+    }
+
+    private func ensureStagingBuffer(slot: Int, neededCount: Int) -> MTLBuffer? {
+        let cap = max(neededCount, 512)
+        if let existing = instanceStagingBuffers[slot], instanceStagingCapacity[slot] >= cap {
+            return existing
+        }
+        let allocCap = max(cap, instanceStagingCapacity[slot] * 2)
+        let buf = device.makeBuffer(length: allocCap * MemoryLayout<VoxelMapDrawUniforms>.stride, options: .storageModeShared)
+        instanceStagingBuffers[slot] = buf
+        instanceStagingCapacity[slot] = allocCap
+        return buf
+    }
+
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
         if !paused { elapsed += Float(min(0.1, max(0.0, now - lastFrameTime))) }
         lastFrameTime = now
+
+        // Adaptive idle FPS: 30fps while moving/marching, 20fps while stationary!
+        stateLock.lock()
+        let cam = camera
+        let walking = heroActors.contains { $0.isWalking }
+        stateLock.unlock()
+        let camMoved = simd_distance(cam.eye, lastCameraEye) > 0.02 || simd_distance(cam.clampedTarget, lastCameraTarget) > 0.02
+        if camMoved || walking {
+            idleSinceTime = now
+            lastCameraEye = cam.eye
+            lastCameraTarget = cam.clampedTarget
+            if view.preferredFramesPerSecond != 30 { view.preferredFramesPerSecond = 30 }
+        } else if (now - idleSinceTime) > 1.5 {
+            if view.preferredFramesPerSecond != 20 { view.preferredFramesPerSecond = 20 }
+        }
 
         guard inFlight.wait(timeout: .now()) == .success else { return }
         guard let drawable = view.currentDrawable,
@@ -1480,7 +1857,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         if let existing = mainDepthTexture, existing.width == width, existing.height == height { return existing }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: width, height: height, mipmapped: false)
         desc.storageMode = .private
-        desc.usage = .renderTarget
+        desc.usage = [.renderTarget, .shaderRead]
         guard let tex = device.makeTexture(descriptor: desc) else { throw ShadowLabError.setup("无法分配 3D 地图深度缓冲") }
         mainDepthTexture = tex
         return tex
@@ -1496,6 +1873,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
     ) throws {
         stateLock.lock()
         let tBuf = terrainBuffer
+        let tIdxBuf = terrainIndexBuffer
+        let tIdxCount = terrainIndexCount
         let tCount = terrainVertexCount
         let wBuf = waterBuffer
         let wCount = waterVertexCount
@@ -1503,10 +1882,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         var tUniforms = terrainUniforms
         let curProps = props
         let curCreatures = creatures
+        let curWFAnchors = waterfallAnchors
         let curHeroes = heroActors
         let curSelected = selectedHeroIDs
         let cam = cameraOverride ?? camera
         let theme = currentTheme
+        let curSig = builtSignature
         stateLock.unlock()
 
         tUniforms.biomeParams.z = time
@@ -1526,8 +1907,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         let lightProj = ShadowLabMath.orthographic(halfWidth: halfW, halfHeight: halfH, near: 1.0, far: 210.0)
         let lightViewProj = lightProj * lightView
 
-        let skyTop: SIMD3<Float> = theme == .skyIsland ? SIMD3(0.20, 0.52, 0.88) : SIMD3(0.30, 0.60, 0.88)
-        let skyHorizon: SIMD3<Float> = theme == .skyIsland ? SIMD3(0.76, 0.91, 0.99) : SIMD3(0.84, 0.90, 0.80)
+        let skyTop: SIMD3<Float> = theme == .skyIsland ? SIMD3(0.32, 0.56, 0.80) : SIMD3(0.42, 0.64, 0.84)
+        let skyHorizon: SIMD3<Float> = theme == .skyIsland ? SIMD3(0.84, 0.90, 0.94) : SIMD3(0.92, 0.88, 0.78)
         let fogStart = max(56.0, cam.distance * 0.88)
 
         var frameU = VoxelMapFrameUniforms(
@@ -1536,15 +1917,142 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             sunDirTime: SIMD4(sunDir, time),
             cameraPos: SIMD4(cam.eye, 0.0038),
             skyTop: SIMD4(skyTop, fogStart),
-            skyHorizon: SIMD4(skyHorizon, 1.0),
+            skyHorizon: SIMD4(skyHorizon, theme == .skyIsland ? 8.0 : 1.0),
             options: SIMD4(1.0, 1.0 / Float(shadowSize), 0.92, 0.72)
         )
 
-        // Frustum/distance culling around active camera target keeps sprawling map super silky!
-        let cullLimit = max(58.0, cam.distance * 0.95)
+        // True 6-plane frustum culling + distance limit eliminates behind-camera & offscreen props!
+        let planes = Self.extractFrustumPlanes(cam.viewProj)
+        let cullLimit = max(54.0, cam.distance * 0.86)
+        let smallPropLimit = min(cullLimit, max(42.0, cam.distance * 0.72))
+        let skipTufts = cam.distance > 86.0
+        let isOverview = cam.distance > 86.0
+        let overviewSkipKeys: Set<String> = [
+            "flora:wildflowerBed", "flora:fernCluster", "flora:mossyLogMushroom",
+            "flora:cattailReeds", "flora:riverBoulders", "flora:lilyPadLotus"
+        ]
         let visibleProps = curProps.filter { p in
-            p.isCloud || hypot(p.centerXY.x - camTarget.x, p.centerXY.y - camTarget.y) <= (cullLimit + p.cullRadius)
+            if p.isCloud {
+                return Self.sphereInFrustum(SIMD3(p.centerXY.x, p.centerXY.y, p.centerZ), radius: p.cullRadius + 4.0, planes: planes)
+            }
+            if skipTufts && p.meshKey.hasPrefix("tuft:") { return false }
+            if isOverview && overviewSkipKeys.contains(p.meshKey) { return false }
+            let limit = p.cullRadius <= 3.0 ? smallPropLimit : cullLimit
+            if hypot(p.centerXY.x - camTarget.x, p.centerXY.y - camTarget.y) > (limit + p.cullRadius) { return false }
+            return Self.sphereInFrustum(SIMD3(p.centerXY.x, p.centerXY.y, p.centerZ + p.cullRadius * 0.4), radius: p.cullRadius + 3.5, planes: planes)
         }
+
+        // Determine whether directional shadow map needs re-rendering (skip when stationary!)
+        let anyHeroWalking = curHeroes.contains { $0.isWalking }
+        let shadowInterval: Float = anyHeroWalking ? 0.08 : 0.25
+        let needShadowUpdate = cameraOverride != nil
+            || !hasValidShadow
+            || curSig != lastShadowSignature
+            || simd_distance(snappedTarget, lastShadowSnappedTarget) > 0.01
+            || abs(halfW - lastShadowHalfW) > 0.05
+            || (time - lastShadowUpdateTime) >= shadowInterval
+
+        // Group visible props by meshKey into a single double-buffered GPU staging buffer for hardware instancing!
+        var opaqueGroups: [String: [VoxelMapDrawUniforms]] = [:]
+        var shadowGroups: [String: [VoxelMapDrawUniforms]] = [:]
+        var transGroups: [String: [VoxelMapDrawUniforms]] = [:]
+        var totalInst = 0
+        for p in visibleProps {
+            guard let gpu = meshLibrary[p.meshKey] else { continue }
+            var model = p.model
+            if p.isCloud {
+                model = Self.translation(SIMD3(sin(time * 0.35 + p.cloudPhase) * 2.0, 0, cos(time * 0.28 + p.cloudPhase) * 0.4)) * model
+            }
+            let du = VoxelMapDrawUniforms(model: model, normalMatrix: model, tint: SIMD4(1, 1, 1, 1), params: SIMD4(p.emissiveBoost, 1, 0, 0))
+            if gpu.opaqueBuffer != nil && gpu.opaqueCount > 0 {
+                opaqueGroups[p.meshKey, default: []].append(du)
+                totalInst += 1
+                if needShadowUpdate && p.castsShadow && (!isOverview || p.cullRadius > 3.5) {
+                    shadowGroups[p.meshKey, default: []].append(du)
+                    totalInst += 1
+                }
+            }
+            if gpu.translucentBuffer != nil && gpu.translucentCount > 0 {
+                transGroups[p.meshKey, default: []].append(du)
+                totalInst += 1
+            }
+        }
+
+        // Soft ground contact shadows beneath WorldMap heroes (instanced in translucent pass!)
+        if meshLibrary["contactShadow"] != nil {
+            for actor in curHeroes {
+                let wp = actor.worldPosition
+                let csScale = actor.scale * 1.45 * max(0.55, 1.0 - actor.bobOffset * 0.14)
+                let csm = Self.translation(SIMD3(wp.x, wp.y, wp.z + 0.05)) * Self.scale3(csScale, csScale * 0.85, 1.0)
+                transGroups["contactShadow", default: []].append(VoxelMapDrawUniforms(
+                    model: csm, normalMatrix: csm, tint: SIMD4(0.14, 0.18, 0.28, 0.85), params: SIMD4(0.0, -1.0, 0, 0)
+                ))
+                totalInst += 1
+            }
+        }
+
+        // Animated waterfall plunge-pool splash mist & gentle Sky Island drifting motes (instanced fxStarCross!)
+        if meshLibrary["fxStarCross"] != nil {
+            for (wi, anc) in curWFAnchors.enumerated() {
+                guard hypot(anc.x - camTarget.x, anc.y - camTarget.y) <= (cullLimit + 8.0) else { continue }
+                for di in 0..<5 {
+                    let ph = Float(wi * 5 + di) * 1.37
+                    let cyc = (time * (0.95 + Float(di % 3) * 0.22) + ph).truncatingRemainder(dividingBy: 1.0)
+                    let sx = sin(ph * 3.1) * (1.2 + cyc * 1.8)
+                    let sy = -0.35 - cyc * 1.4
+                    let dz = sin(cyc * Float.pi) * (1.2 + Float(di % 2) * 0.5)
+                    let envA = sin(cyc * Float.pi)
+                    let sm = Self.translation(SIMD3(anc.x + sx, anc.y + sy, anc.z + dz))
+                        * Self.rotationZ(time * 2.1 + ph) * Self.scale(0.28 + envA * 0.16)
+                    transGroups["fxStarCross", default: []].append(VoxelMapDrawUniforms(
+                        model: sm, normalMatrix: sm, tint: SIMD4(0.86, 0.98, 1.0, 0.72 * envA), params: SIMD4(0.85, -2.0, 0, ph)
+                    ))
+                    totalInst += 1
+                }
+            }
+            if theme == .skyIsland {
+                for i in 0..<16 {
+                    let ph = Float(i) * 1.618
+                    let mx = sin(ph * 4.3) * 44.0 + sin(time * 0.45 + ph) * 3.0
+                    let my = cos(ph * 3.1) * 28.0 + cos(time * 0.38 + ph) * 2.2
+                    let mz = 1.5 + Float(i % 6) * 2.1 + sin(time * 1.1 + ph) * 0.9
+                    let sm = Self.translation(SIMD3(mx, my, mz)) * Self.rotationZ(time * 1.5 + ph) * Self.scale(0.32)
+                    let col: SIMD4<Float> = (i % 2 == 0) ? SIMD4(1.0, 0.96, 0.78, 0.78) : SIMD4(0.80, 0.95, 1.0, 0.78)
+                    transGroups["fxStarCross", default: []].append(VoxelMapDrawUniforms(
+                        model: sm, normalMatrix: sm, tint: col, params: SIMD4(1.05, -2.0, 0, ph)
+                    ))
+                    totalInst += 1
+                }
+            }
+        }
+
+        let slot = stagingSlot
+        stagingSlot = (stagingSlot + 1) & 1
+        let stagingBuf = ensureStagingBuffer(slot: slot, neededCount: max(1, totalInst))
+        var writeIdx = 0
+        let stride = MemoryLayout<VoxelMapDrawUniforms>.stride
+        func packGroups(_ groups: [String: [VoxelMapDrawUniforms]]) -> [(VoxelMapGPUMesh, Int, Int)] {
+            guard let buf = stagingBuf else { return [] }
+            let basePtr = buf.contents().assumingMemoryBound(to: VoxelMapDrawUniforms.self)
+            var batches: [(VoxelMapGPUMesh, Int, Int)] = []
+            batches.reserveCapacity(groups.count)
+            for (key, list) in groups {
+                guard let gpu = meshLibrary[key], !list.isEmpty else { continue }
+                let byteOffset = writeIdx * stride
+                list.withUnsafeBufferPointer { src in
+                    if let addr = src.baseAddress {
+                        (basePtr + writeIdx).update(from: addr, count: list.count)
+                    }
+                }
+                batches.append((gpu, byteOffset, list.count))
+                writeIdx += list.count
+            }
+            return batches
+        }
+        let shadowBatches = needShadowUpdate ? packGroups(shadowGroups) : []
+        let opaqueBatches = packGroups(opaqueGroups)
+        let transBatches = packGroups(transGroups)
+        lastPerfLogSummary = "draws=\(opaqueBatches.count)+\(transBatches.count) inst vis=\(visibleProps.count)/\(curProps.count) sh=\(needShadowUpdate ? 1 : 0)"
 
         // Exact 3D hero transforms directly from shared elevationMap worldPosition (0.00px alignment!)
         var heroDraws: [(VoxelMapGPUMesh, VoxelMapDrawUniforms)] = []
@@ -1612,60 +2120,80 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             ), castShadow))
         }
 
-        // 1. Directional Shadow Pass (2048×2048)
-        let shPass = MTLRenderPassDescriptor()
-        shPass.depthAttachment.texture = shadowMap
-        shPass.depthAttachment.loadAction = .clear
-        shPass.depthAttachment.storeAction = .store
-        shPass.depthAttachment.clearDepth = 1.0
-        if let shEnc = command.makeRenderCommandEncoder(descriptor: shPass) {
-            shEnc.setDepthStencilState(depthStateWrite)
-            shEnc.setCullMode(.back)
-            shEnc.setFrontFacing(.counterClockwise)
-            shEnc.setVertexBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
+        // 1. Directional Shadow Pass (cached when stationary! 1280×1280 instanced indexed quads!)
+        let idxBuf = sharedQuadIndexBuf
+        if needShadowUpdate {
+            hasValidShadow = true
+            lastShadowSignature = curSig
+            lastShadowSnappedTarget = snappedTarget
+            lastShadowHalfW = halfW
+            lastShadowUpdateTime = time
 
-            if theme != .skyIsland, let tBuf, tCount > 0 {
-                shEnc.setRenderPipelineState(terrainShadowPipeline)
-                shEnc.setDepthBias(2.2, slopeScale: 2.8, clamp: 0.02)
-                shEnc.setVertexBuffer(tBuf, offset: 0, index: 0)
-                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tCount)
-                shEnc.setDepthBias(0, slopeScale: 0, clamp: 0)
-            }
+            let shPass = MTLRenderPassDescriptor()
+            shPass.depthAttachment.texture = shadowMap
+            shPass.depthAttachment.loadAction = .clear
+            shPass.depthAttachment.storeAction = .store
+            shPass.depthAttachment.clearDepth = 1.0
+            if let shEnc = command.makeRenderCommandEncoder(descriptor: shPass) {
+                shEnc.setDepthStencilState(depthStateWrite)
+                shEnc.setCullMode(.back)
+                shEnc.setFrontFacing(.counterClockwise)
+                shEnc.setVertexBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
 
-            shEnc.setRenderPipelineState(shadowPipeline)
-            for p in visibleProps where p.castsShadow {
-                guard let gpu = meshLibrary[p.meshKey], let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
-                var u = VoxelMapDrawUniforms(model: p.model, normalMatrix: p.model, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0, 1, 0, 0))
-                shEnc.setVertexBuffer(buf, offset: 0, index: 0)
-                shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+                if theme != .skyIsland, let tBuf, let tIdxBuf, tIdxCount > 0 {
+                    shEnc.setRenderPipelineState(terrainShadowPipeline)
+                    shEnc.setDepthBias(2.2, slopeScale: 2.8, clamp: 0.02)
+                    shEnc.setVertexBuffer(tBuf, offset: 0, index: 0)
+                    shEnc.drawIndexedPrimitives(type: .triangle, indexCount: tIdxCount, indexType: .uint32, indexBuffer: tIdxBuf, indexBufferOffset: 0)
+                    shEnc.setDepthBias(0, slopeScale: 0, clamp: 0)
+                }
+
+                if let stagingBuf {
+                    shEnc.setRenderPipelineState(shadowInstancedPipeline)
+                    for (gpu, offset, count) in shadowBatches {
+                        guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                        shEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                        shEnc.setVertexBuffer(stagingBuf, offset: offset, index: 2)
+                        drawMesh(shEnc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf, instanceCount: count)
+                    }
+                }
+
+                shEnc.setRenderPipelineState(shadowPipeline)
+                for (gpu, var u) in heroDraws {
+                    guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                    shEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                    shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                    drawMesh(shEnc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
+                }
+                for (gpu, var u, castShadow) in creatureDraws where castShadow {
+                    guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                    shEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                    shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
+                    drawMesh(shEnc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
+                }
+                shEnc.endEncoding()
             }
-            for (gpu, var u) in heroDraws {
-                guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
-                shEnc.setVertexBuffer(buf, offset: 0, index: 0)
-                shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
-            }
-            for (gpu, var u, castShadow) in creatureDraws where castShadow {
-                guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
-                shEnc.setVertexBuffer(buf, offset: 0, index: 0)
-                shEnc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-                shEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
-            }
-            shEnc.endEncoding()
         }
 
-        // 2. Main 3D Pass -> MeadowPostProcess offscreen target
-        let depthTex = try ensureMainDepth(width: width, height: height)
-        let worldTarget = try postProcess.worldTarget(width: width, height: height)
-        let mainPass = MTLRenderPassDescriptor()
-        mainPass.colorAttachments[0].texture = worldTarget
-        mainPass.colorAttachments[0].loadAction = .dontCare
-        mainPass.colorAttachments[0].storeAction = .store
-        mainPass.depthAttachment.texture = depthTex
-        mainPass.depthAttachment.loadAction = .clear
-        mainPass.depthAttachment.storeAction = .dontCare
-        mainPass.depthAttachment.clearDepth = 1.0
+        // 2. Opaque Linear HDR MRT Pass (0.85× internal res) -> Hybrid Voxel GI -> Translucent HDR -> Fast ACES + Tilt-Shift!
+        let intW = max(16, (Int((Float(width) * renderScale).rounded()) / 2) * 2)
+        let intH = max(16, (Int((Float(height) * renderScale).rounded()) / 2) * 2)
+        let depthTex = try ensureMainDepth(width: intW, height: intH)
+        let mainPass = try hybridGI.opaqueRenderPassDescriptor(depthTexture: depthTex)
+        let moodCode: Float = theme == .skyIsland ? 8.0 : 1.0
+        let giMood = VoxelGIUniforms.moodSunAndExposure(moodCode)
+        let giU = VoxelGIUniforms(
+            viewProj: cam.viewProj,
+            invViewProj: cam.invViewProj,
+            lightViewProj: lightViewProj,
+            cameraPos: SIMD4(cam.eye, 0.0038),
+            sunDirTime: SIMD4(sunDir, time),
+            sunColorStrength: SIMD4(giMood.sunLinear, giMood.godRay),
+            skyTop: SIMD4(VoxelGIUniforms.linearizeSRGB(skyTop), fogStart),
+            skyHorizon: SIMD4(VoxelGIUniforms.linearizeSRGB(skyHorizon), moodCode),
+            giParams: SIMD4(giMood.giBounce, 0.85, giMood.exposure, 0),
+            texSize: SIMD4(Float(intW), Float(intH), Float(max(8, (intW + 3) / 4)), Float(max(8, (intH + 3) / 4)))
+        )
 
         guard let enc = command.makeRenderCommandEncoder(descriptor: mainPass) else {
             throw ShadowLabError.setup("无法创建 3D 体素大地图主通道")
@@ -1678,8 +2206,8 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         enc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
-        // 2b. Distortion-Free Triplanar 4-Biome Ground Terrain
-        if let tBuf, tCount > 0, let maskTex {
+        // 2b. Distortion-Free Triplanar 4-Biome Ground Terrain (stride-2 indexed)
+        if let tBuf, let tIdxBuf, tIdxCount > 0, let maskTex {
             enc.setRenderPipelineState(terrainPipeline)
             enc.setDepthStencilState(depthStateWrite)
             enc.setCullMode(.none)
@@ -1689,25 +2217,12 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             enc.setFragmentBytes(&tUniforms, length: MemoryLayout<VoxelTerrainUniforms>.stride, index: 2)
             enc.setFragmentTexture(shadowMap, index: 0)
             enc.setFragmentTexture(maskTex, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: tCount)
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: tIdxCount, indexType: .uint32, indexBuffer: tIdxBuf, indexBufferOffset: 0)
         }
+        _ = tCount
 
-        // 2c. Translucent Animated Crystal Water Surface
-        if theme != .skyIsland, let wBuf, wCount > 0, let maskTex {
-            enc.setRenderPipelineState(waterPipeline)
-            enc.setDepthStencilState(depthStateReadOnly)
-            enc.setCullMode(.none)
-            enc.setVertexBuffer(wBuf, offset: 0, index: 0)
-            enc.setVertexBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
-            enc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
-            enc.setFragmentBytes(&tUniforms, length: MemoryLayout<VoxelTerrainUniforms>.stride, index: 2)
-            enc.setFragmentTexture(shadowMap, index: 0)
-            enc.setFragmentTexture(maskTex, index: 1)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: wCount)
-        }
-
-        // 2d. 2× Sculpted Landmarks, Retaining Plinths, Cliff Bluffs, Bridges, Flora & Live 3D Heroes
-        enc.setRenderPipelineState(opaquePipeline)
+        // 2c. Translucent water moved after Hybrid GI so indirect bounce colors riverbanks first!
+        // 2d. Hardware-instanced 2× Sculpted Landmarks, Retaining Plinths, Cliffs, Bridges & Flora!
         enc.setDepthStencilState(depthStateWrite)
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
@@ -1715,24 +2230,24 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         enc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
         enc.setFragmentTexture(shadowMap, index: 0)
 
-        for p in visibleProps {
-            guard let gpu = meshLibrary[p.meshKey], let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
-            var model = p.model
-            if p.isCloud {
-                model = Self.translation(SIMD3(sin(time * 0.35 + p.cloudPhase) * 2.0, 0, cos(time * 0.28 + p.cloudPhase) * 0.4)) * model
+        if let stagingBuf {
+            enc.setRenderPipelineState(opaqueInstancedPipeline)
+            for (gpu, offset, count) in opaqueBatches {
+                guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
+                enc.setVertexBuffer(buf, offset: 0, index: 0)
+                enc.setVertexBuffer(stagingBuf, offset: offset, index: 2)
+                enc.setFragmentBuffer(stagingBuf, offset: offset, index: 2)
+                drawMesh(enc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf, instanceCount: count)
             }
-            var u = VoxelMapDrawUniforms(model: model, normalMatrix: model, tint: SIMD4(1, 1, 1, 1), params: SIMD4(p.emissiveBoost, 1, 0, 0))
-            enc.setVertexBuffer(buf, offset: 0, index: 0)
-            enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
         }
+
+        enc.setRenderPipelineState(opaquePipeline)
         for (gpu, var u) in heroDraws {
             guard let buf = gpu.opaqueBuffer, gpu.opaqueCount > 0 else { continue }
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+            drawMesh(enc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
         }
 
         // Golden glowing 3D selection rings under selected heroes!
@@ -1745,7 +2260,7 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
                 var u = VoxelMapDrawUniforms(model: hm, normalMatrix: hm, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.85, 0, 0, 0))
                 enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
                 enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: haloGPU.opaqueCount)
+                drawMesh(enc, vertexCount: haloGPU.opaqueCount, indexed: haloGPU.opaqueIndexed, indexBuffer: idxBuf)
             }
         }
 
@@ -1755,26 +2270,59 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
             enc.setVertexBuffer(buf, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.opaqueCount)
+            drawMesh(enc, vertexCount: gpu.opaqueCount, indexed: gpu.opaqueIndexed, indexBuffer: idxBuf)
         }
 
-        // 2e. Translucent Sky Waterfall Ribbons
-        enc.setRenderPipelineState(translucentPipeline)
-        enc.setDepthStencilState(depthStateReadOnly)
-        enc.setCullMode(.back)
-        for p in visibleProps {
-            guard let gpu = meshLibrary[p.meshKey], let buf = gpu.translucentBuffer, gpu.translucentCount > 0 else { continue }
-            var u = VoxelMapDrawUniforms(model: p.model, normalMatrix: p.model, tint: SIMD4(1, 1, 1, 1), params: SIMD4(p.emissiveBoost, 1, 0, 0))
-            enc.setVertexBuffer(buf, offset: 0, index: 0)
-            enc.setVertexBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.setFragmentBytes(&u, length: MemoryLayout<VoxelMapDrawUniforms>.stride, index: 2)
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: gpu.translucentCount)
-        }
         enc.endEncoding()
 
-        // 3. MeadowPostProcess macro-lens tilt-shift, bloom, warm haze, golden shafts & grade!
-        let vp = MeadowViewport(size: CGSize(width: width, height: height), center: CGPoint(x: 640, y: 360), scale: 1.0)
-        try postProcess.encode(command: command, target: finalPass, camera: vp, time: TimeInterval(time))
+        // 2e. 1/4-res Hybrid SSGI + Crevice AO + Shadow-Occluded Volumetric God Rays + 2-pass À-Trous
+        hybridGI.encodeGIPasses(command: command, depthTexture: depthTex, shadowMap: shadowMap, uniforms: giU)
+
+        // 2f. Translucent Linear HDR Pass (Animated Crystal Water & Sky Waterfall Ribbons)
+        let trPass = hybridGI.translucentRenderPassDescriptor(depthTexture: depthTex)
+        if let trEnc = command.makeRenderCommandEncoder(descriptor: trPass) {
+            trEnc.setDepthStencilState(depthStateReadOnly)
+            if theme != .skyIsland, let wBuf, wCount > 0, let maskTex {
+                trEnc.setRenderPipelineState(waterPipeline)
+                trEnc.setCullMode(.none)
+                trEnc.setVertexBuffer(wBuf, offset: 0, index: 0)
+                trEnc.setVertexBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
+                trEnc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
+                trEnc.setFragmentBytes(&tUniforms, length: MemoryLayout<VoxelTerrainUniforms>.stride, index: 2)
+                trEnc.setFragmentTexture(shadowMap, index: 0)
+                trEnc.setFragmentTexture(maskTex, index: 1)
+                trEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: wCount)
+            }
+            if let stagingBuf, !transBatches.isEmpty {
+                trEnc.setRenderPipelineState(translucentInstancedPipeline)
+                trEnc.setCullMode(.back)
+                trEnc.setFrontFacing(.counterClockwise)
+                trEnc.setVertexBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
+                trEnc.setFragmentBytes(&frameU, length: MemoryLayout<VoxelMapFrameUniforms>.stride, index: 1)
+                trEnc.setFragmentTexture(shadowMap, index: 0)
+                for (gpu, offset, count) in transBatches {
+                    guard let buf = gpu.translucentBuffer, gpu.translucentCount > 0 else { continue }
+                    trEnc.setVertexBuffer(buf, offset: 0, index: 0)
+                    trEnc.setVertexBuffer(stagingBuf, offset: offset, index: 2)
+                    trEnc.setFragmentBuffer(stagingBuf, offset: offset, index: 2)
+                    drawMesh(trEnc, vertexCount: gpu.translucentCount, indexed: gpu.translucentIndexed, indexBuffer: idxBuf, instanceCount: count)
+                }
+            }
+            trEnc.endEncoding()
+        }
+
+        // 2g. Fast 4-pass ACES + Tilt-Shift + Bloom + Grade composite straight into finalPass (upscales 0.85× -> native!)
+        try hybridGI.encodeFastPostComposite(
+            command: command,
+            finalPass: finalPass,
+            outputWidth: width,
+            outputHeight: height,
+            depthTexture: depthTex,
+            uniforms: giU,
+            postSettings: postProcess.settings,
+            time: time,
+            applyPostProcess: true
+        )
     }
 
     // MARK: - Synchronous Offscreen Snapshot
@@ -1797,10 +2345,30 @@ final class AutoChessVoxelMapRenderer: NSObject, MTKViewDelegate {
         command.commit()
         command.waitUntilCompleted()
         if let err = command.error { throw err }
+        let gpuMs = max(0, (command.gpuEndTime - command.gpuStartTime) * 1000.0)
+        print(String(format: "[VoxelPerf] WorldMap(%@) GPU: %.2f ms (%@)", currentTheme == .skyIsland ? "sky" : "meadow", gpuMs, lastPerfLogSummary))
 
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         bytes.withUnsafeMutableBytes { raw in
             target.getBytes(raw.baseAddress!, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+
+        if ProcessInfo.processInfo.environment["VOXEL_PERF_WARM"] == "1",
+           let warmCmd = queue.makeCommandBuffer() {
+            stateLock.lock()
+            let prevCam = self.camera
+            self.camera = camera ?? prevCam
+            stateLock.unlock()
+            let warmPass = MTLRenderPassDescriptor()
+            warmPass.colorAttachments[0].texture = target
+            try? encodeFrame(command: warmCmd, finalPass: warmPass, width: width, height: height, time: time, cameraOverride: nil)
+            warmCmd.commit()
+            warmCmd.waitUntilCompleted()
+            let warmMs = max(0, (warmCmd.gpuEndTime - warmCmd.gpuStartTime) * 1000.0)
+            print(String(format: "[VoxelPerfWarm] WorldMap(%@) GPU: %.2f ms (%@)", currentTheme == .skyIsland ? "sky" : "meadow", warmMs, lastPerfLogSummary))
+            stateLock.lock()
+            self.camera = prevCam
+            stateLock.unlock()
         }
         guard let provider = CGDataProvider(data: Data(bytes) as CFData),
               let cg = CGImage(

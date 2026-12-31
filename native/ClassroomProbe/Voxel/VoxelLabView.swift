@@ -134,7 +134,8 @@ private struct VoxelMetalSurface: UIViewRepresentable {
         let view = MTKView(frame: .zero, device: renderer.device)
         view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .invalid // Managed internally by VoxelLabRenderer
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = 30
+        view.contentScaleFactor = 1.0
         view.framebufferOnly = true
         view.delegate = renderer
 

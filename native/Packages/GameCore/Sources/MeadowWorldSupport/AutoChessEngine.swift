@@ -585,14 +585,17 @@ public struct AutoChessEngine: Codable, Equatable {
                 enhanceLevel: currentEnhance
             )
             hero.minions.append(merged)
-            let label = currentStar >= 3 ? "3★ 王牌巨兽" : "2★ 精英跟班"
+            let mergedIdx = max(0, hero.minions.count - 1)
             events.append(AutoChessPrepEvent(
                 id: nextDeterministicUUID(),
                 phase: .evolve,
                 studentID: hero.id,
                 teamIndex: hero.teamIndex,
                 kind: .minionMerged,
-                summary: "\(hero.name) 三合一合成 \(label) \(species)！"
+                summary: "\(hero.name) 合成 \(currentStar)★ \(species)",
+                species: species,
+                star: currentStar,
+                minionIndex: mergedIdx
             ))
         } else if hero.minions.count < 3 {
             let newMinion = AutoChessMinion(
@@ -605,13 +608,17 @@ public struct AutoChessEngine: Codable, Equatable {
                 enhanceLevel: 0
             )
             hero.minions.append(newMinion)
+            let newIdx = max(0, hero.minions.count - 1)
             events.append(AutoChessPrepEvent(
                 id: nextDeterministicUUID(),
                 phase: .drop,
                 studentID: hero.id,
                 teamIndex: hero.teamIndex,
                 kind: .minionDropped,
-                summary: "\(hero.name) 空降 \(currentStar)★ \(species)"
+                summary: "\(hero.name) 获得 \(currentStar)★ \(species)",
+                species: species,
+                star: currentStar,
+                minionIndex: newIdx
             ))
         } else if replaceWeakerIfHigher,
                   let weakestIdx = hero.minions.indices.min(by: { hero.minions[$0].powerRank < hero.minions[$1].powerRank }),
@@ -635,7 +642,10 @@ public struct AutoChessEngine: Codable, Equatable {
                 studentID: hero.id,
                 teamIndex: hero.teamIndex,
                 kind: .minionDropped,
-                summary: "\(hero.name) 空降 \(currentStar)★ \(species)（原跟班熔炼强化+1）"
+                summary: "\(hero.name) 获得 \(currentStar)★ \(species)",
+                species: species,
+                star: currentStar,
+                minionIndex: weakestIdx
             ))
         } else {
             // 3 slots full and no 3-to-1 merge possible: overflow conversion.
@@ -655,7 +665,11 @@ public struct AutoChessEngine: Codable, Equatable {
                     studentID: hero.id,
                     teamIndex: hero.teamIndex,
                     kind: .minionEnhanced,
-                    summary: "\(hero.name) 满编吞噬升级：\(target.species) +\(target.enhanceLevel)阶"
+                    summary: "\(hero.name) \(target.species) +\(target.enhanceLevel)",
+                    species: target.species,
+                    star: target.star,
+                    minionIndex: sameFactionIdx,
+                    amount: target.enhanceLevel
                 ))
             } else {
                 let effectiveTeam = state.config.mode.isTeamMode ? hero.teamIndex : 0
@@ -667,7 +681,10 @@ public struct AutoChessEngine: Codable, Equatable {
                     studentID: hero.id,
                     teamIndex: hero.teamIndex,
                     kind: .overflowForgeAndSynergy,
-                    summary: "\(hero.name) 满编溢流：全队羁绊+1 · 武器锻造+1"
+                    summary: "\(hero.name) 武器锻造 +\(hero.forgeLevels[.weapon, default: 0])",
+                    itemID: hero.equipped[.weapon],
+                    slot: .weapon,
+                    amount: hero.forgeLevels[.weapon, default: 0]
                 ))
             }
         }
@@ -718,7 +735,10 @@ public struct AutoChessEngine: Codable, Equatable {
                     studentID: hero.id,
                     teamIndex: hero.teamIndex,
                     kind: .gearEquipped,
-                    summary: "\(hero.name) 自动换装「\(itemDef.name)」并熔炼旧装 +\(hero.forgeLevels[slot, default: 0])"
+                    summary: "\(hero.name) · \(itemDef.name)",
+                    itemID: itemID,
+                    slot: slot,
+                    amount: hero.forgeLevels[slot, default: 0]
                 ))
                 let newSets = Self.activeSets(for: hero, catalog: catalog)
                 for pair in newSets where !oldSets.contains("\(pair.set.id):\(pair.count)") {
@@ -728,7 +748,8 @@ public struct AutoChessEngine: Codable, Equatable {
                         studentID: hero.id,
                         teamIndex: hero.teamIndex,
                         kind: .setActivated,
-                        summary: "\(hero.name) 激活套装「\(pair.set.name)」(\(pair.count)件)"
+                        summary: "\(pair.set.name) (\(pair.count)件)",
+                        amount: pair.count
                     ))
                 }
             } else {
@@ -739,7 +760,10 @@ public struct AutoChessEngine: Codable, Equatable {
                     studentID: hero.id,
                     teamIndex: hero.teamIndex,
                     kind: .gearForged,
-                    summary: "\(hero.name) 熔炼「\(itemDef.name)」→ \(slotTitle(slot))强化 +\(hero.forgeLevels[slot, default: 0])"
+                    summary: "\(hero.name) · \(itemDef.name) +\(hero.forgeLevels[slot, default: 0])",
+                    itemID: itemID,
+                    slot: slot,
+                    amount: hero.forgeLevels[slot, default: 0]
                 ))
             }
         } else {
@@ -750,7 +774,10 @@ public struct AutoChessEngine: Codable, Equatable {
                 studentID: hero.id,
                 teamIndex: hero.teamIndex,
                 kind: .gearEquipped,
-                summary: "\(hero.name) 穿戴「\(itemDef.name)」"
+                summary: "\(hero.name) · \(itemDef.name)",
+                itemID: itemID,
+                slot: slot,
+                amount: hero.forgeLevels[slot, default: 0]
             ))
             for pair in Self.activeSets(for: hero, catalog: catalog) {
                 events.append(AutoChessPrepEvent(
@@ -759,7 +786,8 @@ public struct AutoChessEngine: Codable, Equatable {
                     studentID: hero.id,
                     teamIndex: hero.teamIndex,
                     kind: .setActivated,
-                    summary: "\(hero.name) 激活套装「\(pair.set.name)」(\(pair.count)件)"
+                    summary: "\(pair.set.name) (\(pair.count)件)",
+                    amount: pair.count
                 ))
             }
         }
@@ -1008,7 +1036,8 @@ public struct AutoChessEngine: Codable, Equatable {
                 studentID: hero.id,
                 teamIndex: hero.teamIndex,
                 kind: .heroStarUp,
-                summary: "\(hero.name) 主英雄进化至 \(hero.star)★！"
+                summary: "\(hero.name) 升至 \(hero.star)★",
+                star: hero.star
             )
             events.append(event)
             state.pendingPrepQueue.append(event)
@@ -1499,6 +1528,8 @@ public struct AutoChessEngine: Codable, Equatable {
                                 lane.shieldActive = true
                                 lane.shieldMaxHP = max(30, lane.bossMaxHP / 4)
                                 lane.shieldHP = lane.shieldMaxHP
+                                lane.shieldQuizScore = 0
+                                lane.shieldQuizTarget = state.config.resolvedShieldQuizTargetScore
                                 lane.pendingLaneDamage = 0
                                 waitingSet.insert(lane.laneIndex)
                             } else {
@@ -2000,8 +2031,59 @@ public struct AutoChessEngine: Codable, Equatable {
 
         let correctAnswers = answers.filter(\.correct)
         let passed = !correctAnswers.isEmpty && correctAnswers.count * 2 >= max(1, answers.count)
+        let activeTarget = max(2, lane.shieldQuizTarget > 0 ? lane.shieldQuizTarget : state.config.resolvedShieldQuizTargetScore)
+        lane.shieldQuizTarget = activeTarget
 
         if passed {
+            let roundShieldPoints = max(
+                AutoChessAnswerKind.quiz(stars: stars).scoreValue,
+                scoreAwards.values.reduce(0, +)
+            )
+            lane.shieldQuizScore += roundShieldPoints
+
+            // Only an explicitly ranked individual first-correct student receives the speed highlight bonus (bulk select gets none).
+            let verifiedFirst = firstCorrectID.flatMap { id in
+                correctAnswers.contains(where: { $0.studentID == id }) ? id : nil
+            }
+            if let verifiedFirst {
+                let extraScore = lane.highlightScoreAwarded < 4 ? AutoChessFirstCorrectBonus.score : 0
+                _ = awardFirstCorrectBonus(
+                    studentID: verifiedFirst,
+                    prompt: prompt,
+                    scoreBonus: extraScore,
+                    batteryBonus: AutoChessFirstCorrectBonus.battery,
+                    xpBonus: AutoChessFirstCorrectBonus.xp,
+                    now: now
+                )
+                if extraScore > 0 {
+                    scoreAwards[verifiedFirst, default: 0] += extraScore
+                    lane.highlightScoreAwarded += extraScore
+                }
+            }
+
+            // If cumulative shield-quiz score has not reached the target threshold, crack the shield visibly and continue to next question!
+            if lane.shieldQuizScore < lane.shieldQuizTarget {
+                let remainFrac = max(0.12, 1.0 - Double(lane.shieldQuizScore) / Double(max(1, lane.shieldQuizTarget)))
+                lane.shieldHP = max(1, Int((Double(lane.shieldMaxHP) * remainFrac).rounded()))
+                battle.lanes[laneIdx] = lane
+                state.activeBattle = battle
+                state.updatedAt = now
+                return AutoChessQuizOutcome(
+                    shieldBroken: false,
+                    rebound: false,
+                    totalBurstDamage: 0,
+                    batteriesConsumed: 0,
+                    revivedStudentIDs: revived,
+                    stunnedStudentIDs: [],
+                    scoreAwards: scoreAwards,
+                    firstCorrectStudentID: verifiedFirst,
+                    questionPassed: true,
+                    shieldQuizScore: lane.shieldQuizScore,
+                    shieldQuizTarget: lane.shieldQuizTarget,
+                    gainedShieldScore: roundShieldPoints
+                )
+            }
+
             var batteriesConsumed = 0
             var burstPower = 0.0
             var damageShareWeights: [Int: Double] = [:]
@@ -2039,6 +2121,7 @@ public struct AutoChessEngine: Codable, Equatable {
             let totalBurst = max(lane.shieldHP + 15, Int((burstPower * revengeMultiplier * 2.2).rounded()))
             lane.shieldActive = false
             lane.shieldHP = 0
+            lane.shieldQuizScore = lane.shieldQuizTarget
             let bossDamage = min(lane.bossHP, totalBurst)
             lane.bossHP = max(0, lane.bossHP - bossDamage)
             distributeDamage(bossDamage, by: damageShareWeights, into: &lane.damageByTeam)
@@ -2070,26 +2153,6 @@ public struct AutoChessEngine: Codable, Equatable {
                     pos.traveledSinceContact = 0
                     pos.motion = pos.engaged ? .holding : .advancing
                     lane.unitPositions[key] = pos
-                }
-            }
-
-            // Only an explicitly ranked individual first-correct student receives the speed highlight bonus (bulk select gets none).
-            let verifiedFirst = firstCorrectID.flatMap { id in
-                correctAnswers.contains(where: { $0.studentID == id }) ? id : nil
-            }
-            if let verifiedFirst {
-                let extraScore = lane.highlightScoreAwarded < 4 ? AutoChessFirstCorrectBonus.score : 0
-                _ = awardFirstCorrectBonus(
-                    studentID: verifiedFirst,
-                    prompt: prompt,
-                    scoreBonus: extraScore,
-                    batteryBonus: AutoChessFirstCorrectBonus.battery,
-                    xpBonus: AutoChessFirstCorrectBonus.xp,
-                    now: now
-                )
-                if extraScore > 0 {
-                    scoreAwards[verifiedFirst, default: 0] += extraScore
-                    lane.highlightScoreAwarded += extraScore
                 }
             }
 
@@ -2138,7 +2201,11 @@ public struct AutoChessEngine: Codable, Equatable {
                 scoreAwards: scoreAwards,
                 interTeamBanner: interTeamBanner,
                 interferenceToLane: interferenceToLane,
-                firstCorrectStudentID: verifiedFirst
+                firstCorrectStudentID: verifiedFirst,
+                questionPassed: true,
+                shieldQuizScore: lane.shieldQuizScore,
+                shieldQuizTarget: lane.shieldQuizTarget,
+                gainedShieldScore: roundShieldPoints
             )
         } else {
             // Quiz failed -> Boss shield rebound knocks down an alive frontline hero (with rageMark) and heals 8%.
@@ -2172,7 +2239,17 @@ public struct AutoChessEngine: Codable, Equatable {
             // Shockwave knocks remaining engaged melee back slightly so they must surge in again after recovery.
             resetMeleeForNewContact(in: &lane, newEnemyFrontX: max(lane.enemyFrontX, 0.84), clampMeleeMaxX: 0.46)
 
+            // Check squad-wipe defeat on this lane (accumulated shield progress is preserved for revival/retry).
+            let laneFailed = !lane.heroVitals.isEmpty && lane.heroVitals.values.allSatisfy { !$0.alive }
+            if laneFailed {
+                lane.failed = true
+                lane.shieldActive = false
+            }
+
             battle.lanes[laneIdx] = lane
+            if laneFailed && battle.lanes.allSatisfy({ $0.completed || $0.failed }) {
+                finalizeBattle(&battle, timedOut: false)
+            }
             state.activeBattle = battle
             state.updatedAt = now
             return AutoChessQuizOutcome(
@@ -2182,7 +2259,12 @@ public struct AutoChessEngine: Codable, Equatable {
                 batteriesConsumed: 0,
                 revivedStudentIDs: [],
                 stunnedStudentIDs: stunned,
-                scoreAwards: scoreAwards
+                scoreAwards: scoreAwards,
+                questionPassed: false,
+                shieldQuizScore: lane.shieldQuizScore,
+                shieldQuizTarget: lane.shieldQuizTarget,
+                gainedShieldScore: 0,
+                laneFailed: laneFailed
             )
         }
     }
@@ -2722,7 +2804,29 @@ public struct AutoChessEngine: Codable, Equatable {
         battle.finished = true
         battle.timedOut = timedOut
 
-        let eval = Self.timeGradeAndBonus(remaining: battle.timeRemaining, limit: battle.timeLimit, timedOut: timedOut)
+        let allFailed = !battle.lanes.isEmpty && battle.lanes.allSatisfy(\.failed)
+        let soloIncomplete = battle.lanes.count == 1 && !battle.lanes[0].completed
+        let didFail = timedOut || allFailed || soloIncomplete
+        battle.defeated = didFail
+
+        let challengeTarget = state.config.resolvedPostBattleQuizTargetScore
+        battle.postBattleChallenge = AutoChessPostBattleChallenge(
+            mode: didFail ? .revive : .bonusReward,
+            accumulatedScore: 0,
+            targetScore: challengeTarget,
+            completed: false,
+            questionsAnswered: 0,
+            rewardSummary: nil
+        )
+
+        if didFail {
+            battle.clearGrade = "F"
+            battle.winningTeamIndex = nil
+            battle.timeBonusPoints = [:]
+            return
+        }
+
+        let eval = Self.timeGradeAndBonus(remaining: battle.timeRemaining, limit: battle.timeLimit, timedOut: false)
         battle.clearGrade = eval.grade
 
         let winnerTeam: Int?
@@ -2764,6 +2868,223 @@ public struct AutoChessEngine: Codable, Equatable {
         }
         // Keep the persistent original random map, reset the combined roll counter, and replenish +2 AP per team!
         prepareMapAfterBattle()
+    }
+
+    // MARK: - Customizable Shield-Break & Post-Battle Quiz Controls
+
+    public mutating func setShieldQuizTarget(_ target: Int, laneIndex: Int? = nil) {
+        let clamped = min(60, max(2, target))
+        state.config.shieldQuizTargetScore = clamped
+        if var battle = state.activeBattle {
+            for i in battle.lanes.indices {
+                if let laneIndex, battle.lanes[i].laneIndex != laneIndex { continue }
+                if !battle.lanes[i].completed && !battle.lanes[i].failed {
+                    battle.lanes[i].shieldQuizTarget = clamped
+                }
+            }
+            state.activeBattle = battle
+        }
+    }
+
+    public mutating func setPostBattleQuizTarget(_ target: Int) {
+        let clamped = min(60, max(2, target))
+        state.config.postBattleQuizTargetScore = clamped
+        if var battle = state.activeBattle, var challenge = battle.postBattleChallenge, !challenge.completed {
+            challenge.targetScore = clamped
+            battle.postBattleChallenge = challenge
+            state.activeBattle = battle
+        }
+    }
+
+    public mutating func setQuizQuestionSeconds(_ seconds: Int) {
+        state.config.quizQuestionSeconds = min(120, max(3, seconds))
+    }
+
+    public mutating func abandonFailedBattle(now: Date = Date()) {
+        if state.activeBattle?.defeated == true {
+            state.activeBattle = nil
+            prepareMapAfterBattle()
+            state.updatedAt = now
+        }
+    }
+
+    @discardableResult
+    public mutating func resolvePostBattleQuiz(
+        answers: [(studentID: String, correct: Bool)],
+        stars: Int,
+        catalog: GameCatalog,
+        firstCorrectID: String? = nil,
+        prompt: String? = nil,
+        now: Date = Date()
+    ) throws -> AutoChessPostBattleQuizOutcome {
+        guard var battle = state.activeBattle, battle.finished,
+              var challenge = battle.postBattleChallenge else {
+            throw GameError("当前没有可作答的战后挑战。")
+        }
+
+        var scoreAwards: [String: Int] = [:]
+        let correctAnswers = answers.filter(\.correct)
+        for entry in answers {
+            var hs = battle.heroStats[entry.studentID] ?? AutoChessHeroBattleStats(studentID: entry.studentID)
+            hs.quizAnswered += 1
+            if entry.correct { hs.quizCorrect += 1 }
+            battle.heroStats[entry.studentID] = hs
+            if entry.correct {
+                let before = state.heroes.first(where: { $0.id == entry.studentID })?.personalScore ?? 0
+                _ = recordAnswer(studentID: entry.studentID, kind: .quiz(stars: stars), catalog: catalog, now: now)
+                let after = state.heroes.first(where: { $0.id == entry.studentID })?.personalScore ?? 0
+                scoreAwards[entry.studentID, default: 0] += max(0, after - before)
+            }
+        }
+
+        let verifiedFirst = firstCorrectID.flatMap { id in
+            correctAnswers.contains(where: { $0.studentID == id }) ? id : nil
+        }
+        if let verifiedFirst {
+            _ = awardFirstCorrectBonus(studentID: verifiedFirst, prompt: prompt, now: now)
+            scoreAwards[verifiedFirst, default: 0] += AutoChessFirstCorrectBonus.score
+        }
+
+        challenge.questionsAnswered += 1
+        let questionPassed = !correctAnswers.isEmpty
+        let gained = questionPassed ? max(AutoChessAnswerKind.quiz(stars: stars).scoreValue, scoreAwards.values.reduce(0, +)) : 0
+        challenge.accumulatedScore += gained
+
+        var bonusEvents: [AutoChessPrepEvent] = []
+        var revived = false
+        var thresholdReached = false
+
+        if !challenge.completed && challenge.accumulatedScore >= challenge.targetScore {
+            thresholdReached = true
+            challenge.completed = true
+            switch challenge.mode {
+            case .revive:
+                revived = true
+                battle.finished = false
+                battle.timedOut = false
+                battle.defeated = false
+                battle.clearGrade = nil
+                battle.timeRemaining = max(battle.timeRemaining, 35.0)
+                for idx in battle.lanes.indices where !battle.lanes[idx].completed {
+                    battle.lanes[idx].failed = false
+                    battle.lanes[idx].shieldActive = false
+                    battle.lanes[idx].moraleBoostRemaining = max(battle.lanes[idx].moraleBoostRemaining, 8.0)
+                    for (hid, var vital) in battle.lanes[idx].heroVitals {
+                        if let hIdx = state.heroes.firstIndex(where: { $0.id == hid }) {
+                            state.heroes[hIdx].rageMark = false
+                            state.heroes[hIdx].batteries = min(3, state.heroes[hIdx].batteries + 1)
+                            let syn = activeSynergies(forTeam: state.heroes[hIdx].teamIndex)
+                            let stats = heroCombatStats(for: state.heroes[hIdx], synergies: syn, catalog: catalog)
+                            vital.shield = max(vital.shield, stats.startShield)
+                        }
+                        vital.hp = vital.maxHP
+                        vital.alive = true
+                        vital.rageMark = false
+                        battle.lanes[idx].heroVitals[hid] = vital
+                        if var pos = battle.lanes[idx].unitPositions[hid] {
+                            pos.depthX = pos.row.deployDepth
+                            pos.engaged = !pos.isMelee && (battle.lanes[idx].enemyFrontX - pos.depthX) <= pos.attackRange
+                            pos.traveledSinceContact = 0
+                            pos.motion = pos.engaged ? .holding : .advancing
+                            battle.lanes[idx].unitPositions[hid] = pos
+                        }
+                    }
+                    for (mid, cap) in battle.lanes[idx].minionMaxHP {
+                        battle.lanes[idx].minionHP[mid] = max(8, cap)
+                        let key = mid.uuidString
+                        if var pos = battle.lanes[idx].unitPositions[key] {
+                            pos.depthX = pos.row.deployDepth
+                            pos.engaged = !pos.isMelee && (battle.lanes[idx].enemyFrontX - pos.depthX) <= pos.attackRange
+                            pos.traveledSinceContact = 0
+                            pos.motion = pos.engaged ? .holding : .advancing
+                            battle.lanes[idx].unitPositions[key] = pos
+                        }
+                    }
+                }
+                challenge.rewardSummary = "全员满血复活 · +35s · +1⚡狂暴"
+                battle.postBattleChallenge = nil
+
+            case .bonusReward:
+                let tier = challenge.rewardTier
+                let preferredIDs = correctAnswers.map(\.studentID)
+                let fallbackIDs = state.heroes.map(\.id)
+                let recipientPool = preferredIDs.isEmpty ? fallbackIDs : (preferredIDs + fallbackIDs.filter { !preferredIDs.contains($0) })
+                let scoreBonus: Int
+                let gearPool: [String]
+                let gearCount: Int
+                let minionStar: Int
+                switch tier {
+                case .light:
+                    scoreBonus = 2
+                    gearPool = ["greatSword", "runeArmor", "actionRing", "frostWand", "oakHammer"]
+                    gearCount = 1
+                    minionStar = 0
+                case .standard:
+                    scoreBonus = 3
+                    gearPool = ["starlightBlade", "starlightArmor", "emberStaff", "galeLongbow", "mithrilPlate"]
+                    gearCount = 1
+                    minionStar = 2
+                case .grand:
+                    scoreBonus = 4
+                    gearPool = ["dragonFangSword", "dragonArmor", "aegisLance", "sunbreakerBlade", "phoenixFeatherRobe"]
+                    gearCount = 2
+                    minionStar = 2
+                case .mythic:
+                    scoreBonus = 5
+                    gearPool = ["astralCodex", "astralArmor", "astralCharm", "astralGreatbow", "dragonFangSword", "aegisLance"]
+                    gearCount = 2
+                    minionStar = 3
+                }
+                let validGear = gearPool.filter { (try? catalog.item($0)) != nil }
+                for hIdx in state.heroes.indices {
+                    let hid = state.heroes[hIdx].id
+                    bonusEvents.append(contentsOf: grantScore(to: hid, amount: scoreBonus))
+                    if tier == .light {
+                        state.heroes[hIdx].forgeLevels[.weapon, default: 0] += 1
+                    }
+                }
+                for g in 0..<min(gearCount, recipientPool.count) where !validGear.isEmpty {
+                    let sid = recipientPool[g]
+                    let picked = validGear[nextInt(validGear.count)]
+                    if let ev = try? equipOrForge(studentID: sid, itemID: picked, catalog: catalog) {
+                        bonusEvents.append(contentsOf: ev)
+                    }
+                }
+                if minionStar > 0, let leadID = recipientPool.first {
+                    let species: String
+                    if tier == .mythic {
+                        let t3 = AutoChessFaction.allCases.flatMap { $0.minionTiers.t3 }
+                        species = t3[nextInt(max(1, t3.count))]
+                    } else if tier == .grand {
+                        let t2 = AutoChessFaction.allCases.flatMap { $0.minionTiers.t2 }
+                        species = t2[nextInt(max(1, t2.count))]
+                    } else {
+                        species = draftMinionSpecies(for: leadID)
+                    }
+                    bonusEvents.append(contentsOf: grantMinion(to: leadID, species: species, star: minionStar, replaceWeakerIfHigher: true))
+                }
+                challenge.rewardSummary = "\(tier.title) · \(tier.rewardPreview)"
+                battle.postBattleChallenge = challenge
+            }
+        } else {
+            battle.postBattleChallenge = challenge
+        }
+
+        state.activeBattle = battle
+        state.updatedAt = now
+        return AutoChessPostBattleQuizOutcome(
+            mode: challenge.mode,
+            questionPassed: questionPassed,
+            gainedScore: gained,
+            accumulatedScore: challenge.accumulatedScore,
+            targetScore: challenge.targetScore,
+            thresholdReached: thresholdReached,
+            revived: revived,
+            bonusEvents: bonusEvents,
+            scoreAwards: scoreAwards,
+            rewardSummary: challenge.rewardSummary,
+            firstCorrectStudentID: verifiedFirst
+        )
     }
 
     // MARK: - Intermission 4-Tier Prize Wheel
@@ -2889,7 +3210,10 @@ public struct AutoChessEngine: Codable, Equatable {
                 studentID: studentID,
                 teamIndex: hero.teamIndex,
                 kind: .gearForged,
-                summary: "\(hero.name) 转盘武器强化 +\(hero.forgeLevels[.weapon, default: 0])"
+                summary: "\(hero.name) 武器锻造 +\(hero.forgeLevels[.weapon, default: 0])",
+                itemID: hero.equipped[.weapon],
+                slot: .weapon,
+                amount: hero.forgeLevels[.weapon, default: 0]
             )
             state.pendingPrepQueue.append(ev)
             events.append(ev)
