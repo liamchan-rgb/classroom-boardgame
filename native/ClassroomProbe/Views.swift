@@ -103,7 +103,7 @@ private struct TeacherBookConsole:View {
                     PublicBookPage(model:session.display,players:game.autoChess.active ? [] : game.seatOrderedBookPlayers,draggable:!game.autoChess.active).frame(minWidth:0,maxWidth:.infinity,maxHeight:.infinity)
                         .overlay(alignment:.top){if game.autoChess.active {AutoChessBookTopBar(autoChess:game.autoChess,interactive:true)}}
                         // The teacher's preview shows the same countdown / scoreboard as the TV.
-                        .overlay{ClassroomTVOverlays(timer:game.classTimer,overlays:game.overlays,game:game,teacherPreview:true)}
+                        .overlay{ClassroomTVOverlays(timer:game.classTimer,overlays:game.overlays,game:game,showMiniGame:game.bookTabActive,teacherPreview:true)}
                         .overlay{if game.autoChess.active && game.miniGame != nil {AutoChessMiniGameLinkRibbon(autoChess:game.autoChess).allowsHitTesting(false)}}
                         .overlay{
                             if game.autoChess.active,let q=game.autoChess.activeBankQuestion,game.autoChess.quizContext != nil {

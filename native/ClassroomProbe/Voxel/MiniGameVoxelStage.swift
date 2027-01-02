@@ -272,6 +272,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
     private var monsterMeshCache: [String: MiniVoxelGPUMesh] = [:]
     private var bossMeshCache: [String: MiniVoxelGPUMesh] = [:]
     private var cachedCustomRev: Int = -1
+    private let inFlight = DispatchSemaphore(value: 2)
 
     private let stateLock = NSLock()
     private var builtSig: String = ""
@@ -874,7 +875,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
             addProp("cloud", SIMD3(-28, 20, -10.5), s: 1.5, shadow: false, cloud: true, animPhase: 0.1, tint: SIMD4(0.66, 0.28, 0.18, 1))
             addProp("cloud", SIMD3(26, 22, -12.0), s: 1.6, shadow: false, cloud: true, animPhase: 1.9, tint: SIMD4(0.58, 0.22, 0.18, 1))
             addProp("cloud", SIMD3(0, 26, -13.0), s: 1.8, shadow: false, cloud: true, animPhase: 3.1, tint: SIMD4(0.50, 0.18, 0.16, 1))
-            seedParticles(.ember, count: 34, tint: SIMD4(1.0, 0.58, 0.20, 1.0), size: 0.18)
+            seedParticles(.ember, count: 16, tint: SIMD4(1.0, 0.58, 0.20, 1.0), size: 0.18)
         }
 
         if hasTerrain {
@@ -1283,21 +1284,42 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         if paused { return }
+        stateLock.lock()
+        let curSnap = snapshot
+        stateLock.unlock()
+        if let s = curSnap, case .brawlColosseum = s.preset {
+            let idle = s.effects.isEmpty && s.brawlMeteors.isEmpty && s.flyingMobs.isEmpty
+                && s.cameraShake == .zero && s.brawlRing >= 0.999
+            let desiredFPS = idle ? 15 : 30
+            if view.preferredFramesPerSecond != desiredFPS { view.preferredFramesPerSecond = desiredFPS }
+        } else if view.preferredFramesPerSecond != 30 {
+            view.preferredFramesPerSecond = 30
+        }
+        guard inFlight.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let cmd = queue.makeCommandBuffer() else { return }
+              let cmd = queue.makeCommandBuffer() else {
+            inFlight.signal()
+            return
+        }
         let w = Int(view.drawableSize.width)
         let h = Int(view.drawableSize.height)
-        guard w > 0, h > 0 else { return }
+        guard w > 0, h > 0 else {
+            inFlight.signal()
+            return
+        }
         let now = CACurrentMediaTime()
         let frameDt = Float(max(0.004, min(0.05, now - lastDrawTime)))
         lastDrawTime = now
         let elapsed = Float(now - startTime)
         do {
             try encodeFrame(command: cmd, finalPass: pass, width: w, height: h, time: elapsed, dt: frameDt, useSmoothing: true)
+            let sem = inFlight
+            cmd.addCompletedHandler { _ in sem.signal() }
             cmd.present(drawable)
             cmd.commit()
         } catch {
+            inFlight.signal()
             // Keep UI alive if a transient frame fails
         }
     }
@@ -1372,10 +1394,10 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         if case .brawlColosseum = snap.preset, let islandGPU = meshLibrary["brawlIsland"] {
             let r = max(0.32, snap.brawlRing)
             let im = Self.translation(SIMD3(0, -1.6, snap.brawlFloatZ - 0.15)) * Self.scale3(r * 1.38, r * 0.94, 0.72)
-            opaqueDraws.append((islandGPU, MiniVoxelDrawUniforms(model: im, normalMatrix: im, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.32, 0, 0, 0)), true))
+            opaqueDraws.append((islandGPU, MiniVoxelDrawUniforms(model: im, normalMatrix: im, tint: SIMD4(1, 1, 1, 1), params: SIMD4(0.32, 0, 0, 0)), false))
             if r < 0.995 {
                 // Crumbling glowing rubble chunks around shrinking edge
-                for i in 0..<12 {
+                for i in 0..<8 {
                     let seed = Float(i) * 2.13
                     let cycle = (time * (0.85 + Float(i % 3) * 0.2) + seed).truncatingRemainder(dividingBy: 1.0)
                     let ang = seed * 3.1 + floor(time * 0.85 + seed) * 1.4
@@ -2117,6 +2139,7 @@ final class MiniGameVoxelRenderer: NSObject, MTKViewDelegate {
         mtk.colorPixelFormat = .bgra8Unorm
         mtk.depthStencilPixelFormat = .invalid
         mtk.preferredFramesPerSecond = 30
+        mtk.presentsWithTransaction = false
         mtk.framebufferOnly = false
         mtk.delegate = r
         mtk.isPaused = isStagePaused

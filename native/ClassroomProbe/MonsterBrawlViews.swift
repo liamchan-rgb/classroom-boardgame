@@ -165,17 +165,20 @@ struct BrawlStage: View {
     var staticOverride: UIImage? = nil
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
-            let t = run.time(ctx.date)
-            let wall = ctx.date.timeIntervalSinceReferenceDate
-            let snap = painter.with(t: t, wall: wall).buildVoxelSnapshot()
-            ZStack {
-                MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
-                Canvas { g, _ in
-                    painter.with(t: t, wall: wall).paintOverlayOnly(&g)
+        let activePlayback = run.started && run.playing && !run.done
+        ZStack {
+            TimelineView(.animation(minimumInterval: activePlayback ? (1.0 / 30.0) : (1.0 / 15.0), paused: run.done)) { ctx in
+                let t = run.time(ctx.date)
+                let wall = ctx.date.timeIntervalSinceReferenceDate
+                let snap = painter.with(t: t, wall: wall).buildVoxelSnapshot()
+                ZStack {
+                    MiniGameVoxelBackdrop(controller: model.voxelController, snapshot: snap, isMirror: isMirror, staticOverride: staticOverride, unit: unit)
+                    Canvas { g, _ in
+                        painter.with(t: t, wall: wall).paintOverlayOnly(&g)
+                    }
                 }
-                BrawlHUD(model: model, run: run, unit: unit)
             }
+            BrawlHUD(model: model, run: run, unit: unit)
         }
         .frame(width: 1280 * unit, height: 720 * unit)
     }
@@ -416,6 +419,8 @@ struct BrawlPainter {
             }
         }
 
+        if craters.count > 6 { craters = Array(craters.suffix(6)) }
+        if effects.count > 18 { effects = Array(effects.suffix(18)) }
         return MiniGameVoxelSnapshot(
             preset: .brawlColosseum, monsters: monsters, effects: effects,
             craters: craters, flyingMobs: flyingMobs, brawlItems: items, brawlMeteors: meteors,

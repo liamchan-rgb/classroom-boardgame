@@ -743,6 +743,7 @@ extension MeadowTeacherCoordinator {
             guard let self, let model, self.miniGame === model else { return }
             self.handleMiniGamePayout(p, model: model)
         }
+        if autoChess.active { autoChess.setPausedForMiniGame(true) }
         withAnimation(.easeOut(duration: 0.3)) { miniGame = model }
         message = "\(kind.title)开始：" + (kind == .memory ? "直接点击舞台上的卡牌即可翻开，顶部可自定义卡牌张数" : kind == .brawl ? "在下方填每人 0–500 的数值，再点“开战”" : "点“出题”出题并判定对错")
         revision += 1
@@ -751,6 +752,7 @@ extension MeadowTeacherCoordinator {
         let settled = settleTowerIfNeeded()
         miniGame?.stopTowerTimer()
         miniGame?.brawl?.stop()
+        miniGame?.voxelController.setPaused(true)
         autoChess.miniGameQuestion = nil
         if autoChess.active, case .miniGame = autoChess.quizContext {
             autoChess.clearQuizFields(closeHostDock: true)
@@ -760,6 +762,7 @@ extension MeadowTeacherCoordinator {
             skippedPrompt = p
         }
         withAnimation(.easeIn(duration: 0.25)) { miniGame = nil }
+        if autoChess.active && !bookTabActive { autoChess.setPausedForMiniGame(false) }
         message = settled ?? "小游戏已结束"; revision += 1
     }
     /// The class the tower record and heirlooms are filed under. A trip started without picking a class (or before

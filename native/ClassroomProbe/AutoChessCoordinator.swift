@@ -1263,6 +1263,18 @@ final class AutoChessCoordinator: ObservableObject {
         }
     }
 
+    func setPausedForMiniGame(_ paused: Bool) {
+        if paused {
+            worldMapController.setPaused(true)
+            combatStageController.setPaused(true)
+        } else {
+            guard active, !battlePausedForBook else { return }
+            let inLiveBattle = engine?.state.activeBattle.map { !$0.finished } ?? false
+            worldMapController.setPaused(inLiveBattle)
+            combatStageController.setPaused(!inLiveBattle)
+        }
+    }
+
     private func startBattleLoops() {
         worldMapController.setPaused(true)
         combatStageController.setPaused(false)
